@@ -123,6 +123,9 @@ void AsyncWriter::WriterLoop() {
     switch (config_.video.codec) {
         case VideoCodec::HEVC:
             videoStream->codecpar->codec_id = AV_CODEC_ID_HEVC;
+            if (EndsWithInsensitive(config_.outputPath, ".mp4")) {
+                videoStream->codecpar->codec_tag = MKTAG('h', 'v', 'c', '1');
+            }
             break;
         case VideoCodec::AV1:
             videoStream->codecpar->codec_id = AV_CODEC_ID_AV1;

@@ -329,8 +329,8 @@ int SelectedFormat(const UiState& st) {
 }
 
 void InvalidateLiveRegions(HWND hwnd) {
-    RECT timerRc{16, 48, kClientWidth - 16, 102};
-    RECT meterRc{16, 266, kClientWidth - 16, 304};
+    RECT timerRc{16, 46, kClientWidth - 16, 102};
+    RECT meterRc{16, 300, kClientWidth - 16, 316};
     InvalidateRect(hwnd, &timerRc, FALSE);
     InvalidateRect(hwnd, &meterRc, FALSE);
 }
@@ -1324,7 +1324,14 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 SaveAppSettings(st->settings);
             } else if ((id == kIdModeCombo || id == kIdReplayCheck) &&
                        (code == CBN_SELCHANGE || code == BN_CLICKED)) {
+                st->settings = ReadSettingsFromUi(*st);
                 UpdateControlEnabledState(*st, st->engine.IsRecording());
+                SaveAppSettings(st->settings);
+            } else if ((id == kIdCursorCheck || id == kIdCueCheck ||
+                        id == kIdMinOnRecCheck || id == kIdReplayOnlyCheck) &&
+                       code == BN_CLICKED) {
+                st->settings = ReadSettingsFromUi(*st);
+                SaveAppSettings(st->settings);
             }
             return 0;
         }
