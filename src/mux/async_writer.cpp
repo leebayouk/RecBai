@@ -5,6 +5,7 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -75,6 +76,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
 
 void AsyncWriter::Stop() {
     running_.store(false, std::memory_order_release);
+    wakeCv_.notify_all();
     if (worker_.joinable()) {
         worker_.join();
     }
@@ -85,6 +87,15 @@ bool AsyncWriter::PushVideo(EncodedPacket&& packet) {
         videoDropped_.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
+    wakeCv_.notify_one();
+    return true;
+}
+
+bool AsyncWriter::PushAudio(AudioChunk&& chunk) {
+    if (!audioQueue_.TryPush(std::move(chunk))) {
+        return false;
+    }
+    wakeCv_.notify_one();
     return true;
 }
 
@@ -100,7 +111,6 @@ void AsyncWriter::WriterLoop() {
 
     AVStream* videoStream = avformat_new_stream(fmtCtx, nullptr);
     if (!videoStream) {
-        LogLine("ERROR", "AsyncWriter: avformat_new_stream(video) failed.");
         avformat_free_context(fmtCtx);
         return;
     }
@@ -124,6 +134,11 @@ void AsyncWriter::WriterLoop() {
     }
     videoStream->codecpar->width = static_cast<int>(config_.video.width);
     videoStream->codecpar->height = static_cast<int>(config_.video.height);
+    // Explicit BT.709 color tags so recordings never look washed out on YouTube/Discord/VLC.
+    videoStream->codecpar->color_primaries = AVCOL_PRI_BT709;
+    videoStream->codecpar->color_trc = AVCOL_TRC_BT709;
+    videoStream->codecpar->color_space = AVCOL_SPC_BT709;
+    videoStream->codecpar->color_range = AVCOL_RANGE_MPEG;
 
     AVStream* audioStream = nullptr;
     AVCodecContext* audioCtx = nullptr;
@@ -133,9 +148,7 @@ void AsyncWriter::WriterLoop() {
 
     if (config_.enableAudio && config_.audio.sampleRate > 0) {
         const AVCodec* aac = avcodec_find_encoder(AV_CODEC_ID_AAC);
-        if (!aac) {
-            LogLine("WARN", "AsyncWriter: AAC encoder not available in FFmpeg; recording video-only.");
-        } else {
+        if (aac) {
             audioCtx = avcodec_alloc_context3(aac);
             if (audioCtx) {
                 audioCtx->sample_rate = static_cast<int>(config_.audio.sampleRate);
@@ -159,16 +172,14 @@ void AsyncWriter::WriterLoop() {
                         audioFrame->sample_rate = audioCtx->sample_rate;
                         av_frame_get_buffer(audioFrame, 0);
                         audioFifo.resize(static_cast<size_t>(audioChannels));
-                        LogLine("INFO", "AsyncWriter: AAC audio stream ready (%d Hz, %d ch).",
-                                audioCtx->sample_rate, audioChannels);
+                        LogLine("INFO", "AsyncWriter: AAC audio ready (%d Hz, %d ch, %u kbps).",
+                                audioCtx->sample_rate, audioChannels, config_.audioBitrateKbps);
                     } else {
-                        LogLine("WARN", "AsyncWriter: Failed to configure AAC audio stream parameters.");
                         avcodec_free_context(&audioCtx);
                         audioStream = nullptr;
                     }
                 } else {
-                    LogLine("WARN", "AsyncWriter: avcodec_open2(AAC) failed (%s); recording video-only.",
-                            FfmpegErrStr(ret).c_str());
+                    LogLine("WARN", "AsyncWriter: avcodec_open2(AAC) failed (%s).", FfmpegErrStr(ret).c_str());
                     avcodec_free_context(&audioCtx);
                 }
             }
@@ -204,8 +215,6 @@ void AsyncWriter::WriterLoop() {
     AVPacket* avPkt = av_packet_alloc();
 
     auto writeHeaderWithPacket = [&](const EncodedPacket& firstPkt) -> bool {
-        // Populate H.264 SPS/PPS or HEVC VPS/SPS/PPS extradata before avformat_write_header
-        // so FFmpeg 8 Matroska & MP4 muxers write a valid track header.
         const std::vector<uint8_t> extra = ExtractAnnexBExtradata(firstPkt.data, config_.video.codec);
         if (!extra.empty()) {
             videoStream->codecpar->extradata =
@@ -213,10 +222,8 @@ void AsyncWriter::WriterLoop() {
             if (videoStream->codecpar->extradata) {
                 std::memcpy(videoStream->codecpar->extradata, extra.data(), extra.size());
                 videoStream->codecpar->extradata_size = static_cast<int>(extra.size());
-                LogLine("INFO", "AsyncWriter: Extracted %zu bytes of codec extradata (SPS/PPS).", extra.size());
+                LogLine("INFO", "AsyncWriter: Extracted %zu bytes SPS/PPS extradata.", extra.size());
             }
-        } else {
-            LogLine("WARN", "AsyncWriter: No SPS/PPS extradata found in first packet (%zu bytes).", firstPkt.data.size());
         }
 
         AVDictionary* muxOpts = nullptr;
@@ -227,21 +234,17 @@ void AsyncWriter::WriterLoop() {
         const int hdrRet = avformat_write_header(fmtCtx, &muxOpts);
         av_dict_free(&muxOpts);
         if (hdrRet < 0) {
-            LogLine("ERROR", "AsyncWriter: avformat_write_header failed (%s).",
-                    FfmpegErrStr(hdrRet).c_str());
+            LogLine("ERROR", "AsyncWriter: avformat_write_header failed (%s).", FfmpegErrStr(hdrRet).c_str());
             return false;
         }
-        LogLine("INFO", "AsyncWriter: Container header written successfully.");
         headerWritten = true;
         return true;
     };
 
     auto writeVideoPacket = [&](const EncodedPacket& pkt) -> bool {
         if (pkt.data.empty()) return true;
-        if (!headerWritten) {
-            if (!writeHeaderWithPacket(pkt)) {
-                return false;
-            }
+        if (!headerWritten && !writeHeaderWithPacket(pkt)) {
+            return false;
         }
         if (firstPtsUs < 0) firstPtsUs = pkt.ptsUs;
         const int64_t relPts = std::max<int64_t>(0, pkt.ptsUs - firstPtsUs);
@@ -268,8 +271,7 @@ void AsyncWriter::WriterLoop() {
             videoWritten_.fetch_add(1, std::memory_order_relaxed);
             bytesWritten_.fetch_add(pkt.data.size(), std::memory_order_relaxed);
         } else {
-            LogLine("ERROR", "AsyncWriter: av_interleaved_write_frame(video) failed (%s).",
-                    FfmpegErrStr(wr).c_str());
+            LogLine("ERROR", "AsyncWriter: video write failed (%s).", FfmpegErrStr(wr).c_str());
         }
         return true;
     };
@@ -283,9 +285,6 @@ void AsyncWriter::WriterLoop() {
             const int wr = av_interleaved_write_frame(fmtCtx, avPkt);
             if (wr >= 0 && pktSize > 0) {
                 bytesWritten_.fetch_add(static_cast<uint64_t>(pktSize), std::memory_order_relaxed);
-            } else if (wr < 0) {
-                LogLine("ERROR", "AsyncWriter: av_interleaved_write_frame(audio) failed (%s).",
-                        FfmpegErrStr(wr).c_str());
             }
             av_packet_unref(avPkt);
         }
@@ -343,8 +342,11 @@ void AsyncWriter::WriterLoop() {
             didWork = true;
         }
 
-        if (!didWork) {
-            Sleep(2);
+        if (!didWork && running_.load(std::memory_order_acquire)) {
+            std::unique_lock<std::mutex> lock(wakeMutex_);
+            wakeCv_.wait_for(lock, std::chrono::milliseconds(20), [this]() {
+                return !running_.load(std::memory_order_acquire) || !videoQueue_.Empty() || !audioQueue_.Empty();
+            });
         }
     }
 
@@ -353,19 +355,14 @@ void AsyncWriter::WriterLoop() {
             avcodec_send_frame(audioCtx, nullptr);
             drainAudioEncoder();
         }
-        const int tr = av_write_trailer(fmtCtx);
-        if (tr < 0) {
-            LogLine("ERROR", "AsyncWriter: av_write_trailer failed (%s).", FfmpegErrStr(tr).c_str());
-        }
+        av_write_trailer(fmtCtx);
     }
 
     av_packet_free(&avPkt);
     cleanup();
 #else
     std::ofstream out(config_.outputPath, std::ios::binary | std::ios::trunc);
-    if (!out.is_open()) {
-        return;
-    }
+    if (!out.is_open()) return;
 
     std::vector<char> ioBuf(2 * 1024 * 1024);
     out.rdbuf()->pubsetbuf(ioBuf.data(), static_cast<std::streamsize>(ioBuf.size()));
@@ -377,7 +374,6 @@ void AsyncWriter::WriterLoop() {
 
     while (running_.load(std::memory_order_acquire) || !videoQueue_.Empty() || !audioQueue_.Empty()) {
         bool didWork = false;
-
         EncodedPacket pkt{};
         while (videoQueue_.TryPop(pkt)) {
             if (!pkt.data.empty()) {
@@ -388,7 +384,6 @@ void AsyncWriter::WriterLoop() {
             }
             didWork = true;
         }
-
         AudioChunk chunk{};
         while (audioQueue_.TryPop(chunk)) {
             if (audioOut.is_open() && !chunk.samples.empty()) {
@@ -397,16 +392,16 @@ void AsyncWriter::WriterLoop() {
             }
             didWork = true;
         }
-
-        if (!didWork) {
-            Sleep(2);
+        if (!didWork && running_.load(std::memory_order_acquire)) {
+            std::unique_lock<std::mutex> lock(wakeMutex_);
+            wakeCv_.wait_for(lock, std::chrono::milliseconds(20), [this]() {
+                return !running_.load(std::memory_order_acquire) || !videoQueue_.Empty() || !audioQueue_.Empty();
+            });
         }
     }
 
     out.flush();
-    if (audioOut.is_open()) {
-        audioOut.flush();
-    }
+    if (audioOut.is_open()) audioOut.flush();
 #endif
 }
 

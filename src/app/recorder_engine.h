@@ -26,18 +26,22 @@ struct RecorderConfig {
     uint32_t monitorIndex = 0;
     HWND targetWindow = nullptr;
     bool captureCursor = true;
-    bool enableAudio = true;
-    uint32_t audioBitrateKbps = 192;
 
-    uint32_t outWidth = 0;   // 0 = match source width
-    uint32_t outHeight = 0;  // 0 = match source height
+    bool enableSystemAudio = true;
+    bool enableMic = false;
+    uint32_t audioBitrateKbps = 192;
+    float systemVolume = 1.0f;  // 0.0 .. 1.5
+    float micVolume = 1.0f;     // 0.0 .. 1.5
+
+    uint32_t outWidth = 0;
+    uint32_t outHeight = 0;
     uint32_t fps = 60;
     RateControlMode rateControl = RateControlMode::VBR;
     uint32_t bitrateKbps = 15000;
     uint32_t qp = 22;
     VideoCodec codec = VideoCodec::H264;
 
-    bool writeRecordingFile = true;  // False = Replay-Buffer-Only mode (zero continuous SSD writes)
+    bool writeRecordingFile = true;
     bool enableReplayBuffer = false;
     uint32_t replaySeconds = 60;
 
@@ -70,6 +74,10 @@ public:
     bool TogglePause();
     bool SaveReplay(const std::string& clipOutputPath);
 
+    // Live volume adjustment while recording (lock-free atomics).
+    void SetSystemVolume(float gain) noexcept { systemGain_.store(gain, std::memory_order_relaxed); }
+    void SetMicVolume(float gain) noexcept { micGain_.store(gain, std::memory_order_relaxed); }
+
     bool IsRecording() const noexcept { return running_.load(std::memory_order_acquire); }
     bool IsPaused() const noexcept { return paused_.load(std::memory_order_acquire); }
     RecorderStats GetStats() const;
@@ -82,6 +90,9 @@ private:
     std::atomic<bool> stopRequested_{false};
     std::atomic<bool> paused_{false};
     std::atomic<bool> replayActive_{false};
+
+    std::atomic<float> systemGain_{1.0f};
+    std::atomic<float> micGain_{1.0f};
 
     std::atomic<uint64_t> framesProcessed_{0};
     std::atomic<int64_t> startTimeUs_{0};

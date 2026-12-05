@@ -8,6 +8,7 @@ namespace fr {
 
 struct AppSettings {
     int captureMode = 1;         // 0 = Fullscreen, 1 = Game, 2 = Window
+    int outputFormat = 0;        // 0 = MKV (Crash-Safe), 1 = MP4 (Fragmented)
     int videoQualityPreset = 2;  // 0 = Low, 1 = Medium, 2 = High, 3 = Ultra, 4 = Custom
     int audioQualityPreset = 3;  // 0 = Off, 1 = Low (64k), 2 = Med (128k), 3 = High (192k), 4 = Ultra (256k)
     bool showAdvanced = false;
@@ -19,8 +20,15 @@ struct AppSettings {
     uint32_t bitrateKbps = 15000;
     uint32_t qp = 22;
 
+    bool enableMic = false;
+    int systemVolumePct = 100;   // 0..150%
+    int micVolumePct = 100;      // 0..150%
+
     bool captureCursor = true;
     bool audioCue = true;
+    bool minimizeOnRecord = false;
+    bool launchWithWindows = false;
+
     bool replayEnabled = false;
     bool replayOnlyMode = false;
     int replaySecondsIndex = 1;  // 0 = 30s, 1 = 60s, 2 = 120s
@@ -35,5 +43,6 @@ struct AppSettings {
 std::wstring GetDefaultVideosDir();
 AppSettings LoadAppSettings();
 void SaveAppSettings(const AppSettings& settings);
+bool SetLaunchWithWindows(bool enable);
 
 }  // namespace fr

@@ -5,7 +5,9 @@
 #include "mux/spsc_queue.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -19,6 +21,7 @@ struct WriterConfig {
     bool enableAudio = true;
 };
 
+// Event-driven asynchronous muxer / disk writer thread (zero busy-wait polling).
 class AsyncWriter {
 public:
     AsyncWriter();
@@ -28,6 +31,7 @@ public:
     void Stop();
 
     bool PushVideo(EncodedPacket&& packet);
+    bool PushAudio(AudioChunk&& chunk);
     SpscQueue<AudioChunk>& AudioQueue() noexcept { return audioQueue_; }
 
     uint64_t VideoPacketsWritten() const noexcept {
@@ -46,6 +50,9 @@ private:
     WriterConfig config_{};
     SpscQueue<EncodedPacket> videoQueue_;
     SpscQueue<AudioChunk> audioQueue_;
+
+    std::mutex wakeMutex_;
+    std::condition_variable wakeCv_;
 
     std::atomic<bool> running_{false};
     std::atomic<uint64_t> videoWritten_{0};

@@ -1,5 +1,6 @@
 #include "app/recorder_engine.h"
 
+#include "audio/audio_mixer.h"
 #include "audio/wasapi_capture.h"
 #include "capture/dxgi_capture.h"
 #include "capture/game_watcher.h"
@@ -43,6 +44,9 @@ bool RecorderEngine::Start(const RecorderConfig& config) {
     if (worker_.joinable()) {
         worker_.join();
     }
+
+    systemGain_.store(std::clamp(config.systemVolume, 0.0f, 1.5f), std::memory_order_relaxed);
+    micGain_.store(std::clamp(config.micVolume, 0.0f, 1.5f), std::memory_order_relaxed);
 
     framesProcessed_.store(0, std::memory_order_relaxed);
     bytesWritten_.store(0, std::memory_order_relaxed);
@@ -140,7 +144,6 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
 
     D3DContext gpu;
     if (!gpu.Initialize(config.adapterIndex)) {
-        LogLine("ERROR", "D3DContext::Initialize failed.");
         finishWithError(L"Error: Failed to initialize Direct3D 11.");
         return;
     }
@@ -149,7 +152,6 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     if (config.mode == CaptureMode::Fullscreen) {
         auto dxgi = std::make_unique<DxgiCapture>();
         if (!dxgi->Initialize(gpu, config.monitorIndex)) {
-            LogLine("ERROR", "DxgiCapture::Initialize failed.");
             finishWithError(L"Error: DXGI Desktop Duplication failed.");
             return;
         }
@@ -161,7 +163,6 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         }
         auto wgc = std::make_unique<WgcCapture>();
         if (!wgc->InitializeForWindow(gpu, config.targetWindow, config.captureCursor)) {
-            LogLine("ERROR", "WgcCapture::InitializeForWindow failed.");
             finishWithError(L"Error: Windows.Graphics.Capture failed.");
             return;
         }
@@ -169,7 +170,6 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     } else {
         auto game = std::make_unique<GameCaptureSource>();
         if (!game->Initialize(gpu, config.monitorIndex, config.captureCursor)) {
-            LogLine("ERROR", "GameCaptureSource::Initialize failed.");
             finishWithError(L"Error: Game Capture initialization failed.");
             return;
         }
@@ -181,7 +181,6 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
 
     ColorConverter converter;
     if (!converter.Initialize(gpu, outW, outH)) {
-        LogLine("ERROR", "ColorConverter::Initialize(%ux%u) failed.", outW, outH);
         finishWithError(L"Error: Hardware BGRA->NV12 converter failed.");
         return;
     }
@@ -192,65 +191,102 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     encCfg.fpsNum = std::max(1u, config.fps);
     encCfg.fpsDen = 1;
     encCfg.rateControl = config.rateControl;
-    encCfg.bitrateKbps = std::max(1000u, config.bitrateKbps);
+    encCfg.bitrateKbps = std::max(500u, config.bitrateKbps);
     encCfg.qp = std::clamp(config.qp, 14u, 38u);
     encCfg.codec = config.codec;
     encCfg.lowLatency = true;
 
     auto encoder = CreateHardwareEncoder(gpu, encCfg);
     if (!encoder) {
-        LogLine("ERROR", "CreateHardwareEncoder failed.");
         finishWithError(L"Error: No hardware encoder available for selected codec.");
         return;
     }
     LogLine("INFO", "Using encoder: %s (%ux%u @ %u fps)",
             encoder->Name(), encCfg.width, encCfg.height, encCfg.fpsNum);
 
-    // Unified 0-based session clock so video (AMF/NVENC/MF) and audio (WASAPI) share identical PTS base.
     const int64_t sessionStartUs = NowMicroseconds();
     startTimeUs_.store(sessionStartUs, std::memory_order_relaxed);
 
     AsyncWriter writer;
-    WasapiCapture audioCapture;
-    AudioFormat detectedAudio{};
-    bool audioRunning = false;
+    WasapiCapture sysAudio;
+    WasapiCapture micAudio;
+    AudioMixer mixer;
+    AudioFormat activeAudioFmt{};
+    bool sysRunning = false;
+    bool micRunning = false;
 
-    if (config.enableAudio) {
-        audioRunning = audioCapture.Start(true, [&](AudioChunk&& chunk) {
+    if (config.enableSystemAudio) {
+        sysRunning = sysAudio.Start(true, [&](AudioChunk&& chunk) {
             chunk.timestampUs = std::max<int64_t>(
                 0, chunk.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
+            mixer.MixIntoSystem(chunk.samples,
+                                systemGain_.load(std::memory_order_relaxed),
+                                micRunning ? micGain_.load(std::memory_order_relaxed) : 0.0f);
             if (config.enableReplayBuffer) {
                 replayBuffer_.PushAudio(chunk);
             }
             if (config.writeRecordingFile) {
-                if (!writer.AudioQueue().TryPush(std::move(chunk))) {
+                if (!writer.PushAudio(std::move(chunk))) {
                     audioDrops_.fetch_add(1, std::memory_order_relaxed);
                 }
             }
         });
-        if (audioRunning) {
-            detectedAudio = audioCapture.Format();
-            LogLine("INFO", "WASAPI audio started (%u Hz, %u ch).",
-                    detectedAudio.sampleRate, detectedAudio.channels);
-        } else {
-            LogLine("WARN", "WASAPI audio failed to start; continuing video-only.");
+        if (sysRunning) {
+            activeAudioFmt = sysAudio.Format();
+            LogLine("INFO", "WASAPI System Audio started (%u Hz, %u ch).",
+                    activeAudioFmt.sampleRate, activeAudioFmt.channels);
         }
     }
 
+    if (config.enableMic) {
+        micRunning = micAudio.Start(false, [&](AudioChunk&& chunk) {
+            if (sysRunning) {
+                mixer.PushMicSamples(chunk.samples.data(), chunk.frameCount);
+            } else {
+                chunk.timestampUs = std::max<int64_t>(
+                    0, chunk.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
+                AudioMixer::ApplyGainInPlace(chunk.samples, micGain_.load(std::memory_order_relaxed));
+                if (config.enableReplayBuffer) {
+                    replayBuffer_.PushAudio(chunk);
+                }
+                if (config.writeRecordingFile) {
+                    if (!writer.PushAudio(std::move(chunk))) {
+                        audioDrops_.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+            }
+        });
+        if (micRunning) {
+            const auto mf = micAudio.Format();
+            if (sysRunning) {
+                mixer.Configure(activeAudioFmt.sampleRate, activeAudioFmt.channels,
+                                mf.sampleRate, mf.channels);
+            } else {
+                activeAudioFmt = mf;
+            }
+            LogLine("INFO", "WASAPI Microphone started (%u Hz, %u ch).", mf.sampleRate, mf.channels);
+        } else {
+            LogLine("WARN", "WASAPI Microphone failed to start.");
+        }
+    }
+
+    const bool anyAudio = sysRunning || micRunning;
+
     if (config.enableReplayBuffer) {
-        replayBuffer_.Configure(config.replaySeconds, encCfg, detectedAudio, config.audioBitrateKbps, audioRunning);
+        replayBuffer_.Configure(config.replaySeconds, encCfg, activeAudioFmt,
+                                config.audioBitrateKbps, anyAudio);
     }
 
     if (config.writeRecordingFile) {
         WriterConfig wCfg{};
         wCfg.outputPath = config.outputPath;
         wCfg.video = encCfg;
-        wCfg.audio = detectedAudio;
+        wCfg.audio = activeAudioFmt;
         wCfg.audioBitrateKbps = config.audioBitrateKbps;
-        wCfg.enableAudio = audioRunning;
+        wCfg.enableAudio = anyAudio;
         if (!writer.Start(wCfg)) {
-            audioCapture.Stop();
-            LogLine("ERROR", "AsyncWriter::Start failed.");
+            sysAudio.Stop();
+            micAudio.Stop();
             finishWithError(L"Error: Failed to open output file.");
             return;
         }
@@ -268,7 +304,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
 
     while (!stopRequested_.load(std::memory_order_acquire)) {
         const bool isPaused = paused_.load(std::memory_order_acquire);
-        audioCapture.SetPaused(isPaused);
+        sysAudio.SetPaused(isPaused);
+        micAudio.SetPaused(isPaused);
         if (isPaused) {
             Sleep(15);
             continue;
@@ -310,8 +347,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             if (encoder->EncodeFrame(nv12Texture, relPtsUs, batchPackets)) {
                 for (auto& pkt : batchPackets) {
                     if (totalEncodedPackets == 0) {
-                        LogLine("INFO", "First encoded video packet received (%zu bytes, key=%d, pts=%lld us).",
-                                pkt.data.size(), pkt.keyframe ? 1 : 0, static_cast<long long>(pkt.ptsUs));
+                        LogLine("INFO", "First encoded video packet (%zu bytes, key=%d).",
+                                pkt.data.size(), pkt.keyframe ? 1 : 0);
                     }
                     ++totalEncodedPackets;
                     if (config.enableReplayBuffer) {
@@ -341,7 +378,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         }
     }
 
-    audioCapture.Stop();
+    sysAudio.Stop();
+    micAudio.Stop();
     if (config.writeRecordingFile) {
         writer.Stop();
         bytesWritten_.store(writer.BytesWritten(), std::memory_order_relaxed);
@@ -349,7 +387,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     }
     replayBuffer_.Clear();
 
-    LogLine("INFO", "=== Session End: frames=%llu, encodedPkts=%llu, writtenPkts=%llu, bytes=%llu ===",
+    LogLine("INFO", "=== Session End: frames=%llu, encoded=%llu, written=%llu, bytes=%llu ===",
             static_cast<unsigned long long>(framesProcessed_.load()),
             static_cast<unsigned long long>(totalEncodedPackets),
             static_cast<unsigned long long>(writer.VideoPacketsWritten()),

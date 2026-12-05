@@ -8,10 +8,14 @@
 namespace fr {
 namespace {
 
-std::wstring GetIniPath() {
+std::wstring GetExePath() {
     wchar_t exePath[MAX_PATH]{};
     GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-    std::wstring path(exePath);
+    return std::wstring(exePath);
+}
+
+std::wstring GetIniPath() {
+    const std::wstring path = GetExePath();
     const size_t slash = path.find_last_of(L"\\/");
     const std::wstring dir = (slash != std::wstring::npos) ? path.substr(0, slash) : L".";
     return dir + L"\\recbai.ini";
@@ -26,19 +30,42 @@ void WriteInt(const wchar_t* section, const wchar_t* key, int value, const std::
 
 std::wstring GetDefaultVideosDir() {
     PWSTR videosPath = nullptr;
-    std::wstring dir;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Videos, 0, nullptr, &videosPath)) && videosPath) {
-        dir = std::wstring(videosPath) + L"\\RecBai";
+        std::wstring dir = std::wstring(videosPath) + L"\\RecBai";
         CoTaskMemFree(videosPath);
         CreateDirectoryW(dir.c_str(), nullptr);
         return dir;
     }
 
-    wchar_t exePath[MAX_PATH]{};
-    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-    std::wstring path(exePath);
+    const std::wstring path = GetExePath();
     const size_t slash = path.find_last_of(L"\\/");
     return (slash != std::wstring::npos) ? path.substr(0, slash) : L".";
+}
+
+bool SetLaunchWithWindows(bool enable) {
+    HKEY hKey = nullptr;
+    const LONG openRes = RegOpenKeyExW(
+        HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+        0, KEY_SET_VALUE, &hKey);
+    if (openRes != ERROR_SUCCESS || !hKey) {
+        return false;
+    }
+
+    LONG res = ERROR_SUCCESS;
+    if (enable) {
+        const std::wstring cmd = L"\"" + GetExePath() + L"\" --minimized";
+        res = RegSetValueExW(
+            hKey, L"RecBai", 0, REG_SZ,
+            reinterpret_cast<const BYTE*>(cmd.c_str()),
+            static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t)));
+    } else {
+        res = RegDeleteValueW(hKey, L"RecBai");
+        if (res == ERROR_FILE_NOT_FOUND) res = ERROR_SUCCESS;
+    }
+
+    RegCloseKey(hKey);
+    return res == ERROR_SUCCESS;
 }
 
 AppSettings LoadAppSettings() {
@@ -47,6 +74,7 @@ AppSettings LoadAppSettings() {
     constexpr wchar_t kSec[] = L"RecBai";
 
     s.captureMode = std::clamp<int>(GetPrivateProfileIntW(kSec, L"CaptureMode", s.captureMode, ini.c_str()), 0, 2);
+    s.outputFormat = std::clamp<int>(GetPrivateProfileIntW(kSec, L"OutputFormat", s.outputFormat, ini.c_str()), 0, 1);
     s.videoQualityPreset = std::clamp<int>(GetPrivateProfileIntW(kSec, L"VideoQualityPreset", s.videoQualityPreset, ini.c_str()), 0, 4);
     s.audioQualityPreset = std::clamp<int>(GetPrivateProfileIntW(kSec, L"AudioQualityPreset", s.audioQualityPreset, ini.c_str()), 0, 4);
     s.showAdvanced = GetPrivateProfileIntW(kSec, L"ShowAdvanced", 0, ini.c_str()) != 0;
@@ -58,8 +86,15 @@ AppSettings LoadAppSettings() {
     s.bitrateKbps = std::clamp<uint32_t>(GetPrivateProfileIntW(kSec, L"BitrateKbps", static_cast<int>(s.bitrateKbps), ini.c_str()), 500u, 200000u);
     s.qp = std::clamp<uint32_t>(GetPrivateProfileIntW(kSec, L"QP", static_cast<int>(s.qp), ini.c_str()), 14u, 38u);
 
+    s.enableMic = GetPrivateProfileIntW(kSec, L"EnableMic", 0, ini.c_str()) != 0;
+    s.systemVolumePct = std::clamp<int>(GetPrivateProfileIntW(kSec, L"SystemVolumePct", 100, ini.c_str()), 0, 150);
+    s.micVolumePct = std::clamp<int>(GetPrivateProfileIntW(kSec, L"MicVolumePct", 100, ini.c_str()), 0, 150);
+
     s.captureCursor = GetPrivateProfileIntW(kSec, L"CaptureCursor", 1, ini.c_str()) != 0;
     s.audioCue = GetPrivateProfileIntW(kSec, L"AudioCue", 1, ini.c_str()) != 0;
+    s.minimizeOnRecord = GetPrivateProfileIntW(kSec, L"MinimizeOnRecord", 0, ini.c_str()) != 0;
+    s.launchWithWindows = GetPrivateProfileIntW(kSec, L"LaunchWithWindows", 0, ini.c_str()) != 0;
+
     s.replayEnabled = GetPrivateProfileIntW(kSec, L"ReplayEnabled", 0, ini.c_str()) != 0;
     s.replayOnlyMode = GetPrivateProfileIntW(kSec, L"ReplayOnlyMode", 0, ini.c_str()) != 0;
     s.replaySecondsIndex = std::clamp<int>(GetPrivateProfileIntW(kSec, L"ReplaySecondsIndex", s.replaySecondsIndex, ini.c_str()), 0, 2);
@@ -82,6 +117,7 @@ void SaveAppSettings(const AppSettings& s) {
     constexpr wchar_t kSec[] = L"RecBai";
 
     WriteInt(kSec, L"CaptureMode", s.captureMode, ini);
+    WriteInt(kSec, L"OutputFormat", s.outputFormat, ini);
     WriteInt(kSec, L"VideoQualityPreset", s.videoQualityPreset, ini);
     WriteInt(kSec, L"AudioQualityPreset", s.audioQualityPreset, ini);
     WriteInt(kSec, L"ShowAdvanced", s.showAdvanced ? 1 : 0, ini);
@@ -93,8 +129,15 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"BitrateKbps", static_cast<int>(s.bitrateKbps), ini);
     WriteInt(kSec, L"QP", static_cast<int>(s.qp), ini);
 
+    WriteInt(kSec, L"EnableMic", s.enableMic ? 1 : 0, ini);
+    WriteInt(kSec, L"SystemVolumePct", s.systemVolumePct, ini);
+    WriteInt(kSec, L"MicVolumePct", s.micVolumePct, ini);
+
     WriteInt(kSec, L"CaptureCursor", s.captureCursor ? 1 : 0, ini);
     WriteInt(kSec, L"AudioCue", s.audioCue ? 1 : 0, ini);
+    WriteInt(kSec, L"MinimizeOnRecord", s.minimizeOnRecord ? 1 : 0, ini);
+    WriteInt(kSec, L"LaunchWithWindows", s.launchWithWindows ? 1 : 0, ini);
+
     WriteInt(kSec, L"ReplayEnabled", s.replayEnabled ? 1 : 0, ini);
     WriteInt(kSec, L"ReplayOnlyMode", s.replayOnlyMode ? 1 : 0, ini);
     WriteInt(kSec, L"ReplaySecondsIndex", s.replaySecondsIndex, ini);
