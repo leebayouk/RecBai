@@ -7,20 +7,23 @@
 namespace fr {
 
 struct AppSettings {
-    int captureMode = 1;      // 0 = Fullscreen, 1 = Game, 2 = Window
-    int codec = 0;            // 0 = H.264, 1 = HEVC, 2 = AV1
-    int resolution = 0;       // 0 = Native, 1 = 1080p, 2 = 720p
-    int fpsIndex = 1;         // 0 = 30, 1 = 60, 2 = 120
-    int rateControl = 0;      // 0 = VBR, 1 = CQP
+    int captureMode = 1;         // 0 = Fullscreen, 1 = Game, 2 = Window
+    int videoQualityPreset = 2;  // 0 = Low, 1 = Medium, 2 = High, 3 = Ultra, 4 = Custom
+    int audioQualityPreset = 3;  // 0 = Off, 1 = Low (64k), 2 = Med (128k), 3 = High (192k), 4 = Ultra (256k)
+    bool showAdvanced = false;
+
+    int codec = 0;               // 0 = H.264, 1 = HEVC, 2 = AV1
+    int resolution = 1;          // 0 = Native, 1 = 1080p, 2 = 720p, 3 = 480p
+    int fpsIndex = 1;            // 0 = 30, 1 = 60, 2 = 120
+    int rateControl = 0;         // 0 = VBR, 1 = CQP
     uint32_t bitrateKbps = 15000;
     uint32_t qp = 22;
 
-    bool enableAudio = true;
     bool captureCursor = true;
     bool audioCue = true;
     bool replayEnabled = false;
-    bool replayOnlyMode = false;  // Zero continuous SSD writes; saves only on Replay hotkey
-    int replaySecondsIndex = 1;   // 0 = 30s, 1 = 60s, 2 = 120s
+    bool replayOnlyMode = false;
+    int replaySecondsIndex = 1;  // 0 = 30s, 1 = 60s, 2 = 120s
 
     UINT hotkeyRecord = VK_F9;
     UINT hotkeyPause = VK_F10;
@@ -29,10 +32,7 @@ struct AppSettings {
     std::wstring outputDir;
 };
 
-// Returns the default Videos\RecBai directory (creating it if needed).
 std::wstring GetDefaultVideosDir();
-
-// Loads and saves RecBai settings from recbai.ini next to RecBai.exe.
 AppSettings LoadAppSettings();
 void SaveAppSettings(const AppSettings& settings);
 

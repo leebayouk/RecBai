@@ -47,14 +47,17 @@ AppSettings LoadAppSettings() {
     constexpr wchar_t kSec[] = L"RecBai";
 
     s.captureMode = std::clamp<int>(GetPrivateProfileIntW(kSec, L"CaptureMode", s.captureMode, ini.c_str()), 0, 2);
+    s.videoQualityPreset = std::clamp<int>(GetPrivateProfileIntW(kSec, L"VideoQualityPreset", s.videoQualityPreset, ini.c_str()), 0, 4);
+    s.audioQualityPreset = std::clamp<int>(GetPrivateProfileIntW(kSec, L"AudioQualityPreset", s.audioQualityPreset, ini.c_str()), 0, 4);
+    s.showAdvanced = GetPrivateProfileIntW(kSec, L"ShowAdvanced", 0, ini.c_str()) != 0;
+
     s.codec = std::clamp<int>(GetPrivateProfileIntW(kSec, L"Codec", s.codec, ini.c_str()), 0, 2);
-    s.resolution = std::clamp<int>(GetPrivateProfileIntW(kSec, L"Resolution", s.resolution, ini.c_str()), 0, 2);
+    s.resolution = std::clamp<int>(GetPrivateProfileIntW(kSec, L"Resolution", s.resolution, ini.c_str()), 0, 3);
     s.fpsIndex = std::clamp<int>(GetPrivateProfileIntW(kSec, L"FpsIndex", s.fpsIndex, ini.c_str()), 0, 2);
     s.rateControl = std::clamp<int>(GetPrivateProfileIntW(kSec, L"RateControl", s.rateControl, ini.c_str()), 0, 1);
-    s.bitrateKbps = std::clamp<uint32_t>(GetPrivateProfileIntW(kSec, L"BitrateKbps", static_cast<int>(s.bitrateKbps), ini.c_str()), 1000u, 200000u);
+    s.bitrateKbps = std::clamp<uint32_t>(GetPrivateProfileIntW(kSec, L"BitrateKbps", static_cast<int>(s.bitrateKbps), ini.c_str()), 500u, 200000u);
     s.qp = std::clamp<uint32_t>(GetPrivateProfileIntW(kSec, L"QP", static_cast<int>(s.qp), ini.c_str()), 14u, 38u);
 
-    s.enableAudio = GetPrivateProfileIntW(kSec, L"EnableAudio", 1, ini.c_str()) != 0;
     s.captureCursor = GetPrivateProfileIntW(kSec, L"CaptureCursor", 1, ini.c_str()) != 0;
     s.audioCue = GetPrivateProfileIntW(kSec, L"AudioCue", 1, ini.c_str()) != 0;
     s.replayEnabled = GetPrivateProfileIntW(kSec, L"ReplayEnabled", 0, ini.c_str()) != 0;
@@ -79,6 +82,10 @@ void SaveAppSettings(const AppSettings& s) {
     constexpr wchar_t kSec[] = L"RecBai";
 
     WriteInt(kSec, L"CaptureMode", s.captureMode, ini);
+    WriteInt(kSec, L"VideoQualityPreset", s.videoQualityPreset, ini);
+    WriteInt(kSec, L"AudioQualityPreset", s.audioQualityPreset, ini);
+    WriteInt(kSec, L"ShowAdvanced", s.showAdvanced ? 1 : 0, ini);
+
     WriteInt(kSec, L"Codec", s.codec, ini);
     WriteInt(kSec, L"Resolution", s.resolution, ini);
     WriteInt(kSec, L"FpsIndex", s.fpsIndex, ini);
@@ -86,7 +93,6 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"BitrateKbps", static_cast<int>(s.bitrateKbps), ini);
     WriteInt(kSec, L"QP", static_cast<int>(s.qp), ini);
 
-    WriteInt(kSec, L"EnableAudio", s.enableAudio ? 1 : 0, ini);
     WriteInt(kSec, L"CaptureCursor", s.captureCursor ? 1 : 0, ini);
     WriteInt(kSec, L"AudioCue", s.audioCue ? 1 : 0, ini);
     WriteInt(kSec, L"ReplayEnabled", s.replayEnabled ? 1 : 0, ini);

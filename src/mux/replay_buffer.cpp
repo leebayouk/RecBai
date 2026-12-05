@@ -9,11 +9,13 @@ namespace fr {
 void ReplayBuffer::Configure(uint32_t maxSeconds,
                              const EncodeConfig& videoCfg,
                              const AudioFormat& audioFmt,
+                             uint32_t audioBitrateKbps,
                              bool enableAudio) {
     std::lock_guard<std::mutex> lock(mutex_);
     maxSeconds_ = std::clamp(maxSeconds, 5u, 300u);
     videoCfg_ = videoCfg;
     audioFmt_ = audioFmt;
+    audioBitrateKbps_ = std::clamp(audioBitrateKbps, 32u, 320u);
     enableAudio_ = enableAudio;
     video_.clear();
     audio_.clear();
@@ -46,7 +48,6 @@ void ReplayBuffer::TrimLocked(int64_t latestPtsUs) {
     const int64_t cutoffUs = latestPtsUs - static_cast<int64_t>(maxSeconds_) * 1'000'000LL;
     if (cutoffUs <= 0 || video_.size() < 2) return;
 
-    // Advance front only to a keyframe so the buffer always begins on a decodable IDR frame.
     size_t dropCount = 0;
     for (size_t i = 1; i < video_.size(); ++i) {
         if (video_[i].ptsUs <= cutoffUs && video_[i].keyframe) {
@@ -87,7 +88,6 @@ bool ReplayBuffer::SaveSnapshotAsync(const std::string& outputPath) {
             return false;
         }
 
-        // Start from the first keyframe in the buffer.
         size_t startIdx = 0;
         while (startIdx < video_.size() && !video_[startIdx].keyframe) {
             ++startIdx;
@@ -111,10 +111,10 @@ bool ReplayBuffer::SaveSnapshotAsync(const std::string& outputPath) {
         wCfg.outputPath = outputPath;
         wCfg.video = videoCfg_;
         wCfg.audio = audioFmt_;
+        wCfg.audioBitrateKbps = audioBitrateKbps_;
         wCfg.enableAudio = enableAudio_ && !audioSnap.empty();
     }
 
-    // Write the snapshot on a short-lived worker thread so live recording/buffering never stalls.
     std::thread([wCfg, v = std::move(videoSnap), a = std::move(audioSnap)]() mutable {
         AsyncWriter writer;
         if (!writer.Start(wCfg)) {

@@ -27,6 +27,7 @@ struct RecorderConfig {
     HWND targetWindow = nullptr;
     bool captureCursor = true;
     bool enableAudio = true;
+    uint32_t audioBitrateKbps = 192;
 
     uint32_t outWidth = 0;   // 0 = match source width
     uint32_t outHeight = 0;  // 0 = match source height

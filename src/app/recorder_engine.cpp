@@ -238,7 +238,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     }
 
     if (config.enableReplayBuffer) {
-        replayBuffer_.Configure(config.replaySeconds, encCfg, detectedAudio, audioRunning);
+        replayBuffer_.Configure(config.replaySeconds, encCfg, detectedAudio, config.audioBitrateKbps, audioRunning);
     }
 
     if (config.writeRecordingFile) {
@@ -246,6 +246,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         wCfg.outputPath = config.outputPath;
         wCfg.video = encCfg;
         wCfg.audio = detectedAudio;
+        wCfg.audioBitrateKbps = config.audioBitrateKbps;
         wCfg.enableAudio = audioRunning;
         if (!writer.Start(wCfg)) {
             audioCapture.Stop();

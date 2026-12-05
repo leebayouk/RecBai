@@ -15,13 +15,10 @@ struct WriterConfig {
     std::string outputPath;
     EncodeConfig video{};
     AudioFormat audio{};
+    uint32_t audioBitrateKbps = 192;
     bool enableAudio = true;
 };
 
-// Dedicated asynchronous muxer / disk writer thread.
-// - With FFmpeg (FR_ENABLE_FFMPEG): muxes video + AAC audio into MKV or crash-safe fragmented MP4.
-// - Without FFmpeg: writes buffered 2 MB sequential raw Annex-B video (+ optional float32 WAV)
-//   so Milestone 2 builds and records with zero external dependencies.
 class AsyncWriter {
 public:
     AsyncWriter();
