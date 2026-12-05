@@ -84,7 +84,8 @@ AppSettings LoadAppSettings() {
     s.fpsIndex = std::clamp<int>(GetPrivateProfileIntW(kSec, L"FpsIndex", s.fpsIndex, ini.c_str()), 0, 2);
     s.rateControl = std::clamp<int>(GetPrivateProfileIntW(kSec, L"RateControl", s.rateControl, ini.c_str()), 0, 1);
     s.bitrateKbps = std::clamp<uint32_t>(GetPrivateProfileIntW(kSec, L"BitrateKbps", static_cast<int>(s.bitrateKbps), ini.c_str()), 500u, 200000u);
-    s.qp = std::clamp<uint32_t>(GetPrivateProfileIntW(kSec, L"QP", static_cast<int>(s.qp), ini.c_str()), 14u, 38u);
+    s.qp = std::clamp<uint32_t>(GetPrivateProfileIntW(kSec, L"QP", static_cast<int>(s.qp), ini.c_str()), 12u, 38u);
+    s.qualityPercent = std::clamp<int>(GetPrivateProfileIntW(kSec, L"QualityPercent", 85, ini.c_str()), 10, 100);
 
     s.enableMic = GetPrivateProfileIntW(kSec, L"EnableMic", 0, ini.c_str()) != 0;
     s.systemVolumePct = std::clamp<int>(GetPrivateProfileIntW(kSec, L"SystemVolumePct", 100, ini.c_str()), 0, 150);
@@ -128,6 +129,7 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"RateControl", s.rateControl, ini);
     WriteInt(kSec, L"BitrateKbps", static_cast<int>(s.bitrateKbps), ini);
     WriteInt(kSec, L"QP", static_cast<int>(s.qp), ini);
+    WriteInt(kSec, L"QualityPercent", s.qualityPercent, ini);
 
     WriteInt(kSec, L"EnableMic", s.enableMic ? 1 : 0, ini);
     WriteInt(kSec, L"SystemVolumePct", s.systemVolumePct, ini);

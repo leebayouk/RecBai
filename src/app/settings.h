@@ -14,11 +14,12 @@ struct AppSettings {
     bool showAdvanced = false;
 
     int codec = 1;               // 0 = H.264, 1 = HEVC (Default), 2 = AV1
-    int resolution = 1;          // 0 = Native, 1 = 1080p, 2 = 720p, 3 = 480p
+    int resolution = 0;          // 0 = Native, 1 = 1080p, 2 = 720p, 3 = 480p
     int fpsIndex = 1;            // 0 = 30, 1 = 60, 2 = 120
     int rateControl = 1;         // 0 = VBR, 1 = CQP (Default)
     uint32_t bitrateKbps = 15000;
-    uint32_t qp = 21;
+    uint32_t qp = 18;
+    int qualityPercent = 85;     // 10..100% beginner-friendly quality slider
 
     bool enableMic = false;
     int systemVolumePct = 100;   // 0..150%

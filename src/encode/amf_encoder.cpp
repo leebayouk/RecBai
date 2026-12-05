@@ -162,10 +162,8 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     const amf_int64 targetBps = static_cast<amf_int64>(config_.bitrateKbps) * 1000LL;
 
     if (config_.codec == VideoCodec::H264) {
-        comp->SetProperty(AMF_VIDEO_ENCODER_USAGE,
-                          config_.lowLatency ? AMF_VIDEO_ENCODER_USAGE_LOW_LATENCY
-                                             : AMF_VIDEO_ENCODER_USAGE_TRANSCONDING);
-        comp->SetProperty(AMF_VIDEO_ENCODER_QUALITY_PRESET, AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED);
+        comp->SetProperty(AMF_VIDEO_ENCODER_USAGE, AMF_VIDEO_ENCODER_USAGE_TRANSCONDING);
+        comp->SetProperty(AMF_VIDEO_ENCODER_QUALITY_PRESET, AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY);
         comp->SetProperty(AMF_VIDEO_ENCODER_ENABLE_VBAQ, true);
         comp->SetProperty(AMF_VIDEO_ENCODER_PROFILE, AMF_VIDEO_ENCODER_PROFILE_HIGH);
         comp->SetProperty(AMF_VIDEO_ENCODER_FRAMESIZE,
@@ -190,10 +188,12 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
             comp->SetProperty(AMF_VIDEO_ENCODER_PEAK_BITRATE, (targetBps * 3) / 2);
         }
     } else if (config_.codec == VideoCodec::HEVC) {
-        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_USAGE,
-                          config_.lowLatency ? AMF_VIDEO_ENCODER_HEVC_USAGE_LOW_LATENCY
-                                             : AMF_VIDEO_ENCODER_HEVC_USAGE_TRANSCONDING);
-        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET, AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_BALANCED);
+        // Use TRANSCODING + QUALITY preset + TIER_HIGH so AMD Polaris/RDNA HEVC retains full
+        // motion-search precision and crisp texture detail (LOW_LATENCY softens HEVC significantly).
+        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_USAGE, AMF_VIDEO_ENCODER_HEVC_USAGE_TRANSCODING);
+        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_PROFILE, AMF_VIDEO_ENCODER_HEVC_PROFILE_MAIN);
+        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_TIER, AMF_VIDEO_ENCODER_HEVC_TIER_HIGH);
+        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET, AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_QUALITY);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_ENABLE_VBAQ, true);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_FRAMESIZE,
                           AMFConstructSize(config_.width, config_.height));
@@ -202,10 +202,10 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_HEADER_INSERTION_MODE, AMF_VIDEO_ENCODER_HEVC_HEADER_INSERTION_MODE_IDR_ALIGNED);
 
         if (config_.rateControl == RateControlMode::CQP) {
-            const amf_int64 qp = static_cast<amf_int64>(std::clamp(config_.qp, 14u, 38u));
+            const amf_int64 qp = static_cast<amf_int64>(std::clamp(config_.qp, 12u, 38u));
             comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD,
                               AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_CONSTANT_QP);
-            comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_QP_I, qp);
+            comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_QP_I, std::max<amf_int64>(12, qp - 2));
             comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_QP_P, qp);
         } else {
             comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD,

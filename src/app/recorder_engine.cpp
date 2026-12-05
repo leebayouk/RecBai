@@ -180,8 +180,11 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         capture = std::move(game);
     }
 
-    const uint32_t outW = config.outWidth > 0 ? config.outWidth : capture->Width();
-    const uint32_t outH = config.outHeight > 0 ? config.outHeight : capture->Height();
+    // Never upscale above native source resolution (prevents scaling blur on smaller displays/windows).
+    const uint32_t srcW = capture->Width();
+    const uint32_t srcH = capture->Height();
+    const uint32_t outW = (config.outWidth > 0 && config.outWidth < srcW) ? config.outWidth : srcW;
+    const uint32_t outH = (config.outHeight > 0 && config.outHeight < srcH) ? config.outHeight : srcH;
 
     ColorConverter converter;
     if (!converter.Initialize(gpu, outW, outH)) {
@@ -197,7 +200,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     encCfg.gopSeconds = config.enableReplayBuffer ? 2u : 4u;
     encCfg.rateControl = config.rateControl;
     encCfg.bitrateKbps = std::max(500u, config.bitrateKbps);
-    encCfg.qp = std::clamp(config.qp, 14u, 38u);
+    encCfg.qp = std::clamp(config.qp, 12u, 38u);
     encCfg.codec = config.codec;
     encCfg.lowLatency = true;
 
