@@ -19,7 +19,8 @@ struct AppSettings {
     bool captureCursor = true;
     bool audioCue = true;
     bool replayEnabled = false;
-    int replaySecondsIndex = 1;  // 0 = 30s, 1 = 60s, 2 = 120s
+    bool replayOnlyMode = false;  // Zero continuous SSD writes; saves only on Replay hotkey
+    int replaySecondsIndex = 1;   // 0 = 30s, 1 = 60s, 2 = 120s
 
     UINT hotkeyRecord = VK_F9;
     UINT hotkeyPause = VK_F10;
@@ -27,6 +28,9 @@ struct AppSettings {
 
     std::wstring outputDir;
 };
+
+// Returns the default Videos\RecBai directory (creating it if needed).
+std::wstring GetDefaultVideosDir();
 
 // Loads and saves RecBai settings from recbai.ini next to RecBai.exe.
 AppSettings LoadAppSettings();

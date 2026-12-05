@@ -144,6 +144,11 @@ bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
             var.boolVal = VARIANT_TRUE;
             codecApi->SetValue(&CODECAPI_AVLowLatencyMode, &var);
         }
+
+        // Force an immediate IDR keyframe on frame 0 for clean playback and replay slicing.
+        var.vt = VT_UI4;
+        var.ulVal = 1;
+        codecApi->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &var);
     }
 
     Microsoft::WRL::ComPtr<IMFMediaType> outType;

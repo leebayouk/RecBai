@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(RecBai VERSION 1.0.1 LANGUAGES CXX)
+project(RecBai VERSION 1.0.3 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "RecBai targets Windows 10/11 (MSVC x64) with Direct3D 11, DXGI, and Windows.Graphics.Capture.")
@@ -28,6 +28,7 @@ add_executable(RecBai WIN32
     src/app/win32_ui.h
     src/app/win32_ui.cpp
     src/app/RecBai.manifest
+    src/app/RecBai.rc
     src/gpu/d3d_context.h
     src/gpu/d3d_context.cpp
     src/gpu/color_convert.h
@@ -56,6 +57,7 @@ add_executable(RecBai WIN32
     src/mux/replay_buffer.h
     src/mux/replay_buffer.cpp
     src/util/clock.h
+    src/util/logger.h
     src/util/window_finder.h
     src/util/window_finder.cpp
 )
@@ -79,6 +81,7 @@ if(MSVC)
         /permissive-
         /Zc:__cplusplus
         /EHsc
+        /utf-8
     )
 endif()
 

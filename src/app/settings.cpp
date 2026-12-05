@@ -1,5 +1,7 @@
 #include "app/settings.h"
 
+#include <ShlObj.h>
+
 #include <algorithm>
 #include <string>
 
@@ -22,6 +24,23 @@ void WriteInt(const wchar_t* section, const wchar_t* key, int value, const std::
 
 }  // namespace
 
+std::wstring GetDefaultVideosDir() {
+    PWSTR videosPath = nullptr;
+    std::wstring dir;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Videos, 0, nullptr, &videosPath)) && videosPath) {
+        dir = std::wstring(videosPath) + L"\\RecBai";
+        CoTaskMemFree(videosPath);
+        CreateDirectoryW(dir.c_str(), nullptr);
+        return dir;
+    }
+
+    wchar_t exePath[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    std::wstring path(exePath);
+    const size_t slash = path.find_last_of(L"\\/");
+    return (slash != std::wstring::npos) ? path.substr(0, slash) : L".";
+}
+
 AppSettings LoadAppSettings() {
     AppSettings s{};
     const std::wstring ini = GetIniPath();
@@ -39,6 +58,7 @@ AppSettings LoadAppSettings() {
     s.captureCursor = GetPrivateProfileIntW(kSec, L"CaptureCursor", 1, ini.c_str()) != 0;
     s.audioCue = GetPrivateProfileIntW(kSec, L"AudioCue", 1, ini.c_str()) != 0;
     s.replayEnabled = GetPrivateProfileIntW(kSec, L"ReplayEnabled", 0, ini.c_str()) != 0;
+    s.replayOnlyMode = GetPrivateProfileIntW(kSec, L"ReplayOnlyMode", 0, ini.c_str()) != 0;
     s.replaySecondsIndex = std::clamp<int>(GetPrivateProfileIntW(kSec, L"ReplaySecondsIndex", s.replaySecondsIndex, ini.c_str()), 0, 2);
 
     s.hotkeyRecord = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyRecord", VK_F9, ini.c_str()), VK_F6, VK_F12);
@@ -48,6 +68,9 @@ AppSettings LoadAppSettings() {
     wchar_t dirBuf[MAX_PATH]{};
     GetPrivateProfileStringW(kSec, L"OutputDir", L"", dirBuf, MAX_PATH, ini.c_str());
     s.outputDir = dirBuf;
+    if (s.outputDir.empty()) {
+        s.outputDir = GetDefaultVideosDir();
+    }
     return s;
 }
 
@@ -67,6 +90,7 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"CaptureCursor", s.captureCursor ? 1 : 0, ini);
     WriteInt(kSec, L"AudioCue", s.audioCue ? 1 : 0, ini);
     WriteInt(kSec, L"ReplayEnabled", s.replayEnabled ? 1 : 0, ini);
+    WriteInt(kSec, L"ReplayOnlyMode", s.replayOnlyMode ? 1 : 0, ini);
     WriteInt(kSec, L"ReplaySecondsIndex", s.replaySecondsIndex, ini);
 
     WriteInt(kSec, L"HotkeyRecord", static_cast<int>(s.hotkeyRecord), ini);

@@ -56,6 +56,8 @@ enum ControlId : int {
     kIdPauseBtn = 123,
     kIdSaveReplayBtn = 124,
     kIdStatusLabel = 125,
+    kIdOpenDirBtn = 126,
+    kIdReplayOnlyCheck = 127,
 };
 
 struct UiState {
@@ -84,6 +86,8 @@ struct UiState {
     HWND hkReplayCombo = nullptr;
     HWND outputEdit = nullptr;
     HWND browseBtn = nullptr;
+    HWND openDirBtn = nullptr;
+    HWND replayOnlyCheck = nullptr;
     HWND recordBtn = nullptr;
     HWND pauseBtn = nullptr;
     HWND saveReplayBtn = nullptr;
@@ -225,6 +229,7 @@ AppSettings ReadSettingsFromUi(const UiState& st) {
     s.captureCursor = (SendMessageW(st.cursorCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
     s.audioCue = (SendMessageW(st.cueCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
     s.replayEnabled = (SendMessageW(st.replayCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    s.replayOnlyMode = (SendMessageW(st.replayOnlyCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
     s.replaySecondsIndex = static_cast<int>(SendMessageW(st.replaySecCombo, CB_GETCURSEL, 0, 0));
 
     s.hotkeyRecord = IndexToVk(SendMessageW(st.hkRecCombo, CB_GETCURSEL, 0, 0));
@@ -283,6 +288,7 @@ void UpdateControlEnabledState(UiState& st, bool recording) {
     EnableWindow(st.cueCheck, !recording);
     EnableWindow(st.replayCheck, !recording);
     EnableWindow(st.replaySecCombo, !recording && replayChecked);
+    EnableWindow(st.replayOnlyCheck, !recording && replayChecked);
     EnableWindow(st.hkRecCombo, !recording);
     EnableWindow(st.hkPauseCombo, !recording);
     EnableWindow(st.hkReplayCombo, !recording);
@@ -457,7 +463,7 @@ void ToggleRecording(UiState& st) {
     cfg.qp = st.settings.qp;
     cfg.enableAudio = st.settings.enableAudio;
     cfg.captureCursor = st.settings.captureCursor;
-    cfg.writeRecordingFile = true;
+    cfg.writeRecordingFile = !(st.settings.replayEnabled && st.settings.replayOnlyMode);
     cfg.enableReplayBuffer = st.settings.replayEnabled;
     cfg.replaySeconds = (st.settings.replaySecondsIndex == 0) ? 30u
                       : (st.settings.replaySecondsIndex == 2) ? 120u : 60u;
@@ -467,6 +473,8 @@ void ToggleRecording(UiState& st) {
         outW = MakeTimestampedPath(st.settings.outputDir, L"RecBai", cfg.codec);
         SetWindowTextW(st.outputEdit, outW.c_str());
     }
+    const std::wstring outDir = ExtractDirectory(outW);
+    if (!outDir.empty()) CreateDirectoryW(outDir.c_str(), nullptr);
     cfg.outputPath = WideToUtf8(outW);
 
     if (st.engine.Start(cfg)) {
@@ -531,7 +539,8 @@ void AddTrayIcon(UiState& st) {
     st.trayIcon.uID = 1;
     st.trayIcon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     st.trayIcon.uCallbackMessage = kWmTrayIcon;
-    st.trayIcon.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    st.trayIcon.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101));
+    if (!st.trayIcon.hIcon) st.trayIcon.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
     wcscpy_s(st.trayIcon.szTip, L"RecBai — Zero-Copy GPU Recorder");
     if (Shell_NotifyIconW(NIM_ADD, &st.trayIcon)) {
         st.trayAdded = true;
@@ -570,7 +579,7 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     };
 
     auto makeLabel = [&](const wchar_t* text, int x, int y, int w, int h, int id = 0, bool bold = false) {
-        HWND lbl = CreateWindowExW(0, L"STATIC", text, WS_CHILD | WS_VISIBLE | SS_LEFT,
+        HWND lbl = CreateWindowExW(0, L"STATIC", text, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
                                    x, y, w, h, st.hwnd,
                                    reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), hInst, nullptr);
         setFont(lbl, bold);
@@ -595,7 +604,7 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     setFont(st.updateBtn);
 
     // Row 2: Capture Mode
-    makeLabel(L"Capture Mode:", 16, 46, 100, 20);
+    makeLabel(L"Capture Mode:", 16, 42, 100, 24);
     st.modeCombo = makeCombo(120, 42, 342, 120, kIdModeCombo);
     SendMessageW(st.modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Fullscreen (DXGI Monitor 0)"));
     SendMessageW(st.modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Game Capture (Auto WGC + DXGI)"));
@@ -603,7 +612,7 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     SendMessageW(st.modeCombo, CB_SETCURSEL, st.settings.captureMode, 0);
 
     // Row 3: Target Window
-    makeLabel(L"Target Window:", 16, 80, 100, 20);
+    makeLabel(L"Target Window:", 16, 76, 100, 24);
     st.windowCombo = makeCombo(120, 76, 268, 180, kIdWindowCombo);
     st.refreshBtn = CreateWindowExW(0, L"BUTTON", L"Refresh",
                                     WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
@@ -612,21 +621,21 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     setFont(st.refreshBtn);
 
     // Row 4: Codec | Resolution | FPS
-    makeLabel(L"Codec:", 16, 114, 48, 20);
+    makeLabel(L"Codec:", 16, 110, 48, 24);
     st.codecCombo = makeCombo(66, 110, 82, 100, kIdCodecCombo);
     SendMessageW(st.codecCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"H.264"));
     SendMessageW(st.codecCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"HEVC"));
     SendMessageW(st.codecCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"AV1"));
     SendMessageW(st.codecCombo, CB_SETCURSEL, st.settings.codec, 0);
 
-    makeLabel(L"Res:", 160, 114, 34, 20);
+    makeLabel(L"Res:", 160, 110, 34, 24);
     st.resCombo = makeCombo(196, 110, 134, 100, kIdResCombo);
     SendMessageW(st.resCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Native"));
     SendMessageW(st.resCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"1920x1080 (1080p)"));
     SendMessageW(st.resCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"1280x720 (720p)"));
     SendMessageW(st.resCombo, CB_SETCURSEL, st.settings.resolution, 0);
 
-    makeLabel(L"FPS:", 342, 114, 32, 20);
+    makeLabel(L"FPS:", 342, 110, 32, 24);
     st.fpsCombo = makeCombo(378, 110, 84, 100, kIdFpsCombo);
     SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"30"));
     SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"60"));
@@ -634,13 +643,13 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     SendMessageW(st.fpsCombo, CB_SETCURSEL, st.settings.fpsIndex, 0);
 
     // Row 5: Rate Control (VBR/CQP) | Value | Replay Buffer
-    makeLabel(L"Quality:", 16, 148, 52, 20);
+    makeLabel(L"Quality:", 16, 144, 52, 24);
     st.rateCtrlCombo = makeCombo(70, 144, 106, 100, kIdRateCtrlCombo);
     SendMessageW(st.rateCtrlCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"VBR (Bitrate)"));
     SendMessageW(st.rateCtrlCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"CQP (Quality)"));
     SendMessageW(st.rateCtrlCombo, CB_SETCURSEL, st.settings.rateControl, 0);
 
-    st.rateValLabel = makeLabel(st.settings.rateControl == 1 ? L"QP:" : L"Kbps:", 186, 148, 40, 20, kIdRateValLabel);
+    st.rateValLabel = makeLabel(st.settings.rateControl == 1 ? L"QP:" : L"Kbps:", 186, 144, 40, 24, kIdRateValLabel);
     const std::wstring initVal = std::to_wstring(st.settings.rateControl == 1 ? st.settings.qp : st.settings.bitrateKbps);
     st.rateValEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", initVal.c_str(),
                                      WS_CHILD | WS_VISIBLE | ES_NUMBER | WS_TABSTOP,
@@ -676,40 +685,53 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     setFont(st.cursorCheck);
     SendMessageW(st.cursorCheck, BM_SETCHECK, st.settings.captureCursor ? BST_CHECKED : BST_UNCHECKED, 0);
 
-    st.cueCheck = CreateWindowExW(0, L"BUTTON", L"Start/Stop Beep",
+    st.cueCheck = CreateWindowExW(0, L"BUTTON", L"Beep Cue",
                                   WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
-                                  290, 180, 160, 22, st.hwnd,
+                                  266, 180, 84, 22, st.hwnd,
                                   reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdCueCheck)), hInst, nullptr);
     setFont(st.cueCheck);
     SendMessageW(st.cueCheck, BM_SETCHECK, st.settings.audioCue ? BST_CHECKED : BST_UNCHECKED, 0);
 
+    st.replayOnlyCheck = CreateWindowExW(0, L"BUTTON", L"Replay Only",
+                                         WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
+                                         356, 180, 108, 22, st.hwnd,
+                                         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdReplayOnlyCheck)), hInst, nullptr);
+    setFont(st.replayOnlyCheck);
+    SendMessageW(st.replayOnlyCheck, BM_SETCHECK, st.settings.replayOnlyMode ? BST_CHECKED : BST_UNCHECKED, 0);
+
     // Row 7: Custom Hotkeys
-    makeLabel(L"Hotkeys  Rec:", 16, 214, 84, 20);
-    st.hkRecCombo = makeCombo(102, 210, 62, 140, kIdHkRecCombo);
+    makeLabel(L"Rec Key:", 16, 210, 62, 24);
+    st.hkRecCombo = makeCombo(82, 210, 66, 140, kIdHkRecCombo);
     PopulateHotkeyCombo(st.hkRecCombo, st.settings.hotkeyRecord);
 
-    makeLabel(L"Pause:", 178, 214, 46, 20);
-    st.hkPauseCombo = makeCombo(228, 210, 62, 140, kIdHkPauseCombo);
+    makeLabel(L"Pause Key:", 162, 210, 68, 24);
+    st.hkPauseCombo = makeCombo(234, 210, 66, 140, kIdHkPauseCombo);
     PopulateHotkeyCombo(st.hkPauseCombo, st.settings.hotkeyPause);
 
-    makeLabel(L"Replay:", 304, 214, 52, 20);
-    st.hkReplayCombo = makeCombo(360, 210, 62, 140, kIdHkReplayCombo);
+    makeLabel(L"Replay Key:", 314, 210, 74, 24);
+    st.hkReplayCombo = makeCombo(392, 210, 70, 140, kIdHkReplayCombo);
     PopulateHotkeyCombo(st.hkReplayCombo, st.settings.hotkeyReplay);
 
     // Row 8: Output File
-    makeLabel(L"Output File:", 16, 248, 80, 20);
+    makeLabel(L"Output File:", 16, 244, 80, 24);
     const std::wstring defaultOut = MakeTimestampedPath(st.settings.outputDir, L"RecBai", SelectedCodec(st));
     st.outputEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", defaultOut.c_str(),
                                     WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP,
-                                    100, 244, 288, 23, st.hwnd,
+                                    100, 244, 226, 23, st.hwnd,
                                     reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdOutputEdit)), hInst, nullptr);
     setFont(st.outputEdit);
 
-    st.browseBtn = CreateWindowExW(0, L"BUTTON", L"Browse...",
+    st.browseBtn = CreateWindowExW(0, L"BUTTON", L"Browse",
                                    WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
-                                   394, 244, 68, 24, st.hwnd,
+                                   332, 244, 60, 24, st.hwnd,
                                    reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBrowseBtn)), hInst, nullptr);
     setFont(st.browseBtn);
+
+    st.openDirBtn = CreateWindowExW(0, L"BUTTON", L"Folder",
+                                    WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
+                                    398, 244, 64, 24, st.hwnd,
+                                    reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdOpenDirBtn)), hInst, nullptr);
+    setFont(st.openDirBtn);
 
     // Row 9: Action Buttons (Record | Pause | Save Replay)
     st.recordBtn = CreateWindowExW(0, L"BUTTON", L"Start Recording (F9)",
@@ -780,6 +802,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 PopulateWindowList(*st);
             } else if (id == kIdBrowseBtn && code == BN_CLICKED) {
                 BrowseOutputFile(*st);
+            } else if (id == kIdOpenDirBtn && code == BN_CLICKED) {
+                std::wstring dir = ExtractDirectory(GetControlText(st->outputEdit));
+                if (dir.empty()) dir = GetDefaultVideosDir();
+                CreateDirectoryW(dir.c_str(), nullptr);
+                ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             } else if (id == kIdUpdateBtn && code == BN_CLICKED) {
                 StartAutoUpdateCheck(*st, true);
             } else if (id == kIdRateCtrlCombo && code == CBN_SELCHANGE) {
@@ -922,7 +949,9 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow) {
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW);
     wc.lpszClassName = kClassName;
-    wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(101));
+    if (!wc.hIcon) wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hIconSm = wc.hIcon;
 
     if (!RegisterClassExW(&wc)) {
         return 1;

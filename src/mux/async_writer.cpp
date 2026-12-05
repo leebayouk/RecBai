@@ -1,4 +1,5 @@
 #include "mux/async_writer.h"
+#include "util/logger.h"
 
 #include <Windows.h>
 
@@ -9,12 +10,19 @@
 #include <vector>
 
 #ifdef FR_ENABLE_FFMPEG
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4244)
+#endif
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/opt.h>
 }
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 #endif
 
 namespace fr {
@@ -87,6 +95,10 @@ void AsyncWriter::WriterLoop() {
         return;
     }
     videoStream->time_base = AVRational{1, 1'000'000};
+    videoStream->avg_frame_rate = AVRational{
+        static_cast<int>(std::max(1u, config_.video.fpsNum)),
+        static_cast<int>(std::max(1u, config_.video.fpsDen))};
+    videoStream->r_frame_rate = videoStream->avg_frame_rate;
     videoStream->codecpar->codec_type = AVMEDIA_TYPE_VIDEO;
     switch (config_.video.codec) {
         case VideoCodec::HEVC:
@@ -180,7 +192,7 @@ void AsyncWriter::WriterLoop() {
     auto writeVideoPacket = [&](const EncodedPacket& pkt) {
         if (pkt.data.empty()) return;
         if (firstPtsUs < 0) firstPtsUs = pkt.ptsUs;
-        int64_t relPts = std::max<int64_t>(0, pkt.ptsUs - firstPtsUs);
+        const int64_t relPts = std::max<int64_t>(0, pkt.ptsUs - firstPtsUs);
 
         av_packet_unref(avPkt);
         if (av_new_packet(avPkt, static_cast<int>(pkt.data.size())) < 0) return;
@@ -188,7 +200,6 @@ void AsyncWriter::WriterLoop() {
         avPkt->stream_index = videoStream->index;
 
         int64_t scaledPts = av_rescale_q(relPts, AVRational{1, 1'000'000}, videoStream->time_base);
-        // Enforce strictly monotonic PTS/DTS so av_interleaved_write_frame never fails with EINVAL.
         if (scaledPts <= lastVideoPts) {
             scaledPts = lastVideoPts + 1;
         }
@@ -200,9 +211,14 @@ void AsyncWriter::WriterLoop() {
             avPkt->flags |= AV_PKT_FLAG_KEY;
         }
 
-        if (av_interleaved_write_frame(fmtCtx, avPkt) >= 0) {
+        const int wr = av_interleaved_write_frame(fmtCtx, avPkt);
+        if (wr >= 0) {
             videoWritten_.fetch_add(1, std::memory_order_relaxed);
             bytesWritten_.fetch_add(pkt.data.size(), std::memory_order_relaxed);
+        } else {
+            char errBuf[128]{};
+            av_strerror(wr, errBuf, sizeof(errBuf));
+            LogLine("ERROR", "AsyncWriter: av_interleaved_write_frame failed: %s", errBuf);
         }
     };
 
@@ -221,6 +237,9 @@ void AsyncWriter::WriterLoop() {
 
     auto processAudioChunk = [&](const AudioChunk& chunk) {
         if (!audioCtx || !audioFrame || chunk.frameCount == 0) return;
+        // Align audio start tightly to the first video frame timestamp to prevent A/V offset.
+        if (firstPtsUs < 0 || chunk.timestampUs < firstPtsUs) return;
+
         const size_t frames = chunk.frameCount;
         const size_t chCount = static_cast<size_t>(audioChannels);
         if (chunk.samples.size() < frames * chCount) return;

@@ -8,6 +8,7 @@
 #include "gpu/color_convert.h"
 #include "mux/async_writer.h"
 #include "util/clock.h"
+#include "util/logger.h"
 
 #include <winrt/base.h>
 
@@ -127,6 +128,8 @@ RecorderStats RecorderEngine::GetStats() const {
 
 void RecorderEngine::WorkerMain(RecorderConfig config) {
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    LogLine("INFO", "=== Session Start (mode=%d, out=%s) ===",
+            static_cast<int>(config.mode), config.outputPath.c_str());
 
     auto finishWithError = [&](const std::wstring& msg) {
         SetStatus(msg);
@@ -137,6 +140,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
 
     D3DContext gpu;
     if (!gpu.Initialize(config.adapterIndex)) {
+        LogLine("ERROR", "D3DContext::Initialize failed.");
         finishWithError(L"Error: Failed to initialize Direct3D 11.");
         return;
     }
@@ -145,6 +149,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     if (config.mode == CaptureMode::Fullscreen) {
         auto dxgi = std::make_unique<DxgiCapture>();
         if (!dxgi->Initialize(gpu, config.monitorIndex)) {
+            LogLine("ERROR", "DxgiCapture::Initialize failed.");
             finishWithError(L"Error: DXGI Desktop Duplication failed.");
             return;
         }
@@ -156,6 +161,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         }
         auto wgc = std::make_unique<WgcCapture>();
         if (!wgc->InitializeForWindow(gpu, config.targetWindow, config.captureCursor)) {
+            LogLine("ERROR", "WgcCapture::InitializeForWindow failed.");
             finishWithError(L"Error: Windows.Graphics.Capture failed.");
             return;
         }
@@ -163,6 +169,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     } else {
         auto game = std::make_unique<GameCaptureSource>();
         if (!game->Initialize(gpu, config.monitorIndex, config.captureCursor)) {
+            LogLine("ERROR", "GameCaptureSource::Initialize failed.");
             finishWithError(L"Error: Game Capture initialization failed.");
             return;
         }
@@ -174,6 +181,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
 
     ColorConverter converter;
     if (!converter.Initialize(gpu, outW, outH)) {
+        LogLine("ERROR", "ColorConverter::Initialize(%ux%u) failed.", outW, outH);
         finishWithError(L"Error: Hardware BGRA->NV12 converter failed.");
         return;
     }
@@ -191,9 +199,16 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
 
     auto encoder = CreateHardwareEncoder(gpu, encCfg);
     if (!encoder) {
+        LogLine("ERROR", "CreateHardwareEncoder failed.");
         finishWithError(L"Error: No hardware encoder available for selected codec.");
         return;
     }
+    LogLine("INFO", "Using encoder: %s (%ux%u @ %u fps)",
+            encoder->Name(), encCfg.width, encCfg.height, encCfg.fpsNum);
+
+    // Unified 0-based session clock so video (AMF/NVENC/MF) and audio (WASAPI) share identical PTS base.
+    const int64_t sessionStartUs = NowMicroseconds();
+    startTimeUs_.store(sessionStartUs, std::memory_order_relaxed);
 
     AsyncWriter writer;
     WasapiCapture audioCapture;
@@ -202,6 +217,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
 
     if (config.enableAudio) {
         audioRunning = audioCapture.Start(true, [&](AudioChunk&& chunk) {
+            chunk.timestampUs = std::max<int64_t>(
+                0, chunk.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
             if (config.enableReplayBuffer) {
                 replayBuffer_.PushAudio(chunk);
             }
@@ -213,6 +230,10 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         });
         if (audioRunning) {
             detectedAudio = audioCapture.Format();
+            LogLine("INFO", "WASAPI audio started (%u Hz, %u ch).",
+                    detectedAudio.sampleRate, detectedAudio.channels);
+        } else {
+            LogLine("WARN", "WASAPI audio failed to start; continuing video-only.");
         }
     }
 
@@ -228,18 +249,18 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         wCfg.enableAudio = audioRunning;
         if (!writer.Start(wCfg)) {
             audioCapture.Stop();
+            LogLine("ERROR", "AsyncWriter::Start failed.");
             finishWithError(L"Error: Failed to open output file.");
             return;
         }
     }
 
     MmcssGuard mmcss(L"Capture");
-    startTimeUs_.store(NowMicroseconds(), std::memory_order_relaxed);
     SetStatus(config.writeRecordingFile ? L"Recording" : L"Replay Buffer Active");
 
-    // Smart target-FPS pacing prevents 144Hz/240Hz monitors from overloading a 60 FPS encode.
     const int64_t minFrameIntervalUs = 1'000'000LL / static_cast<int64_t>(std::max(1u, config.fps));
     int64_t lastEncodedUs = 0;
+    uint64_t totalEncodedPackets = 0;
 
     std::vector<EncodedPacket> batchPackets;
     batchPackets.reserve(8);
@@ -273,21 +294,25 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             break;
         }
 
-        // Skip excess frames on high-refresh monitors (e.g. 240Hz -> 60 FPS target).
         if (lastEncodedUs > 0 && (frame.timestampUs - lastEncodedUs) < (minFrameIntervalUs * 85 / 100)) {
             capture->ReleaseFrame();
             continue;
         }
         lastEncodedUs = frame.timestampUs;
 
-        const int64_t adjustedPtsUs =
-            std::max<int64_t>(0, frame.timestampUs - totalPausedUs_.load(std::memory_order_relaxed));
+        const int64_t relPtsUs = std::max<int64_t>(
+            0, frame.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
 
         ID3D11Texture2D* nv12Texture = converter.Convert(frame.texture, frame.width, frame.height);
         if (nv12Texture) {
             batchPackets.clear();
-            if (encoder->EncodeFrame(nv12Texture, adjustedPtsUs, batchPackets)) {
+            if (encoder->EncodeFrame(nv12Texture, relPtsUs, batchPackets)) {
                 for (auto& pkt : batchPackets) {
+                    if (totalEncodedPackets == 0) {
+                        LogLine("INFO", "First encoded video packet received (%zu bytes, key=%d, pts=%lld us).",
+                                pkt.data.size(), pkt.keyframe ? 1 : 0, static_cast<long long>(pkt.ptsUs));
+                    }
+                    ++totalEncodedPackets;
                     if (config.enableReplayBuffer) {
                         replayBuffer_.PushVideo(pkt);
                     }
@@ -309,6 +334,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     batchPackets.clear();
     encoder->Flush(batchPackets);
     for (auto& pkt : batchPackets) {
+        ++totalEncodedPackets;
         if (config.writeRecordingFile) {
             writer.PushVideo(std::move(pkt));
         }
@@ -321,6 +347,12 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         videoDrops_.store(writer.VideoPacketsDropped(), std::memory_order_relaxed);
     }
     replayBuffer_.Clear();
+
+    LogLine("INFO", "=== Session End: frames=%llu, encodedPkts=%llu, writtenPkts=%llu, bytes=%llu ===",
+            static_cast<unsigned long long>(framesProcessed_.load()),
+            static_cast<unsigned long long>(totalEncodedPackets),
+            static_cast<unsigned long long>(writer.VideoPacketsWritten()),
+            static_cast<unsigned long long>(bytesWritten_.load()));
 
     if (stopRequested_.load(std::memory_order_acquire)) {
         SetStatus(config.writeRecordingFile ? L"Saved cleanly" : L"Replay buffer stopped");
