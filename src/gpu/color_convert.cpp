@@ -19,6 +19,8 @@ bool ColorConverter::Initialize(D3DContext& gpu, uint32_t outputWidth, uint32_t 
     outHeight_ = MakeEvenAtLeast2(outputHeight);
     inWidth_ = 0;
     inHeight_ = 0;
+    lastCropW_ = 0;
+    lastCropH_ = 0;
     poolIndex_ = 0;
 
     D3D11_TEXTURE2D_DESC texDesc{};
@@ -52,6 +54,8 @@ bool ColorConverter::EnsureProcessor(uint32_t inWidth, uint32_t inHeight) {
 
     enumerator_.Reset();
     processor_.Reset();
+    lastCropW_ = 0;
+    lastCropH_ = 0;
 
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC contentDesc{};
     contentDesc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
@@ -75,7 +79,6 @@ bool ColorConverter::EnsureProcessor(uint32_t inWidth, uint32_t inHeight) {
         return false;
     }
 
-    // Configure RGB full-range input -> BT.709 limited-range NV12 output for standard HD/4K video.
     D3D11_VIDEO_PROCESSOR_COLOR_SPACE inSpace{};
     inSpace.Usage = 0;
     inSpace.RGB_Range = 0;
@@ -91,6 +94,10 @@ bool ColorConverter::EnsureProcessor(uint32_t inWidth, uint32_t inHeight) {
     gpu_->VideoContext()->VideoProcessorSetOutputColorSpace(processor_.Get(), &outSpace);
 
     gpu_->VideoContext()->VideoProcessorSetStreamAutoProcessingMode(processor_.Get(), 0, FALSE);
+
+    const RECT dstRect{0, 0, static_cast<LONG>(outWidth_), static_cast<LONG>(outHeight_)};
+    gpu_->VideoContext()->VideoProcessorSetStreamDestRect(processor_.Get(), 0, TRUE, &dstRect);
+    gpu_->VideoContext()->VideoProcessorSetOutputTargetRect(processor_.Get(), TRUE, &dstRect);
 
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC outViewDesc{};
     outViewDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
@@ -132,6 +139,13 @@ ID3D11Texture2D* ColorConverter::Convert(ID3D11Texture2D* bgraInput,
         return nullptr;
     }
 
+    if (cropW != lastCropW_ || cropH != lastCropH_) {
+        const RECT srcRect{0, 0, static_cast<LONG>(cropW), static_cast<LONG>(cropH)};
+        gpu_->VideoContext()->VideoProcessorSetStreamSourceRect(processor_.Get(), 0, TRUE, &srcRect);
+        lastCropW_ = cropW;
+        lastCropH_ = cropH;
+    }
+
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC inViewDesc{};
     inViewDesc.FourCC = 0;
     inViewDesc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
@@ -146,12 +160,6 @@ ID3D11Texture2D* ColorConverter::Convert(ID3D11Texture2D* bgraInput,
                      static_cast<unsigned>(hr));
         return nullptr;
     }
-
-    const RECT srcRect{0, 0, static_cast<LONG>(cropW), static_cast<LONG>(cropH)};
-    const RECT dstRect{0, 0, static_cast<LONG>(outWidth_), static_cast<LONG>(outHeight_)};
-    gpu_->VideoContext()->VideoProcessorSetStreamSourceRect(processor_.Get(), 0, TRUE, &srcRect);
-    gpu_->VideoContext()->VideoProcessorSetStreamDestRect(processor_.Get(), 0, TRUE, &dstRect);
-    gpu_->VideoContext()->VideoProcessorSetOutputTargetRect(processor_.Get(), TRUE, &dstRect);
 
     D3D11_VIDEO_PROCESSOR_STREAM stream{};
     stream.Enable = TRUE;

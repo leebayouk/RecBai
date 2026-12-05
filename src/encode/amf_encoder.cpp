@@ -33,10 +33,7 @@ void PullAmfOutputs(amf::AMFComponent* comp, std::vector<EncodedPacket>& outPack
     while (true) {
         amf::AMFDataPtr data;
         const AMF_RESULT res = comp->QueryOutput(&data);
-        if (res == AMF_REPEAT || !data) {
-            break;
-        }
-        if (res != AMF_OK) {
+        if (res == AMF_REPEAT || !data || res != AMF_OK) {
             break;
         }
         amf::AMFBufferPtr buffer(data);
@@ -44,7 +41,7 @@ void PullAmfOutputs(amf::AMFComponent* comp, std::vector<EncodedPacket>& outPack
             EncodedPacket pkt{};
             pkt.data.resize(buffer->GetSize());
             std::memcpy(pkt.data.data(), buffer->GetNative(), buffer->GetSize());
-            pkt.ptsUs = data->GetPts() / 10LL;  // 100-ns -> us
+            pkt.ptsUs = data->GetPts() / 10LL;
             pkt.dtsUs = pkt.ptsUs;
             amf_int64 frameType = 0;
             if (buffer->GetProperty(AMF_VIDEO_ENCODER_OUTPUT_DATA_TYPE, &frameType) == AMF_OK) {
@@ -85,7 +82,6 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
 
     dll_ = LoadLibraryW(L"amfrt64.dll");
     if (!dll_) {
-        std::fprintf(stderr, "[AmfEncoder] amfrt64.dll not found.\n");
         return false;
     }
 
@@ -120,8 +116,16 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         comp->SetProperty(AMF_VIDEO_ENCODER_USAGE,
                           config_.lowLatency ? AMF_VIDEO_ENCODER_USAGE_LOW_LATENCY
                                              : AMF_VIDEO_ENCODER_USAGE_TRANSCONDING);
-        comp->SetProperty(AMF_VIDEO_ENCODER_TARGET_BITRATE,
-                          static_cast<amf_int64>(config_.bitrateKbps) * 1000LL);
+        if (config_.rateControl == RateControlMode::CQP) {
+            const amf_int64 qp = static_cast<amf_int64>(std::clamp(config_.qp, 14u, 38u));
+            comp->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD,
+                              AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CONSTANT_QP);
+            comp->SetProperty(AMF_VIDEO_ENCODER_QP_I, qp);
+            comp->SetProperty(AMF_VIDEO_ENCODER_QP_P, qp);
+        } else {
+            comp->SetProperty(AMF_VIDEO_ENCODER_TARGET_BITRATE,
+                              static_cast<amf_int64>(config_.bitrateKbps) * 1000LL);
+        }
         comp->SetProperty(AMF_VIDEO_ENCODER_FRAMESIZE,
                           AMFConstructSize(config_.width, config_.height));
         comp->SetProperty(AMF_VIDEO_ENCODER_FRAMERATE,
@@ -129,7 +133,6 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     }
 
     if (comp->Init(amf::AMF_SURFACE_NV12, config_.width, config_.height) != AMF_OK) {
-        std::fprintf(stderr, "[AmfEncoder] AMFComponent::Init(NV12) failed.\n");
         return false;
     }
     return true;
@@ -173,18 +176,9 @@ bool AmfEncoder::Flush(std::vector<EncodedPacket>& outPackets) {
 #else
 
 AmfEncoder::~AmfEncoder() = default;
-
-bool AmfEncoder::Initialize(ID3D11Device*, const EncodeConfig&) {
-    return false;  // Built without AMF_SDK_DIR; EncoderFactory uses MfHwEncoder instead.
-}
-
-bool AmfEncoder::EncodeFrame(ID3D11Texture2D*, int64_t, std::vector<EncodedPacket>&) {
-    return false;
-}
-
-bool AmfEncoder::Flush(std::vector<EncodedPacket>&) {
-    return true;
-}
+bool AmfEncoder::Initialize(ID3D11Device*, const EncodeConfig&) { return false; }
+bool AmfEncoder::EncodeFrame(ID3D11Texture2D*, int64_t, std::vector<EncodedPacket>&) { return false; }
+bool AmfEncoder::Flush(std::vector<EncodedPacket>&) { return true; }
 
 #endif
 

@@ -47,6 +47,10 @@ bool RecorderEngine::Start(const RecorderConfig& config) {
     bytesWritten_.store(0, std::memory_order_relaxed);
     videoDrops_.store(0, std::memory_order_relaxed);
     audioDrops_.store(0, std::memory_order_relaxed);
+    totalPausedUs_.store(0, std::memory_order_relaxed);
+    pauseStartUs_.store(0, std::memory_order_relaxed);
+    paused_.store(false, std::memory_order_release);
+    replayActive_.store(config.enableReplayBuffer, std::memory_order_release);
     startTimeUs_.store(NowMicroseconds(), std::memory_order_relaxed);
     stopRequested_.store(false, std::memory_order_release);
     running_.store(true, std::memory_order_release);
@@ -61,21 +65,56 @@ void RecorderEngine::Stop() {
     if (worker_.joinable()) {
         worker_.join();
     }
+    paused_.store(false, std::memory_order_release);
+    replayActive_.store(false, std::memory_order_release);
     running_.store(false, std::memory_order_release);
+}
+
+bool RecorderEngine::TogglePause() {
+    if (!running_.load(std::memory_order_acquire)) {
+        return false;
+    }
+    const bool currentlyPaused = paused_.load(std::memory_order_acquire);
+    if (!currentlyPaused) {
+        pauseStartUs_.store(NowMicroseconds(), std::memory_order_relaxed);
+        paused_.store(true, std::memory_order_release);
+        SetStatus(L"Paused");
+        return true;
+    } else {
+        const int64_t pauseStart = pauseStartUs_.load(std::memory_order_relaxed);
+        if (pauseStart > 0) {
+            const int64_t delta = std::max<int64_t>(0, NowMicroseconds() - pauseStart);
+            totalPausedUs_.fetch_add(delta, std::memory_order_relaxed);
+        }
+        paused_.store(false, std::memory_order_release);
+        SetStatus(L"Recording");
+        return false;
+    }
+}
+
+bool RecorderEngine::SaveReplay(const std::string& clipOutputPath) {
+    if (!running_.load(std::memory_order_acquire) || !replayActive_.load(std::memory_order_acquire)) {
+        return false;
+    }
+    return replayBuffer_.SaveSnapshotAsync(clipOutputPath);
 }
 
 RecorderStats RecorderEngine::GetStats() const {
     RecorderStats stats{};
     stats.recording = running_.load(std::memory_order_acquire);
+    stats.paused = paused_.load(std::memory_order_acquire);
+    stats.replayActive = replayActive_.load(std::memory_order_acquire);
     stats.framesProcessed = framesProcessed_.load(std::memory_order_relaxed);
     stats.bytesWritten = bytesWritten_.load(std::memory_order_relaxed);
+    stats.replayBytes = stats.replayActive ? replayBuffer_.BufferedBytes() : 0;
     stats.videoDrops = videoDrops_.load(std::memory_order_relaxed);
     stats.audioDrops = audioDrops_.load(std::memory_order_relaxed);
 
     const int64_t startUs = startTimeUs_.load(std::memory_order_relaxed);
     if (stats.recording && startUs > 0) {
-        const int64_t nowUs = NowMicroseconds();
-        stats.elapsedSec = std::max(0.0, static_cast<double>(nowUs - startUs) / 1'000'000.0);
+        const int64_t nowUs = stats.paused ? pauseStartUs_.load(std::memory_order_relaxed) : NowMicroseconds();
+        const int64_t activeUs = std::max<int64_t>(0, nowUs - startUs - totalPausedUs_.load(std::memory_order_relaxed));
+        stats.elapsedSec = static_cast<double>(activeUs) / 1'000'000.0;
         if (stats.elapsedSec > 0.05) {
             stats.avgFps = static_cast<double>(stats.framesProcessed) / stats.elapsedSec;
         }
@@ -91,6 +130,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
 
     auto finishWithError = [&](const std::wstring& msg) {
         SetStatus(msg);
+        replayActive_.store(false, std::memory_order_release);
         running_.store(false, std::memory_order_release);
         winrt::uninit_apartment();
     };
@@ -143,7 +183,9 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     encCfg.height = converter.OutputHeight();
     encCfg.fpsNum = std::max(1u, config.fps);
     encCfg.fpsDen = 1;
+    encCfg.rateControl = config.rateControl;
     encCfg.bitrateKbps = std::max(1000u, config.bitrateKbps);
+    encCfg.qp = std::clamp(config.qp, 14u, 38u);
     encCfg.codec = config.codec;
     encCfg.lowLatency = true;
 
@@ -155,34 +197,61 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
 
     AsyncWriter writer;
     WasapiCapture audioCapture;
-
-    WriterConfig wCfg{};
-    wCfg.outputPath = config.outputPath;
-    wCfg.video = encCfg;
-    wCfg.enableAudio = config.enableAudio;
+    AudioFormat detectedAudio{};
+    bool audioRunning = false;
 
     if (config.enableAudio) {
-        if (audioCapture.Start(true, writer.AudioQueue())) {
-            wCfg.audio = audioCapture.Format();
-        } else {
-            wCfg.enableAudio = false;
+        audioRunning = audioCapture.Start(true, [&](AudioChunk&& chunk) {
+            if (config.enableReplayBuffer) {
+                replayBuffer_.PushAudio(chunk);
+            }
+            if (config.writeRecordingFile) {
+                if (!writer.AudioQueue().TryPush(std::move(chunk))) {
+                    audioDrops_.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        });
+        if (audioRunning) {
+            detectedAudio = audioCapture.Format();
         }
     }
 
-    if (!writer.Start(wCfg)) {
-        audioCapture.Stop();
-        finishWithError(L"Error: Failed to open output file.");
-        return;
+    if (config.enableReplayBuffer) {
+        replayBuffer_.Configure(config.replaySeconds, encCfg, detectedAudio, audioRunning);
+    }
+
+    if (config.writeRecordingFile) {
+        WriterConfig wCfg{};
+        wCfg.outputPath = config.outputPath;
+        wCfg.video = encCfg;
+        wCfg.audio = detectedAudio;
+        wCfg.enableAudio = audioRunning;
+        if (!writer.Start(wCfg)) {
+            audioCapture.Stop();
+            finishWithError(L"Error: Failed to open output file.");
+            return;
+        }
     }
 
     MmcssGuard mmcss(L"Capture");
     startTimeUs_.store(NowMicroseconds(), std::memory_order_relaxed);
-    SetStatus(L"Recording");
+    SetStatus(config.writeRecordingFile ? L"Recording" : L"Replay Buffer Active");
+
+    // Smart target-FPS pacing prevents 144Hz/240Hz monitors from overloading a 60 FPS encode.
+    const int64_t minFrameIntervalUs = 1'000'000LL / static_cast<int64_t>(std::max(1u, config.fps));
+    int64_t lastEncodedUs = 0;
 
     std::vector<EncodedPacket> batchPackets;
     batchPackets.reserve(8);
 
     while (!stopRequested_.load(std::memory_order_acquire)) {
+        const bool isPaused = paused_.load(std::memory_order_acquire);
+        audioCapture.SetPaused(isPaused);
+        if (isPaused) {
+            Sleep(15);
+            continue;
+        }
+
         CapturedFrame frame{};
         const CaptureResult res = capture->AcquireFrame(16, frame);
 
@@ -204,18 +273,34 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             break;
         }
 
+        // Skip excess frames on high-refresh monitors (e.g. 240Hz -> 60 FPS target).
+        if (lastEncodedUs > 0 && (frame.timestampUs - lastEncodedUs) < (minFrameIntervalUs * 85 / 100)) {
+            capture->ReleaseFrame();
+            continue;
+        }
+        lastEncodedUs = frame.timestampUs;
+
+        const int64_t adjustedPtsUs =
+            std::max<int64_t>(0, frame.timestampUs - totalPausedUs_.load(std::memory_order_relaxed));
+
         ID3D11Texture2D* nv12Texture = converter.Convert(frame.texture, frame.width, frame.height);
         if (nv12Texture) {
             batchPackets.clear();
-            if (encoder->EncodeFrame(nv12Texture, frame.timestampUs, batchPackets)) {
+            if (encoder->EncodeFrame(nv12Texture, adjustedPtsUs, batchPackets)) {
                 for (auto& pkt : batchPackets) {
-                    writer.PushVideo(std::move(pkt));
+                    if (config.enableReplayBuffer) {
+                        replayBuffer_.PushVideo(pkt);
+                    }
+                    if (config.writeRecordingFile) {
+                        writer.PushVideo(std::move(pkt));
+                    }
                 }
             }
             framesProcessed_.fetch_add(1, std::memory_order_relaxed);
-            bytesWritten_.store(writer.BytesWritten(), std::memory_order_relaxed);
-            videoDrops_.store(writer.VideoPacketsDropped(), std::memory_order_relaxed);
-            audioDrops_.store(audioCapture.DroppedChunks(), std::memory_order_relaxed);
+            if (config.writeRecordingFile) {
+                bytesWritten_.store(writer.BytesWritten(), std::memory_order_relaxed);
+                videoDrops_.store(writer.VideoPacketsDropped(), std::memory_order_relaxed);
+            }
         }
 
         capture->ReleaseFrame();
@@ -224,20 +309,24 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     batchPackets.clear();
     encoder->Flush(batchPackets);
     for (auto& pkt : batchPackets) {
-        writer.PushVideo(std::move(pkt));
+        if (config.writeRecordingFile) {
+            writer.PushVideo(std::move(pkt));
+        }
     }
 
     audioCapture.Stop();
-    writer.Stop();
-
-    bytesWritten_.store(writer.BytesWritten(), std::memory_order_relaxed);
-    videoDrops_.store(writer.VideoPacketsDropped(), std::memory_order_relaxed);
-    audioDrops_.store(audioCapture.DroppedChunks(), std::memory_order_relaxed);
+    if (config.writeRecordingFile) {
+        writer.Stop();
+        bytesWritten_.store(writer.BytesWritten(), std::memory_order_relaxed);
+        videoDrops_.store(writer.VideoPacketsDropped(), std::memory_order_relaxed);
+    }
+    replayBuffer_.Clear();
 
     if (stopRequested_.load(std::memory_order_acquire)) {
-        SetStatus(L"Saved cleanly");
+        SetStatus(config.writeRecordingFile ? L"Saved cleanly" : L"Replay buffer stopped");
     }
 
+    replayActive_.store(false, std::memory_order_release);
     running_.store(false, std::memory_order_release);
     winrt::uninit_apartment();
 }

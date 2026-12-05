@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(RecBai VERSION 1.0.0 LANGUAGES CXX)
+project(RecBai VERSION 1.0.1 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "RecBai targets Windows 10/11 (MSVC x64) with Direct3D 11, DXGI, and Windows.Graphics.Capture.")
@@ -9,11 +9,9 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Version & GitHub repo baked into RecBai.exe for automatic GitHub Releases updates.
 set(RECBAI_VERSION "${PROJECT_VERSION}" CACHE STRING "RecBai semantic version string")
 set(RECBAI_GITHUB_REPO "" CACHE STRING "GitHub repo in owner/name format for auto-updates (auto-set by GitHub Actions)")
 
-# Optional external SDK paths (built-in Media Foundation hardware MFT works on NVIDIA & AMD without these).
 set(NVENC_SDK_DIR "" CACHE PATH "Path to NVIDIA Video Codec SDK Interface directory containing nvEncodeAPI.h")
 set(AMF_SDK_DIR "" CACHE PATH "Path to AMD AMF public/include directory")
 option(FR_USE_FFMPEG "Enable FFmpeg libavformat/libavcodec muxing (MKV / crash-safe fragmented MP4 + AAC audio)" OFF)
@@ -21,6 +19,8 @@ option(FR_USE_FFMPEG "Enable FFmpeg libavformat/libavcodec muxing (MKV / crash-s
 add_executable(RecBai WIN32
     src/main.cpp
     src/app/version.h
+    src/app/settings.h
+    src/app/settings.cpp
     src/app/updater.h
     src/app/updater.cpp
     src/app/recorder_engine.h
@@ -53,6 +53,8 @@ add_executable(RecBai WIN32
     src/mux/spsc_queue.h
     src/mux/async_writer.h
     src/mux/async_writer.cpp
+    src/mux/replay_buffer.h
+    src/mux/replay_buffer.cpp
     src/util/clock.h
     src/util/window_finder.h
     src/util/window_finder.cpp
@@ -96,6 +98,7 @@ target_link_libraries(RecBai PRIVATE
     mfplat
     mfuuid
     mfreadwrite
+    strmiids
 )
 
 if(NVENC_SDK_DIR AND EXISTS "${NVENC_SDK_DIR}/nvEncodeAPI.h")

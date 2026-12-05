@@ -2,6 +2,7 @@
 
 #include "encode/video_encoder.h"
 #include "gpu/d3d_context.h"
+#include "mux/replay_buffer.h"
 
 #include <Windows.h>
 
@@ -30,36 +31,46 @@ struct RecorderConfig {
     uint32_t outWidth = 0;   // 0 = match source width
     uint32_t outHeight = 0;  // 0 = match source height
     uint32_t fps = 60;
+    RateControlMode rateControl = RateControlMode::VBR;
     uint32_t bitrateKbps = 15000;
+    uint32_t qp = 22;
     VideoCodec codec = VideoCodec::H264;
+
+    bool writeRecordingFile = true;  // False = Replay-Buffer-Only mode (zero continuous SSD writes)
+    bool enableReplayBuffer = false;
+    uint32_t replaySeconds = 60;
 
     std::string outputPath;
 };
 
 struct RecorderStats {
     bool recording = false;
+    bool paused = false;
+    bool replayActive = false;
     uint64_t framesProcessed = 0;
     double elapsedSec = 0.0;
     double avgFps = 0.0;
     uint64_t bytesWritten = 0;
+    uint64_t replayBytes = 0;
     uint64_t videoDrops = 0;
     uint64_t audioDrops = 0;
     std::wstring statusText;
 };
 
-// Runs the zero-copy D3D11 capture -> NV12 -> hardware encode -> async write pipeline
-// on a dedicated MMCSS background thread so the Win32 UI stays completely responsive.
 class RecorderEngine {
 public:
     ~RecorderEngine();
 
-    // Probes primary GPU name and vendor once for display in the UI.
     static bool ProbeGpu(uint32_t adapterIndex, AdapterInfo& outInfo);
 
     bool Start(const RecorderConfig& config);
     void Stop();
 
+    bool TogglePause();
+    bool SaveReplay(const std::string& clipOutputPath);
+
     bool IsRecording() const noexcept { return running_.load(std::memory_order_acquire); }
+    bool IsPaused() const noexcept { return paused_.load(std::memory_order_acquire); }
     RecorderStats GetStats() const;
 
 private:
@@ -68,12 +79,18 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<bool> stopRequested_{false};
+    std::atomic<bool> paused_{false};
+    std::atomic<bool> replayActive_{false};
 
     std::atomic<uint64_t> framesProcessed_{0};
     std::atomic<int64_t> startTimeUs_{0};
+    std::atomic<int64_t> pauseStartUs_{0};
+    std::atomic<int64_t> totalPausedUs_{0};
     std::atomic<uint64_t> bytesWritten_{0};
     std::atomic<uint64_t> videoDrops_{0};
     std::atomic<uint64_t> audioDrops_{0};
+
+    ReplayBuffer replayBuffer_;
 
     mutable std::mutex statusMutex_;
     std::wstring statusText_ = L"Idle";

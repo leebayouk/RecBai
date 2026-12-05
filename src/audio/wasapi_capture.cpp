@@ -15,26 +15,21 @@ WasapiCapture::~WasapiCapture() {
     Stop();
 }
 
-bool WasapiCapture::Start(bool loopback, SpscQueue<AudioChunk>& outQueue) {
+bool WasapiCapture::Start(bool loopback, ChunkCallback onChunk) {
     Stop();
 
-    // Probe default endpoint mix format synchronously so the muxer knows sample rate & channels.
     Microsoft::WRL::ComPtr<IMMDeviceEnumerator> enumerator;
     HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator),
                                   nullptr,
                                   CLSCTX_ALL,
                                   IID_PPV_ARGS(&enumerator));
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[WasapiCapture] CoCreateInstance(MMDeviceEnumerator) failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
         return false;
     }
 
     Microsoft::WRL::ComPtr<IMMDevice> device;
     hr = enumerator->GetDefaultAudioEndpoint(loopback ? eRender : eCapture, eConsole, &device);
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[WasapiCapture] GetDefaultAudioEndpoint failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
         return false;
     }
 
@@ -58,8 +53,9 @@ bool WasapiCapture::Start(bool loopback, SpscQueue<AudioChunk>& outQueue) {
     CoTaskMemFree(mixFmt);
 
     dropped_.store(0, std::memory_order_relaxed);
+    paused_.store(false, std::memory_order_release);
     running_.store(true, std::memory_order_release);
-    worker_ = std::thread(&WasapiCapture::CaptureLoop, this, loopback, &outQueue);
+    worker_ = std::thread(&WasapiCapture::CaptureLoop, this, loopback, std::move(onChunk));
     return true;
 }
 
@@ -70,7 +66,7 @@ void WasapiCapture::Stop() {
     }
 }
 
-void WasapiCapture::CaptureLoop(bool loopback, SpscQueue<AudioChunk>* outQueue) {
+void WasapiCapture::CaptureLoop(bool loopback, ChunkCallback onChunk) {
     const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool comOwned = SUCCEEDED(comHr);
     MmcssGuard mmcss(L"Pro Audio");
@@ -113,16 +109,13 @@ void WasapiCapture::CaptureLoop(bool loopback, SpscQueue<AudioChunk>* outQueue) 
         streamFlags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
     }
 
-    // 20 ms shared-mode buffer keeps latency low without CPU polling.
-    const REFERENCE_TIME bufferDuration = 200'000;
+    const REFERENCE_TIME bufferDuration = 200'000;  // 20 ms
     const HRESULT initHr = client->Initialize(
         AUDCLNT_SHAREMODE_SHARED, streamFlags, bufferDuration, 0, mixFmt, nullptr);
     const uint16_t channels = mixFmt->nChannels;
     CoTaskMemFree(mixFmt);
 
     if (FAILED(initHr)) {
-        std::fprintf(stderr, "[WasapiCapture] IAudioClient::Initialize failed: 0x%08X\n",
-                     static_cast<unsigned>(initHr));
         cleanup();
         return;
     }
@@ -150,7 +143,7 @@ void WasapiCapture::CaptureLoop(bool loopback, SpscQueue<AudioChunk>* outQueue) 
                 break;
             }
 
-            if (numFrames > 0) {
+            if (numFrames > 0 && !paused_.load(std::memory_order_acquire) && onChunk) {
                 AudioChunk chunk{};
                 chunk.timestampUs = NowMicroseconds();
                 chunk.frameCount = numFrames;
@@ -161,10 +154,7 @@ void WasapiCapture::CaptureLoop(bool loopback, SpscQueue<AudioChunk>* outQueue) 
                 } else {
                     std::memcpy(chunk.samples.data(), data, chunk.samples.size() * sizeof(float));
                 }
-
-                if (!outQueue->TryPush(std::move(chunk))) {
-                    dropped_.fetch_add(1, std::memory_order_relaxed);
-                }
+                onChunk(std::move(chunk));
             }
 
             captureClient->ReleaseBuffer(numFrames);

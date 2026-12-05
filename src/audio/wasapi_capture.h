@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <thread>
 #include <vector>
 
@@ -25,19 +26,23 @@ struct AudioChunk {
 // Event-driven WASAPI loopback (system audio) or microphone capture on a dedicated MMCSS thread.
 class WasapiCapture {
 public:
+    using ChunkCallback = std::function<void(AudioChunk&&)>;
+
     ~WasapiCapture();
 
-    bool Start(bool loopback, SpscQueue<AudioChunk>& outQueue);
+    bool Start(bool loopback, ChunkCallback onChunk);
     void Stop();
 
+    void SetPaused(bool paused) noexcept { paused_.store(paused, std::memory_order_release); }
     const AudioFormat& Format() const noexcept { return format_; }
     uint64_t DroppedChunks() const noexcept { return dropped_.load(std::memory_order_relaxed); }
 
 private:
-    void CaptureLoop(bool loopback, SpscQueue<AudioChunk>* outQueue);
+    void CaptureLoop(bool loopback, ChunkCallback onChunk);
 
     AudioFormat format_{};
     std::atomic<bool> running_{false};
+    std::atomic<bool> paused_{false};
     std::atomic<uint64_t> dropped_{0};
     std::thread worker_;
 };

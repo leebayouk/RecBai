@@ -19,12 +19,19 @@ enum class VideoCodec {
     AV1,
 };
 
+enum class RateControlMode {
+    VBR,
+    CQP,
+};
+
 struct EncodeConfig {
     uint32_t width = 1920;
     uint32_t height = 1080;
     uint32_t fpsNum = 60;
     uint32_t fpsDen = 1;
-    uint32_t bitrateKbps = 12000;
+    RateControlMode rateControl = RateControlMode::VBR;
+    uint32_t bitrateKbps = 15000;
+    uint32_t qp = 22;  // Used when rateControl == CQP (lower = sharper, typical 18-26)
     VideoCodec codec = VideoCodec::H264;
     bool lowLatency = true;
 };
@@ -36,8 +43,6 @@ struct EncodedPacket {
     bool keyframe = false;
 };
 
-// Milestone 2 interface: NvencEncoder (NVIDIA) and AmfEncoder (AMD) implement this
-// using zero-copy D3D11 NV12 textures from ColorConverter::Convert().
 class IVideoEncoder {
 public:
     virtual ~IVideoEncoder() = default;

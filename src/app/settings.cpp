@@ -1,0 +1,79 @@
+#include "app/settings.h"
+
+#include <algorithm>
+#include <string>
+
+namespace fr {
+namespace {
+
+std::wstring GetIniPath() {
+    wchar_t exePath[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    std::wstring path(exePath);
+    const size_t slash = path.find_last_of(L"\\/");
+    const std::wstring dir = (slash != std::wstring::npos) ? path.substr(0, slash) : L".";
+    return dir + L"\\recbai.ini";
+}
+
+void WriteInt(const wchar_t* section, const wchar_t* key, int value, const std::wstring& ini) {
+    const std::wstring s = std::to_wstring(value);
+    WritePrivateProfileStringW(section, key, s.c_str(), ini.c_str());
+}
+
+}  // namespace
+
+AppSettings LoadAppSettings() {
+    AppSettings s{};
+    const std::wstring ini = GetIniPath();
+    constexpr wchar_t kSec[] = L"RecBai";
+
+    s.captureMode = std::clamp<int>(GetPrivateProfileIntW(kSec, L"CaptureMode", s.captureMode, ini.c_str()), 0, 2);
+    s.codec = std::clamp<int>(GetPrivateProfileIntW(kSec, L"Codec", s.codec, ini.c_str()), 0, 2);
+    s.resolution = std::clamp<int>(GetPrivateProfileIntW(kSec, L"Resolution", s.resolution, ini.c_str()), 0, 2);
+    s.fpsIndex = std::clamp<int>(GetPrivateProfileIntW(kSec, L"FpsIndex", s.fpsIndex, ini.c_str()), 0, 2);
+    s.rateControl = std::clamp<int>(GetPrivateProfileIntW(kSec, L"RateControl", s.rateControl, ini.c_str()), 0, 1);
+    s.bitrateKbps = std::clamp<uint32_t>(GetPrivateProfileIntW(kSec, L"BitrateKbps", static_cast<int>(s.bitrateKbps), ini.c_str()), 1000u, 200000u);
+    s.qp = std::clamp<uint32_t>(GetPrivateProfileIntW(kSec, L"QP", static_cast<int>(s.qp), ini.c_str()), 14u, 38u);
+
+    s.enableAudio = GetPrivateProfileIntW(kSec, L"EnableAudio", 1, ini.c_str()) != 0;
+    s.captureCursor = GetPrivateProfileIntW(kSec, L"CaptureCursor", 1, ini.c_str()) != 0;
+    s.audioCue = GetPrivateProfileIntW(kSec, L"AudioCue", 1, ini.c_str()) != 0;
+    s.replayEnabled = GetPrivateProfileIntW(kSec, L"ReplayEnabled", 0, ini.c_str()) != 0;
+    s.replaySecondsIndex = std::clamp<int>(GetPrivateProfileIntW(kSec, L"ReplaySecondsIndex", s.replaySecondsIndex, ini.c_str()), 0, 2);
+
+    s.hotkeyRecord = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyRecord", VK_F9, ini.c_str()), VK_F6, VK_F12);
+    s.hotkeyPause = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyPause", VK_F10, ini.c_str()), VK_F6, VK_F12);
+    s.hotkeyReplay = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyReplay", VK_F8, ini.c_str()), VK_F6, VK_F12);
+
+    wchar_t dirBuf[MAX_PATH]{};
+    GetPrivateProfileStringW(kSec, L"OutputDir", L"", dirBuf, MAX_PATH, ini.c_str());
+    s.outputDir = dirBuf;
+    return s;
+}
+
+void SaveAppSettings(const AppSettings& s) {
+    const std::wstring ini = GetIniPath();
+    constexpr wchar_t kSec[] = L"RecBai";
+
+    WriteInt(kSec, L"CaptureMode", s.captureMode, ini);
+    WriteInt(kSec, L"Codec", s.codec, ini);
+    WriteInt(kSec, L"Resolution", s.resolution, ini);
+    WriteInt(kSec, L"FpsIndex", s.fpsIndex, ini);
+    WriteInt(kSec, L"RateControl", s.rateControl, ini);
+    WriteInt(kSec, L"BitrateKbps", static_cast<int>(s.bitrateKbps), ini);
+    WriteInt(kSec, L"QP", static_cast<int>(s.qp), ini);
+
+    WriteInt(kSec, L"EnableAudio", s.enableAudio ? 1 : 0, ini);
+    WriteInt(kSec, L"CaptureCursor", s.captureCursor ? 1 : 0, ini);
+    WriteInt(kSec, L"AudioCue", s.audioCue ? 1 : 0, ini);
+    WriteInt(kSec, L"ReplayEnabled", s.replayEnabled ? 1 : 0, ini);
+    WriteInt(kSec, L"ReplaySecondsIndex", s.replaySecondsIndex, ini);
+
+    WriteInt(kSec, L"HotkeyRecord", static_cast<int>(s.hotkeyRecord), ini);
+    WriteInt(kSec, L"HotkeyPause", static_cast<int>(s.hotkeyPause), ini);
+    WriteInt(kSec, L"HotkeyReplay", static_cast<int>(s.hotkeyReplay), ini);
+
+    WritePrivateProfileStringW(kSec, L"OutputDir", s.outputDir.c_str(), ini.c_str());
+}
+
+}  // namespace fr

@@ -39,7 +39,7 @@ bool EndsWithInsensitive(const std::string& s, const char* suffix) {
 }  // namespace
 
 AsyncWriter::AsyncWriter()
-    : videoQueue_(256), audioQueue_(512) {}
+    : videoQueue_(512), audioQueue_(1024) {}
 
 AsyncWriter::~AsyncWriter() {
     Stop();
@@ -103,7 +103,6 @@ void AsyncWriter::WriterLoop() {
     videoStream->codecpar->width = static_cast<int>(config_.video.width);
     videoStream->codecpar->height = static_cast<int>(config_.video.height);
 
-    // Optional AAC audio stream (encodes WASAPI interleaved float32 PCM directly to FLTP).
     AVStream* audioStream = nullptr;
     AVCodecContext* audioCtx = nullptr;
     AVFrame* audioFrame = nullptr;
@@ -146,7 +145,6 @@ void AsyncWriter::WriterLoop() {
         }
     }
 
-    // Crash-safe fragmented MP4 if output ends with .mp4; MKV is inherently crash-resilient.
     AVDictionary* muxOpts = nullptr;
     if (EndsWithInsensitive(config_.outputPath, ".mp4")) {
         av_dict_set(&muxOpts, "movflags", "+frag_keyframe+empty_moov+default_base_moof", 0);
@@ -154,7 +152,6 @@ void AsyncWriter::WriterLoop() {
 
     if (!(fmtCtx->oformat->flags & AVFMT_NOFILE)) {
         if (avio_open(&fmtCtx->pb, config_.outputPath.c_str(), AVIO_FLAG_WRITE) < 0) {
-            std::fprintf(stderr, "[AsyncWriter] Failed to open %s\n", config_.outputPath.c_str());
             av_dict_free(&muxOpts);
             if (audioFrame) av_frame_free(&audioFrame);
             if (audioCtx) avcodec_free_context(&audioCtx);
@@ -164,7 +161,6 @@ void AsyncWriter::WriterLoop() {
     }
 
     if (avformat_write_header(fmtCtx, &muxOpts) < 0) {
-        std::fprintf(stderr, "[AsyncWriter] avformat_write_header failed.\n");
         av_dict_free(&muxOpts);
         if (!(fmtCtx->oformat->flags & AVFMT_NOFILE)) {
             avio_closep(&fmtCtx->pb);
@@ -177,20 +173,29 @@ void AsyncWriter::WriterLoop() {
     av_dict_free(&muxOpts);
 
     int64_t firstPtsUs = -1;
+    int64_t lastVideoPts = -1;
     int64_t audioSamplesSent = 0;
     AVPacket* avPkt = av_packet_alloc();
 
     auto writeVideoPacket = [&](const EncodedPacket& pkt) {
         if (pkt.data.empty()) return;
         if (firstPtsUs < 0) firstPtsUs = pkt.ptsUs;
-        const int64_t relPts = std::max<int64_t>(0, pkt.ptsUs - firstPtsUs);
+        int64_t relPts = std::max<int64_t>(0, pkt.ptsUs - firstPtsUs);
 
         av_packet_unref(avPkt);
         if (av_new_packet(avPkt, static_cast<int>(pkt.data.size())) < 0) return;
         std::memcpy(avPkt->data, pkt.data.data(), pkt.data.size());
         avPkt->stream_index = videoStream->index;
-        avPkt->pts = av_rescale_q(relPts, AVRational{1, 1'000'000}, videoStream->time_base);
-        avPkt->dts = avPkt->pts;
+
+        int64_t scaledPts = av_rescale_q(relPts, AVRational{1, 1'000'000}, videoStream->time_base);
+        // Enforce strictly monotonic PTS/DTS so av_interleaved_write_frame never fails with EINVAL.
+        if (scaledPts <= lastVideoPts) {
+            scaledPts = lastVideoPts + 1;
+        }
+        lastVideoPts = scaledPts;
+
+        avPkt->pts = scaledPts;
+        avPkt->dts = scaledPts;
         if (pkt.keyframe) {
             avPkt->flags |= AV_PKT_FLAG_KEY;
         }
@@ -277,11 +282,8 @@ void AsyncWriter::WriterLoop() {
     }
     avformat_free_context(fmtCtx);
 #else
-    // Zero-dependency buffered sequential writer (2 MB write buffer avoids SSD/HDD stalls).
     std::ofstream out(config_.outputPath, std::ios::binary | std::ios::trunc);
     if (!out.is_open()) {
-        std::fprintf(stderr, "[AsyncWriter] Failed to open output file: %s\n",
-                     config_.outputPath.c_str());
         return;
     }
 

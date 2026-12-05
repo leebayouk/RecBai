@@ -69,7 +69,6 @@ bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) 
 
     dll_ = LoadLibraryW(L"nvEncodeAPI64.dll");
     if (!dll_) {
-        std::fprintf(stderr, "[NvencEncoder] nvEncodeAPI64.dll not found.\n");
         return false;
     }
 
@@ -94,7 +93,6 @@ bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) 
     sessionParams.apiVersion = NVENCAPI_VERSION;
 
     if (api.fn.nvEncOpenEncodeSessionEx(&sessionParams, &encoder_) != NV_ENC_SUCCESS) {
-        std::fprintf(stderr, "[NvencEncoder] nvEncOpenEncodeSessionEx failed.\n");
         return false;
     }
 
@@ -112,11 +110,19 @@ bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) 
     }
 
     NV_ENC_CONFIG encCfg = presetCfg.presetCfg;
-    encCfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_VBR;
-    encCfg.rcParams.averageBitRate = config_.bitrateKbps * 1000u;
-    encCfg.rcParams.maxBitRate = config_.bitrateKbps * 1500u;
+    if (config_.rateControl == RateControlMode::CQP) {
+        encCfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CONSTQP;
+        const uint32_t qp = std::clamp(config_.qp, 14u, 38u);
+        encCfg.rcParams.constQP.qpIntra = qp;
+        encCfg.rcParams.constQP.qpInterP = qp;
+        encCfg.rcParams.constQP.qpInterB = qp;
+    } else {
+        encCfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_VBR;
+        encCfg.rcParams.averageBitRate = config_.bitrateKbps * 1000u;
+        encCfg.rcParams.maxBitRate = config_.bitrateKbps * 1500u;
+    }
     encCfg.gopLength = (config_.fpsNum / std::max(1u, config_.fpsDen)) * 2u;
-    encCfg.frameIntervalP = 1;  // No B-frames for minimal latency & VRAM
+    encCfg.frameIntervalP = 1;
 
     NV_ENC_INITIALIZE_PARAMS initParams{};
     initParams.version = NV_ENC_INITIALIZE_PARAMS_VER;
@@ -133,7 +139,6 @@ bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) 
     initParams.encodeConfig = &encCfg;
 
     if (api.fn.nvEncInitializeEncoder(encoder_, &initParams) != NV_ENC_SUCCESS) {
-        std::fprintf(stderr, "[NvencEncoder] nvEncInitializeEncoder failed.\n");
         return false;
     }
 
@@ -230,18 +235,9 @@ bool NvencEncoder::Flush(std::vector<EncodedPacket>&) {
 #else
 
 NvencEncoder::~NvencEncoder() = default;
-
-bool NvencEncoder::Initialize(ID3D11Device*, const EncodeConfig&) {
-    return false;  // Built without NVENC_SDK_DIR; EncoderFactory uses MfHwEncoder instead.
-}
-
-bool NvencEncoder::EncodeFrame(ID3D11Texture2D*, int64_t, std::vector<EncodedPacket>&) {
-    return false;
-}
-
-bool NvencEncoder::Flush(std::vector<EncodedPacket>&) {
-    return true;
-}
+bool NvencEncoder::Initialize(ID3D11Device*, const EncodeConfig&) { return false; }
+bool NvencEncoder::EncodeFrame(ID3D11Texture2D*, int64_t, std::vector<EncodedPacket>&) { return false; }
+bool NvencEncoder::Flush(std::vector<EncodedPacket>&) { return true; }
 
 #endif
 

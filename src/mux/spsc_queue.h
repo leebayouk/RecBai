@@ -7,6 +7,11 @@
 
 namespace fr {
 
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)  // Intentional cache-line padding to avoid false sharing
+#endif
+
 // Lock-free Single-Producer Single-Consumer (SPSC) bounded ring buffer.
 // Capacity must be a power of two. Used to decouple capture/encode from disk muxing.
 template <typename T>
@@ -50,5 +55,9 @@ private:
     alignas(64) std::atomic<size_t> head_{0};
     alignas(64) std::atomic<size_t> tail_{0};
 };
+
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 }  // namespace fr

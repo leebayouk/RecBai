@@ -1,5 +1,7 @@
 #include "encode/mf_hw_encoder.h"
 
+#include <initguid.h>
+#include <strmif.h>
 #include <codecapi.h>
 #include <mferror.h>
 #include <mfreadwrite.h>
@@ -54,14 +56,10 @@ bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
 
     hr = MFCreateDXGIDeviceManager(&resetToken_, &dxgiManager_);
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[MfHwEncoder] MFCreateDXGIDeviceManager failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
         return false;
     }
     hr = dxgiManager_->ResetDevice(device, resetToken_);
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[MfHwEncoder] ResetDevice failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
         return false;
     }
 
@@ -78,8 +76,7 @@ bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
                    &activates,
                    &count);
     if (FAILED(hr) || count == 0 || !activates) {
-        std::fprintf(stderr, "[MfHwEncoder] No hardware MFT found for requested codec (0x%08X).\n",
-                     static_cast<unsigned>(hr));
+        std::fprintf(stderr, "[MfHwEncoder] No hardware MFT found for requested codec.\n");
         return false;
     }
 
@@ -90,12 +87,9 @@ bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     CoTaskMemFree(activates);
 
     if (FAILED(hr) || !encoder_) {
-        std::fprintf(stderr, "[MfHwEncoder] ActivateObject failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
         return false;
     }
 
-    // Unlock async hardware MFT if required.
     Microsoft::WRL::ComPtr<IMFAttributes> mftAttrs;
     if (SUCCEEDED(encoder_->GetAttributes(&mftAttrs))) {
         UINT32 isAsync = 0;
@@ -104,13 +98,8 @@ bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         }
     }
 
-    // Bind our shared D3D11 device so NV12 textures stay in VRAM.
-    hr = encoder_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
-                                  reinterpret_cast<ULONG_PTR>(dxgiManager_.Get()));
-    if (FAILED(hr)) {
-        std::fprintf(stderr, "[MfHwEncoder] Warning: MFT_MESSAGE_SET_D3D_MANAGER returned 0x%08X\n",
-                     static_cast<unsigned>(hr));
-    }
+    encoder_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
+                             reinterpret_cast<ULONG_PTR>(dxgiManager_.Get()));
 
     DWORD inCount = 0, outCount = 0;
     if (SUCCEEDED(encoder_->GetStreamCount(&inCount, &outCount)) && inCount > 0 && outCount > 0) {
@@ -122,17 +111,29 @@ bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         }
     }
 
-    // Tune hardware encoder via ICodecAPI (low-latency VBR, 2-second GOP).
+    // Configure VBR or CQP (Quality) mode via ICodecAPI.
     Microsoft::WRL::ComPtr<ICodecAPI> codecApi;
     if (SUCCEEDED(encoder_.As(&codecApi))) {
         VARIANT var{};
-        var.vt = VT_UI4;
-        var.ulVal = eAVEncCommonRateControlMode_UnconstrainedVBR;
-        codecApi->SetValue(&CODECAPI_AVEncCommonRateControlMode, &var);
+        if (config_.rateControl == RateControlMode::CQP) {
+            var.vt = VT_UI4;
+            var.ulVal = eAVEncCommonRateControlMode_Quality;
+            codecApi->SetValue(&CODECAPI_AVEncCommonRateControlMode, &var);
 
-        var.vt = VT_UI4;
-        var.ulVal = config_.bitrateKbps * 1000u;
-        codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var);
+            const uint32_t clampedQp = std::clamp(config_.qp, 14u, 38u);
+            const uint32_t mfQuality = 100u - ((clampedQp - 14u) * 80u) / 24u;
+            var.vt = VT_UI4;
+            var.ulVal = mfQuality;
+            codecApi->SetValue(&CODECAPI_AVEncCommonQuality, &var);
+        } else {
+            var.vt = VT_UI4;
+            var.ulVal = eAVEncCommonRateControlMode_UnconstrainedVBR;
+            codecApi->SetValue(&CODECAPI_AVEncCommonRateControlMode, &var);
+
+            var.vt = VT_UI4;
+            var.ulVal = config_.bitrateKbps * 1000u;
+            codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var);
+        }
 
         var.vt = VT_UI4;
         var.ulVal = (config_.fpsNum / std::max(1u, config_.fpsDen)) * 2u;
@@ -145,7 +146,6 @@ bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         }
     }
 
-    // Configure output type first (required by MF video encoders).
     Microsoft::WRL::ComPtr<IMFMediaType> outType;
     MFCreateMediaType(&outType);
     outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
@@ -158,12 +158,9 @@ bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
 
     hr = encoder_->SetOutputType(outputStreamId_, outType.Get(), 0);
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[MfHwEncoder] SetOutputType failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
         return false;
     }
 
-    // Configure NV12 input type matching ColorConverter output.
     Microsoft::WRL::ComPtr<IMFMediaType> inType;
     MFCreateMediaType(&inType);
     inType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
@@ -175,8 +172,6 @@ bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
 
     hr = encoder_->SetInputType(inputStreamId_, inType.Get(), 0);
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[MfHwEncoder] SetInputType(NV12) failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
         return false;
     }
 
@@ -207,8 +202,6 @@ bool MfHwEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
                                            FALSE,
                                            &dxgiBuffer);
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[MfHwEncoder] MFCreateDXGISurfaceBuffer failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
         return false;
     }
 
@@ -218,7 +211,7 @@ bool MfHwEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
         return false;
     }
     sample->AddBuffer(dxgiBuffer.Get());
-    sample->SetSampleTime(ptsUs * 10LL);  // 100-ns units
+    sample->SetSampleTime(ptsUs * 10LL);
     const LONGLONG frameDur100ns =
         (10'000'000LL * static_cast<LONGLONG>(config_.fpsDen)) /
         static_cast<LONGLONG>(std::max(1u, config_.fpsNum));
@@ -226,13 +219,10 @@ bool MfHwEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
 
     hr = encoder_->ProcessInput(inputStreamId_, sample.Get(), 0);
     if (hr == MF_E_NOTACCEPTING) {
-        // Drain pending outputs first, then retry input submission.
         DrainOutputs(outPackets);
         hr = encoder_->ProcessInput(inputStreamId_, sample.Get(), 0);
     }
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[MfHwEncoder] ProcessInput failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
         return false;
     }
 
@@ -248,6 +238,7 @@ bool MfHwEncoder::Flush(std::vector<EncodedPacket>& outPackets) {
 }
 
 bool MfHwEncoder::DrainOutputs(std::vector<EncodedPacket>& outPackets) {
+    int streamChanges = 0;
     while (true) {
         MFT_OUTPUT_DATA_BUFFER outBuf{};
         outBuf.dwStreamID = outputStreamId_;
@@ -275,6 +266,22 @@ bool MfHwEncoder::DrainOutputs(std::vector<EncodedPacket>& outPackets) {
             break;
         }
         if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
+            if (++streamChanges > 4) {
+                return false;
+            }
+            Microsoft::WRL::ComPtr<IMFMediaType> newType;
+            if (SUCCEEDED(encoder_->GetOutputAvailableType(outputStreamId_, 0, &newType))) {
+                encoder_->SetOutputType(outputStreamId_, newType.Get(), 0);
+                MFT_OUTPUT_STREAM_INFO streamInfo{};
+                if (SUCCEEDED(encoder_->GetOutputStreamInfo(outputStreamId_, &streamInfo))) {
+                    outputProvidesSamples_ =
+                        (streamInfo.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES |
+                                               MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0;
+                    if (streamInfo.cbSize > 0) {
+                        outputBufferSize_ = streamInfo.cbSize;
+                    }
+                }
+            }
             continue;
         }
         if (FAILED(hr)) {
