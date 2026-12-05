@@ -40,6 +40,9 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> cursorCanvas_;
     uint32_t canvasW_ = 0;
     uint32_t canvasH_ = 0;
+    HCURSOR lastCursor_ = nullptr;
+    int cachedHotX_ = 0;
+    int cachedHotY_ = 0;
     bool frameAcquired_ = false;
 };
 

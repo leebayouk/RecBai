@@ -33,6 +33,7 @@ struct AppSettings {
 
     int autoStopMode = 0;        // 0=Off, 1=5m, 2=15m, 3=30m, 4=60m, 5=10MB, 6=25MB, 7=100MB
 
+
     UINT hotkeyRecord = VK_F9;
     UINT hotkeyPause = VK_F10;
 

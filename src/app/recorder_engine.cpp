@@ -285,12 +285,11 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     SetStatus(L"Recording");
 
     const int64_t minFrameIntervalUs = 1'000'000LL / static_cast<int64_t>(std::max(1u, config.fps));
-    const int64_t jitterToleranceUs = minFrameIntervalUs / 8;  // ~2ms at 60fps for smooth DWM pacing
+    const int64_t jitterToleranceUs = minFrameIntervalUs / 4;  // ~4ms at 60fps so 60Hz VSync frames never skip
     int64_t nextFrameDueUs = 0;
     uint64_t totalEncodedPackets = 0;
     bool autoStopped = false;
 
-    // Reserve ~4% headroom for MP4 moov/faststart container overhead when file-size Auto-Stop is active.
     const uint64_t effectiveMaxBytes = (config.autoStopBytes > 0)
                                            ? (config.autoStopBytes * 96ULL) / 100ULL
                                            : 0ULL;
@@ -307,7 +306,6 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             continue;
         }
 
-        // Check Auto-Stop time & file-size limits cleanly before acquiring next frame.
         if (config.autoStopSeconds > 0) {
             const int64_t activeUs = std::max<int64_t>(
                 0, NowMicroseconds() - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
@@ -324,7 +322,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         }
 
         CapturedFrame frame{};
-        const CaptureResult res = capture->AcquireFrame(16, frame);
+        const CaptureResult res = capture->AcquireFrame(8, frame);
 
         if (res == CaptureResult::Timeout) {
             continue;

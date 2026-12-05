@@ -94,18 +94,21 @@ void DxgiCapture::DrawCursorOnCanvas() {
         return;
     }
 
-    int hotX = 0;
-    int hotY = 0;
-    ICONINFO ii{};
-    if (GetIconInfo(ci.hCursor, &ii)) {
-        hotX = static_cast<int>(ii.xHotspot);
-        hotY = static_cast<int>(ii.yHotspot);
-        if (ii.hbmMask) DeleteObject(ii.hbmMask);
-        if (ii.hbmColor) DeleteObject(ii.hbmColor);
+    if (ci.hCursor != lastCursor_) {
+        lastCursor_ = ci.hCursor;
+        cachedHotX_ = 0;
+        cachedHotY_ = 0;
+        ICONINFO ii{};
+        if (GetIconInfo(ci.hCursor, &ii)) {
+            cachedHotX_ = static_cast<int>(ii.xHotspot);
+            cachedHotY_ = static_cast<int>(ii.yHotspot);
+            if (ii.hbmMask) DeleteObject(ii.hbmMask);
+            if (ii.hbmColor) DeleteObject(ii.hbmColor);
+        }
     }
 
-    const int drawX = static_cast<int>(ci.ptScreenPos.x - monitorRect_.left) - hotX;
-    const int drawY = static_cast<int>(ci.ptScreenPos.y - monitorRect_.top) - hotY;
+    const int drawX = static_cast<int>(ci.ptScreenPos.x - monitorRect_.left) - cachedHotX_;
+    const int drawY = static_cast<int>(ci.ptScreenPos.y - monitorRect_.top) - cachedHotY_;
     if (drawX < -128 || drawY < -128 ||
         drawX > static_cast<int>(canvasW_) + 128 ||
         drawY > static_cast<int>(canvasH_) + 128) {

@@ -516,10 +516,17 @@ std::vector<uint8_t> BuildSineChimeWav(DWORD freqHz, DWORD durationMs) {
     return wav;
 }
 
+// Plays chime synchronously BEFORE recording/resuming starts so WASAPI loopback never records the beep.
+void PlayCueBeepSync(bool enabled, DWORD freqHz, DWORD durationMs) {
+    if (!enabled) return;
+    const auto wav = BuildSineChimeWav(freqHz, durationMs);
+    PlaySoundW(reinterpret_cast<LPCWSTR>(wav.data()), nullptr, SND_MEMORY | SND_SYNC | SND_NODEFAULT);
+    Sleep(30);  // Let audio output buffer finish draining before WASAPI loopback opens
+}
+
 void PlayCueBeepAsync(bool enabled, DWORD freqHz, DWORD durationMs, bool doubleBeep = false) {
     if (!enabled) return;
     std::thread([freqHz, durationMs, doubleBeep]() {
-        // Play through default Windows audio device (speakers/headphones/HDMI) instead of legacy Beep().
         const auto wav1 = BuildSineChimeWav(freqHz, durationMs);
         PlaySoundW(reinterpret_cast<LPCWSTR>(wav1.data()), nullptr, SND_MEMORY | SND_SYNC | SND_NODEFAULT);
         if (doubleBeep) {
@@ -962,10 +969,12 @@ void ToggleRecording(UiState& st) {
     if (!outDir.empty()) CreateDirectoryW(outDir.c_str(), nullptr);
     cfg.outputPath = WideToUtf8(outW);
 
+    // Play start chime BEFORE opening WASAPI loopback so the beep is never recorded into the video.
+    PlayCueBeepSync(st.settings.audioCue, 880, 75);
+
     if (st.engine.Start(cfg)) {
         st.wasRecording = true;
         SetTimer(st.hwnd, kStatsTimerId, 100, nullptr);
-        PlayCueBeepAsync(st.settings.audioCue, 880, 75);
         UpdateControlEnabledState(st, true);
         st.timerText = L"● REC  00:00:00";
         st.telemetryText = L"Starting capture...";
@@ -981,9 +990,17 @@ void ToggleRecording(UiState& st) {
 
 void HandlePauseToggle(UiState& st) {
     if (!st.engine.IsRecording()) return;
-    const bool nowPaused = st.engine.TogglePause();
-    PlayCueBeepAsync(st.settings.audioCue, nowPaused ? 620 : 780, 60);
-    RefreshButtonLabels(st, true, nowPaused);
+    if (st.engine.IsPaused()) {
+        // Resuming: play chime BEFORE unpausing audio so the beep is never recorded.
+        PlayCueBeepSync(st.settings.audioCue, 780, 60);
+        const bool nowPaused = st.engine.TogglePause();
+        RefreshButtonLabels(st, true, nowPaused);
+    } else {
+        // Pausing: pause audio FIRST, then play chime.
+        const bool nowPaused = st.engine.TogglePause();
+        PlayCueBeepAsync(st.settings.audioCue, 620, 60);
+        RefreshButtonLabels(st, true, nowPaused);
+    }
     InvalidateLiveRegions(st.hwnd);
 }
 
@@ -1638,8 +1655,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 RegisterConfiguredHotkeys(*st);
                 RefreshButtonLabels(*st, st->engine.IsRecording(), st->engine.IsPaused());
                 SaveAppSettings(st->settings);
-            } else if ((id == kIdModeCombo || id == kIdAutoStopCombo) &&
-                       code == CBN_SELCHANGE) {
+            } else if ((id == kIdModeCombo || id == kIdAutoStopCombo) && code == CBN_SELCHANGE) {
                 st->settings = ReadSettingsFromUi(*st);
                 UpdateControlEnabledState(*st, st->engine.IsRecording());
                 SaveAppSettings(st->settings);

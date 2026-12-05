@@ -162,9 +162,10 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
 
     if (config_.codec == VideoCodec::H264) {
         comp->SetProperty(AMF_VIDEO_ENCODER_USAGE, AMF_VIDEO_ENCODER_USAGE_TRANSCONDING);
-        comp->SetProperty(AMF_VIDEO_ENCODER_QUALITY_PRESET, AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY);
+        comp->SetProperty(AMF_VIDEO_ENCODER_QUALITY_PRESET,
+                          (fpsNum >= 60) ? AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED
+                                         : AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY);
         comp->SetProperty(AMF_VIDEO_ENCODER_ENABLE_VBAQ, true);
-        comp->SetProperty(AMF_VIDEO_ENCODER_HIGH_MOTION_QUALITY_BOOST_ENABLE, true);
         comp->SetProperty(AMF_VIDEO_ENCODER_FILLER_DATA_ENABLE, false);
         comp->SetProperty(AMF_VIDEO_ENCODER_PROFILE, AMF_VIDEO_ENCODER_PROFILE_HIGH);
         comp->SetProperty(AMF_VIDEO_ENCODER_FRAMESIZE,
@@ -194,9 +195,11 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_USAGE, AMF_VIDEO_ENCODER_HEVC_USAGE_TRANSCODING);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_PROFILE, AMF_VIDEO_ENCODER_HEVC_PROFILE_MAIN);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_TIER, AMF_VIDEO_ENCODER_HEVC_TIER_HIGH);
-        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET, AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_QUALITY);
+        // BALANCED at >=60fps guarantees true locked 60.0 FPS on Polaris/RDNA while CQP + VBAQ keeps frames sharp.
+        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET,
+                          (fpsNum >= 60) ? AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_BALANCED
+                                         : AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_QUALITY);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_ENABLE_VBAQ, true);
-        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_HIGH_MOTION_QUALITY_BOOST_ENABLE, true);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_FRAMESIZE,
                           AMFConstructSize(config_.width, config_.height));
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_FRAMERATE, AMFConstructRate(static_cast<amf_uint32>(fpsNum), static_cast<amf_uint32>(fpsDen)));

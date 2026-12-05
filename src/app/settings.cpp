@@ -109,6 +109,7 @@ AppSettings LoadAppSettings() {
 
     s.autoStopMode = std::clamp<int>(GetPrivateProfileIntW(kSec, L"AutoStopMode", 0, ini.c_str()), 0, 7);
 
+
     s.hotkeyRecord = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyRecord", VK_F9, ini.c_str()), VK_F6, VK_F12);
     s.hotkeyPause = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyPause", VK_F10, ini.c_str()), VK_F6, VK_F12);
 
@@ -151,6 +152,7 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"LaunchWithWindows", s.launchWithWindows ? 1 : 0, ini);
 
     WriteInt(kSec, L"AutoStopMode", s.autoStopMode, ini);
+
 
     WriteInt(kSec, L"HotkeyRecord", static_cast<int>(s.hotkeyRecord), ini);
     WriteInt(kSec, L"HotkeyPause", static_cast<int>(s.hotkeyPause), ini);
