@@ -155,7 +155,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     std::unique_ptr<ICaptureSource> capture;
     if (config.mode == CaptureMode::Fullscreen) {
         auto dxgi = std::make_unique<DxgiCapture>();
-        if (!dxgi->Initialize(gpu, config.monitorIndex)) {
+        if (!dxgi->Initialize(gpu, config.monitorIndex, config.captureCursor)) {
             finishWithError(L"Error: DXGI Desktop Duplication failed.");
             return;
         }

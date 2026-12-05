@@ -13,7 +13,7 @@ namespace fr {
 // Full-monitor and exclusive-fullscreen capture via DXGI Desktop Duplication.
 class DxgiCapture final : public ICaptureSource {
 public:
-    bool Initialize(D3DContext& gpu, uint32_t outputIndex = 0);
+    bool Initialize(D3DContext& gpu, uint32_t outputIndex = 0, bool captureCursor = true);
 
     CaptureResult AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFrame) override;
     void ReleaseFrame() override;
@@ -25,14 +25,21 @@ public:
 
 private:
     bool CreateDuplication();
+    bool EnsureCursorCanvas(uint32_t width, uint32_t height);
+    void DrawCursorOnCanvas();
 
     D3DContext* gpu_ = nullptr;
     uint32_t outputIndex_ = 0;
+    bool captureCursor_ = true;
     uint32_t width_ = 0;
     uint32_t height_ = 0;
+    RECT monitorRect_{0, 0, 0, 0};
 
     Microsoft::WRL::ComPtr<IDXGIOutputDuplication> duplication_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> currentTexture_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> cursorCanvas_;
+    uint32_t canvasW_ = 0;
+    uint32_t canvasH_ = 0;
     bool frameAcquired_ = false;
 };
 

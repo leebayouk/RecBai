@@ -8,10 +8,12 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <dwmapi.h>
+#include <mmsystem.h>
 #include <shellapi.h>
 #include <uxtheme.h>
 
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <cstdio>
 #include <ctime>
@@ -472,13 +474,65 @@ void ShowAboutWindow(UiState& st) {
 }
 
 
+std::vector<uint8_t> BuildSineChimeWav(DWORD freqHz, DWORD durationMs) {
+    constexpr uint32_t kSampleRate = 44100;
+    const uint32_t numSamples = std::max<uint32_t>(1, (kSampleRate * durationMs) / 1000u);
+    const uint32_t dataBytes = numSamples * sizeof(int16_t);
+    const uint32_t riffSize = 36u + dataBytes;
+
+    std::vector<uint8_t> wav(44u + dataBytes, 0);
+    auto writeU32 = [&](size_t off, uint32_t v) {
+        wav[off] = static_cast<uint8_t>(v & 0xFFu);
+        wav[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+        wav[off + 2] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+        wav[off + 3] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+    };
+    auto writeU16 = [&](size_t off, uint16_t v) {
+        wav[off] = static_cast<uint8_t>(v & 0xFFu);
+        wav[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+    };
+
+    wav[0] = 'R'; wav[1] = 'I'; wav[2] = 'F'; wav[3] = 'F';
+    writeU32(4, riffSize);
+    wav[8] = 'W'; wav[9] = 'A'; wav[10] = 'V'; wav[11] = 'E';
+    wav[12] = 'f'; wav[13] = 'm'; wav[14] = 't'; wav[15] = ' ';
+    writeU32(16, 16u);
+    writeU16(20, 1u);           // PCM
+    writeU16(22, 1u);           // Mono
+    writeU32(24, kSampleRate);
+    writeU32(28, kSampleRate * 2u);
+    writeU16(32, 2u);           // Block align
+    writeU16(34, 16u);          // 16-bit
+    wav[36] = 'd'; wav[37] = 'a'; wav[38] = 't'; wav[39] = 'a';
+    writeU32(40, dataBytes);
+
+    constexpr double kTwoPi = 6.28318530717958647692;
+    const uint32_t fadeSamples = std::min<uint32_t>(numSamples / 4u, 220u);  // 5 ms smooth envelope
+    auto* pcm = reinterpret_cast<int16_t*>(wav.data() + 44u);
+    for (uint32_t i = 0; i < numSamples; ++i) {
+        double env = 1.0;
+        if (fadeSamples > 0 && i < fadeSamples) {
+            env = static_cast<double>(i) / static_cast<double>(fadeSamples);
+        } else if (fadeSamples > 0 && i > numSamples - fadeSamples) {
+            env = static_cast<double>(numSamples - i) / static_cast<double>(fadeSamples);
+        }
+        const double sample = std::sin(kTwoPi * static_cast<double>(freqHz) * static_cast<double>(i) /
+                                       static_cast<double>(kSampleRate));
+        pcm[i] = static_cast<int16_t>(sample * env * 12000.0);
+    }
+    return wav;
+}
+
 void PlayCueBeepAsync(bool enabled, DWORD freqHz, DWORD durationMs, bool doubleBeep = false) {
     if (!enabled) return;
     std::thread([freqHz, durationMs, doubleBeep]() {
-        Beep(freqHz, durationMs);
+        // Play through default Windows audio device (speakers/headphones/HDMI) instead of legacy Beep().
+        const auto wav1 = BuildSineChimeWav(freqHz, durationMs);
+        PlaySoundW(reinterpret_cast<LPCWSTR>(wav1.data()), nullptr, SND_MEMORY | SND_SYNC | SND_NODEFAULT);
         if (doubleBeep) {
-            Sleep(40);
-            Beep(freqHz + 240, durationMs);
+            Sleep(35);
+            const auto wav2 = BuildSineChimeWav(freqHz + 240, durationMs);
+            PlaySoundW(reinterpret_cast<LPCWSTR>(wav2.data()), nullptr, SND_MEMORY | SND_SYNC | SND_NODEFAULT);
         }
     }).detach();
 }
@@ -1610,7 +1664,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 RegisterConfiguredHotkeys(*st);
                 RefreshButtonLabels(*st, st->engine.IsRecording(), st->engine.IsPaused());
                 SaveAppSettings(st->settings);
-            } else if ((id == kIdModeCombo || id == kIdReplayCheck) &&
+            } else if ((id == kIdModeCombo || id == kIdReplayCheck || id == kIdReplaySecCombo) &&
                        (code == CBN_SELCHANGE || code == BN_CLICKED)) {
                 st->settings = ReadSettingsFromUi(*st);
                 UpdateControlEnabledState(*st, st->engine.IsRecording());

@@ -55,7 +55,7 @@ bool GameCaptureSource::Initialize(D3DContext& gpu,
 
 bool GameCaptureSource::SwitchToDxgi() {
     auto dxgi = std::make_unique<DxgiCapture>();
-    if (!dxgi->Initialize(*gpu_, monitorIndex_)) {
+    if (!dxgi->Initialize(*gpu_, monitorIndex_, captureCursor_)) {
         return false;
     }
     active_ = std::move(dxgi);
