@@ -264,8 +264,8 @@ std::wstring Utf8ToWide(const std::string& s) {
     return out;
 }
 
-constexpr int kAboutWidth = 440;
-constexpr int kAboutHeight = 382;
+constexpr int kAboutWidth = 464;
+constexpr int kAboutHeight = 424;
 constexpr int kIdAboutCloseBtn = 201;
 
 LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -323,7 +323,7 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 SetTextColor(hdc, kColText);
                 HGDIOBJ oldF = SelectObject(hdc, st->boldFont ? st->boldFont : st->font);
                 RECT txtRc = rc;
-                DrawTextW(hdc, L"Close", -1, &txtRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                DrawTextW(hdc, L"Close", -1, &txtRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                 SelectObject(hdc, oldF);
                 return TRUE;
             }
@@ -364,12 +364,12 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             SetTextColor(hdc, kColText);
             const std::wstring titleStr = L"RecBai v" + Utf8ToWide(kAppVersion);
             RECT titleRc{62, 14, cw - 20, 38};
-            DrawTextW(hdc, titleStr.c_str(), -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(hdc, titleStr.c_str(), -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
             SelectObject(hdc, st->smallFont);
             SetTextColor(hdc, kColMuted);
             RECT subRc{62, 36, cw - 20, 54};
-            DrawTextW(hdc, L"Zero-Copy GPU Screen & Game Recorder for Windows", -1, &subRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(hdc, L"Zero-Copy GPU Screen & Game Recorder for Windows", -1, &subRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
             // Card 1: Created By
             RECT credCard{18, 64, cw - 18, 146};
@@ -378,44 +378,42 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             SelectObject(hdc, st->boldFont ? st->boldFont : st->font);
             SetTextColor(hdc, kColAccentPurple);
             RECT cHead{32, 72, cw - 32, 92};
-            DrawTextW(hdc, L"CREATED BY", -1, &cHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(hdc, L"CREATED BY", -1, &cHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
             SelectObject(hdc, st->font);
             SetTextColor(hdc, kColText);
-            RECT cBody{32, 94, cw - 32, 140};
+            RECT cBody{32, 96, cw - 32, 140};
             DrawTextW(
                 hdc,
                 L"leebayouk  —  Creator, Vision & Hardware Testing\n"
                 L"Gemini  —  Co-Developer & Systems Architecture",
-                -1, &cBody, DT_LEFT | DT_WORDBREAK);
+                -1, &cBody, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
 
-            // Card 2: How We Made RecBai
-            RECT howCard{18, 156, cw - 18, 326};
+            // Card 2: How We Made RecBai (generous padding so all 4 bullets wrap cleanly)
+            RECT howCard{18, 156, cw - 18, ch - 58};
             DrawRoundedRect(hdc, howCard, 12, kColCard, kColCardBorder);
 
             SelectObject(hdc, st->boldFont ? st->boldFont : st->font);
             SetTextColor(hdc, kColAccentBlue);
-            RECT hHead{32, 164, cw - 32, 184};
-            DrawTextW(hdc, L"HOW WE MADE RECBAI", -1, &hHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            RECT hHead{32, 166, cw - 32, 186};
+            DrawTextW(hdc, L"HOW WE MADE RECBAI", -1, &hHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
             SelectObject(hdc, st->smallFont);
             SetTextColor(hdc, kColText);
-            RECT hBody{32, 188, cw - 32, 318};
+            RECT hBody{32, 192, cw - 32, ch - 68};
             DrawTextW(
                 hdc,
-                L"• Pure C++20 & Native Win32 — zero Electron/Qt bloat for ultra-low RAM & CPU.\n"
-                L"• Zero-Copy Direct3D 11 — DXGI + WGC capture stays in VRAM end-to-end.\n"
-                L"• Direct GPU Encoders — AMD AMF, NVIDIA NVENC & HW MFT tuned for\n"
-                L"  Bandicam-class 80% HEVC/MP4 quality with tiny file sizes.\n"
-                L"• Smooth Pacing & Audio — WASAPI loopback + mic VU mixer, Instant Clips\n"
-                L"  RAM buffer, crash-safe MP4/MKV muxing, and silent GitHub auto-updates.",
-                -1, &hBody, DT_LEFT | DT_WORDBREAK);
+                L"• Pure C++20 & Native Win32 — zero Electron/Qt bloat for ultra-low RAM & CPU.\n\n"
+                L"• Zero-Copy Direct3D 11 — DXGI + WGC capture stays in VRAM end-to-end.\n\n"
+                L"• Direct GPU Encoders — AMD AMF, NVIDIA NVENC & HW MFT tuned for crisp 80% HEVC/MP4 quality with tiny file sizes.\n\n"
+                L"• Smooth Pacing & Audio — WASAPI loopback + mic VU mixer, Instant Clips RAM buffer, fast-seek MP4/MKV muxing & auto-updates.",
+                -1, &hBody, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
 
-            // Footer note
+            // Footer note aligned dead-center with the Close button
             SelectObject(hdc, st->smallFont);
             SetTextColor(hdc, kColMuted);
-            RECT footRc{20, ch - 40, cw - 116, ch - 16};
-            DrawTextW(hdc, L"Built together by leebayouk & Gemini", -1, &footRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            RECT footRc{20, ch - 44, cw - 116, ch - 14};
+            DrawTextW(hdc, L"Built together by leebayouk & Gemini", -1, &footRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
             SelectObject(hdc, oldFont);
             BitBlt(hdcScreen, 0, 0, cw, ch, hdc, 0, 0, SRCCOPY);
@@ -1070,7 +1068,7 @@ void PaintMainWindow(HWND hwnd, UiState& st) {
     RECT pillTxt = pillRc;
     pillTxt.left += 10;
     pillTxt.right -= 10;
-    DrawTextW(hdc, st.gpuPillText.c_str(), -1, &pillTxt, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    DrawTextW(hdc, st.gpuPillText.c_str(), -1, &pillTxt, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
     // 2. Unified Timer + Telemetry Card
     RECT timerCard{16, 46, kClientWidth - 16, 100};
@@ -1086,7 +1084,7 @@ void PaintMainWindow(HWND hwnd, UiState& st) {
     SelectObject(hdc, st.smallFont);
     SetTextColor(hdc, kColMuted);
     RECT tRight{240, 52, kClientWidth - 30, 94};
-    DrawTextW(hdc, st.telemetryText.c_str(), -1, &tRight, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    DrawTextW(hdc, st.telemetryText.c_str(), -1, &tRight, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
     // 3. Capture & Video Quality Card
     RECT capCard{16, 110, kClientWidth - 16, 224};
@@ -1157,7 +1155,7 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis, const UiState& st) {
     SetTextColor(hdc, txt);
     HGDIOBJ oldFont = SelectObject(hdc, isPrimary ? st.boldFont : st.font);
     RECT txtRc = rc;
-    DrawTextW(hdc, text, -1, &txtRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, text, -1, &txtRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     SelectObject(hdc, oldFont);
 }
 
@@ -1222,7 +1220,7 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     };
 
     auto makeLabel = [&](const wchar_t* text, int x, int y, int w, int h, int id = 0, HFONT f = nullptr, bool adv = false) {
-        HWND lbl = CreateWindowExW(0, L"STATIC", text, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
+        HWND lbl = CreateWindowExW(0, L"STATIC", text, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX,
                                    x, y, w, h, st.hwnd,
                                    reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), hInst, nullptr);
         setFont(lbl, f ? f : st.font);
