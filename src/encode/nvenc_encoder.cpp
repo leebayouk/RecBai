@@ -97,7 +97,7 @@ bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) 
     }
 
     const GUID codecGuid = SelectCodecGuid(config_.codec);
-    const GUID presetGuid = NV_ENC_PRESET_P4_GUID;
+    const GUID presetGuid = NV_ENC_PRESET_P5_GUID;
     const NV_ENC_TUNING_INFO tuning =
         config_.lowLatency ? NV_ENC_TUNING_INFO_LOW_LATENCY : NV_ENC_TUNING_INFO_HIGH_QUALITY;
 
@@ -124,6 +124,7 @@ bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) 
     encCfg.gopLength = (config_.fpsNum / std::max(1u, config_.fpsDen)) * std::max(1u, config_.gopSeconds);
     encCfg.rcParams.enableAQ = 1;
     encCfg.rcParams.aqStrength = 8;
+    encCfg.rcParams.enableTemporalAQ = 1;
     encCfg.frameIntervalP = 1;
 
     NV_ENC_INITIALIZE_PARAMS initParams{};

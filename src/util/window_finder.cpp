@@ -27,6 +27,11 @@ bool IsCapturableTopLevelWindow(HWND hwnd) {
     if (IsWindowCloaked(hwnd)) {
         return false;
     }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == GetCurrentProcessId()) {
+        return false;
+    }
 
     RECT rect{};
     if (!GetClientRect(hwnd, &rect)) {
