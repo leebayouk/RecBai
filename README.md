@@ -1,22 +1,49 @@
-# RecBai — Ultra-Lightweight Native Win32 GPU Recorder (NVIDIA / AMD)
+# RecBai
 
-A minimal, performance-first Windows 10/11 screen and game recorder with a tiny native Win32 UI, zero-copy Direct3D 11 hardware encoding, and built-in GitHub Releases auto-updating.
+**Ultra-lightweight zero-copy GPU screen & game recorder for Windows 10/11 (NVIDIA & AMD).**
 
-## Features
-- **3 Capture Modes:** Fullscreen (`IDXGIOutputDuplication`), Game Capture (auto-switching WGC + DXGI exclusive fullscreen without process injection), and Window Capture (`Windows.Graphics.Capture`).
-- **Zero-Copy Hardware Encoding (NVIDIA & AMD):** Built-in Direct3D 11 Media Foundation hardware MFT (NVIDIA NVENC & AMD VCN), plus direct AMD AMF SDK in CI and optional direct NVIDIA NVENC SDK.
-- **FFmpeg MKV / Fragmented MP4 + AAC System Audio:** Crash-safe recordings with event-driven WASAPI loopback audio.
-- **Automatic GitHub Updater:** Automatically checks your repo's latest GitHub Release on startup (and via the **Check Update** button), downloads `RecBai-win64.zip`, verifies the archive, swaps in the new `RecBai.exe` + DLLs once you're not recording, and relaunches automatically.
+Built in native **C++20** with a tiny Win32 UI, **no Electron**, **no live preview GPU tax**, and a **100% GPU VRAM pipeline** (`DXGI / WGC` → `ID3D11VideoProcessor` → `AMD AMF / NVIDIA NVENC / Hardware MFT` → async `FFmpeg` MKV/MP4 muxer).
 
-## Cloud Build & Release on Your GitHub
-Push this folder to your GitHub repo and push a version tag (e.g. `v1.0.0`):
+---
+
+## Highlights
+
+| Feature | How RecBai Does It |
+| :--- | :--- |
+| **3 Capture Modes** | **Fullscreen** (`IDXGIOutputDuplication`), **Window Capture** (`Windows.Graphics.Capture`), and **Game Capture** (auto-switches between WGC borderless and DXGI exclusive fullscreen—no process injection) |
+| **Zero-Copy GPU Pipeline** | Hardware BGRA → NV12 conversion & downscaling (`Native`, `1080p`, `720p`) on `ID3D11VideoProcessor` straight into **AMD AMF** or **NVIDIA NVENC** |
+| **Instant Replay Buffer** | Rolling **30s / 60s / 120s** compressed RAM buffer with optional **Replay Only** mode (zero continuous SSD wear) |
+| **Crash-Safe Recording** | Muxes into **MKV** or **fragmented MP4** with synced **WASAPI AAC** system audio so crashes never corrupt files |
+| **Pause & Resume** | Seamless pause/resume with zero timestamp gaps or audio drift |
+| **Auto-Updates** | Checks GitHub Releases automatically on startup, verifies `RecBai-win64.zip`, and self-updates cleanly |
+
+---
+
+## Quick Start
+
+1. Download **`RecBai-win64.zip`** from the **[Releases](../../releases)** page.
+2. Extract all files into a folder and double-click **`RecBai.exe`**.
+3. Recordings save automatically to **`Videos\RecBai`** (click **Folder** anytime to open it).
+
+### Default Hotkeys *(customizable `F6–F12` in the UI)*
+| Action | Default Key |
+| :--- | :--- |
+| **Start / Stop Recording** | `F9` |
+| **Pause / Resume** | `F10` |
+| **Save Instant Replay Clip** | `F8` |
+
+---
+
+## Building from Source (Windows 10/11 x64)
+
+### Cloud Build via GitHub Actions *(recommended)*
+Push a version tag (e.g. `v1.0.4`) and `.github/workflows/release.yml` automatically compiles `RecBai.exe` with **FFmpeg** + **AMD AMF SDK** and publishes `RecBai-win64.zip` to Releases.
+
+### Local Build (Visual Studio + CMake)
 ```powershell
-git init -b main
-git add .
-git commit -m "Initial RecBai v1.0.0"
-git remote add origin https://github.com/YOUR_USERNAME/RecBai.git
-git push -u origin main
-git tag v1.0.0
-git push origin v1.0.0
+# Minimal local build (built-in Media Foundation hardware MFT)
+.\build.bat
+
+# Full local build with FFmpeg (MKV / MP4 + AAC audio)
+.\build.bat -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-windows -DFR_USE_FFMPEG=ON
 ```
-GitHub Actions automatically bakes your exact `username/repo` and release version into `RecBai.exe`, compiles with FFmpeg + AMD AMF, and publishes `RecBai-win64.zip` under **Releases**. Whenever you push a new tag (like `v1.0.1`), existing installations of `RecBai.exe` will download and install it automatically.

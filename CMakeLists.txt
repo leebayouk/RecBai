@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(RecBai VERSION 1.0.3 LANGUAGES CXX)
+project(RecBai VERSION 1.0.4 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "RecBai targets Windows 10/11 (MSVC x64) with Direct3D 11, DXGI, and Windows.Graphics.Capture.")
@@ -52,6 +52,7 @@ add_executable(RecBai WIN32
     src/audio/wasapi_capture.h
     src/audio/wasapi_capture.cpp
     src/mux/spsc_queue.h
+    src/mux/nal_utils.h
     src/mux/async_writer.h
     src/mux/async_writer.cpp
     src/mux/replay_buffer.h
@@ -91,6 +92,7 @@ target_link_libraries(RecBai PRIVATE
     windowsapp
     avrt
     dwmapi
+    uxtheme
     user32
     gdi32
     comctl32
