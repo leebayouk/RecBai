@@ -270,6 +270,15 @@ bool DownloadAndInstallUpdate(const std::string& downloadUrl, std::string& outEr
             outError = "Failed to create updater script.";
             return false;
         }
+        auto escapePsSingle = [](const std::wstring& s) {
+            std::wstring out;
+            out.reserve(s.size());
+            for (wchar_t c : s) {
+                if (c == L'\'') out += L"''";
+                else out += c;
+            }
+            return out;
+        };
         bat << L"@echo off\r\n"
             << L"setlocal\r\n"
             << L":waitloop\r\n"
@@ -278,8 +287,9 @@ bool DownloadAndInstallUpdate(const std::string& downloadUrl, std::string& outEr
             << L"  timeout /t 1 /nobreak >nul\r\n"
             << L"  goto waitloop\r\n"
             << L")\r\n"
+            << L"timeout /t 1 /nobreak >nul\r\n"
             << L"powershell -NoProfile -ExecutionPolicy Bypass -Command \"Expand-Archive -LiteralPath '"
-            << zipPath << L"' -DestinationPath '" << installDir << L"' -Force\"\r\n"
+            << escapePsSingle(zipPath) << L"' -DestinationPath '" << escapePsSingle(installDir) << L"' -Force\"\r\n"
             << L"start \"\" \"" << exePath << L"\"\r\n"
             << L"rd /s /q \"" << stageDir << L"\" 2>nul\r\n";
     }

@@ -108,6 +108,11 @@ struct UiState {
     HBRUSH bgBrush = nullptr;
     HBRUSH cardBrush = nullptr;
     HBRUSH surfaceBrush = nullptr;
+    HDC backDc = nullptr;
+    HBITMAP backBmp = nullptr;
+    HGDIOBJ backOldBmp = nullptr;
+    int backW = 0;
+    int backH = 0;
 
     std::wstring gpuPillText = L"Detecting GPU...";
     std::wstring timerText = L"IDLE  00:00:00";
@@ -832,6 +837,7 @@ void PopulateWindowList(UiState& st) {
 
 void ToggleRecording(UiState& st) {
     if (st.engine.IsRecording()) {
+        KillTimer(st.hwnd, kStatsTimerId);
         st.engine.Stop();
         PlayCueBeepAsync(st.settings.audioCue, 520, 90);
         UpdateControlEnabledState(st, false);
@@ -918,6 +924,7 @@ void ToggleRecording(UiState& st) {
 
     if (st.engine.Start(cfg)) {
         st.wasRecording = true;
+        SetTimer(st.hwnd, kStatsTimerId, 100, nullptr);
         PlayCueBeepAsync(st.settings.audioCue, 880, 75);
         UpdateControlEnabledState(st, true);
         st.timerText = L"● REC  00:00:00";
@@ -1009,7 +1016,7 @@ void PopulateHotkeyCombo(HWND combo, UINT selectedVk) {
     SendMessageW(combo, CB_SETCURSEL, VkToIndex(selectedVk), 0);
 }
 
-void PaintMainWindow(HWND hwnd, const UiState& st) {
+void PaintMainWindow(HWND hwnd, UiState& st) {
     PAINTSTRUCT ps{};
     HDC hdcScreen = BeginPaint(hwnd, &ps);
 
@@ -1018,9 +1025,20 @@ void PaintMainWindow(HWND hwnd, const UiState& st) {
     const int cw = clientRc.right - clientRc.left;
     const int ch = clientRc.bottom - clientRc.top;
 
-    HDC hdc = CreateCompatibleDC(hdcScreen);
-    HBITMAP bmp = CreateCompatibleBitmap(hdcScreen, cw, ch);
-    HGDIOBJ oldBmp = SelectObject(hdc, bmp);
+    // Reuse cached GDI double-buffer bitmap (zero per-repaint bitmap allocations during recording).
+    if (!st.backDc || !st.backBmp || st.backW != cw || st.backH != ch) {
+        if (st.backDc) {
+            if (st.backOldBmp) SelectObject(st.backDc, st.backOldBmp);
+            if (st.backBmp) DeleteObject(st.backBmp);
+            DeleteDC(st.backDc);
+        }
+        st.backDc = CreateCompatibleDC(hdcScreen);
+        st.backBmp = CreateCompatibleBitmap(hdcScreen, cw, ch);
+        st.backOldBmp = SelectObject(st.backDc, st.backBmp);
+        st.backW = cw;
+        st.backH = ch;
+    }
+    HDC hdc = st.backDc;
 
     FillRect(hdc, &clientRc, st.bgBrush);
     SetBkMode(hdc, TRANSPARENT);
@@ -1089,9 +1107,6 @@ void PaintMainWindow(HWND hwnd, const UiState& st) {
 
     SelectObject(hdc, oldFont);
     BitBlt(hdcScreen, 0, 0, cw, ch, hdc, 0, 0, SRCCOPY);
-    SelectObject(hdc, oldBmp);
-    DeleteObject(bmp);
-    DeleteDC(hdc);
     EndPaint(hwnd, &ps);
 }
 
@@ -1425,7 +1440,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
             ApplyDarkTitleBarAndMica(hwnd);
             CreateChildControls(*st, cs->hInstance);
-            SetTimer(hwnd, kStatsTimerId, 100, nullptr);
             AddTrayIcon(*st);
             StartSilentAutoUpdateCheck(*st);
             return 0;
@@ -1666,6 +1680,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     st->micPeak = std::max(stats.micAudioLevel, st->micPeak * 0.72f);
                     InvalidateLiveRegions(hwnd);
                 } else if (st->wasRecording) {
+                    KillTimer(hwnd, kStatsTimerId);
                     st->wasRecording = false;
                     st->sysPeak = 0.0f;
                     st->micPeak = 0.0f;
@@ -1727,6 +1742,14 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 if (st->aboutHwnd && IsWindow(st->aboutHwnd)) DestroyWindow(st->aboutHwnd);
                 if (st->logoIcon) DestroyIcon(st->logoIcon);
                 if (st->logoIconLarge) DestroyIcon(st->logoIconLarge);
+                if (st->backDc) {
+                    if (st->backOldBmp) SelectObject(st->backDc, st->backOldBmp);
+                    if (st->backBmp) DeleteObject(st->backBmp);
+                    DeleteDC(st->backDc);
+                    st->backDc = nullptr;
+                    st->backBmp = nullptr;
+                    st->backOldBmp = nullptr;
+                }
                 if (st->bgBrush) DeleteObject(st->bgBrush);
                 if (st->cardBrush) DeleteObject(st->cardBrush);
                 if (st->surfaceBrush) DeleteObject(st->surfaceBrush);

@@ -22,6 +22,11 @@ bool IsUsableGameWindow(HWND hwnd) noexcept {
     if (hwnd == GetDesktopWindow() || hwnd == GetShellWindow()) {
         return false;
     }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == GetCurrentProcessId()) {
+        return false;  // Never capture RecBai's own UI/About window at 508x412
+    }
     RECT rect{};
     if (!GetClientRect(hwnd, &rect)) {
         return false;

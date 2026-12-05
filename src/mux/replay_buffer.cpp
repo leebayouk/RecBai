@@ -122,20 +122,22 @@ bool ReplayBuffer::SaveSnapshotAsync(const std::string& outputPath) {
         }
         size_t vi = 0;
         size_t ai = 0;
+        int stalledMs = 0;
         while (vi < v.size() || ai < a.size()) {
-            if (vi < v.size()) {
-                if (writer.PushVideo(std::move(v[vi]))) {
-                    ++vi;
-                } else {
-                    Sleep(1);
-                }
+            bool pushed = false;
+            if (vi < v.size() && writer.PushVideo(std::move(v[vi]))) {
+                ++vi;
+                pushed = true;
             }
-            if (ai < a.size()) {
-                if (writer.AudioQueue().TryPush(std::move(a[ai]))) {
-                    ++ai;
-                } else {
-                    Sleep(1);
-                }
+            if (ai < a.size() && writer.PushAudio(std::move(a[ai]))) {
+                ++ai;
+                pushed = true;
+            }
+            if (!pushed) {
+                Sleep(1);
+                if (++stalledMs > 5000) break;  // Prevent infinite spin on fatal disk error
+            } else {
+                stalledMs = 0;
             }
         }
         writer.Stop();

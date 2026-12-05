@@ -197,7 +197,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     encCfg.height = converter.OutputHeight();
     encCfg.fpsNum = std::max(1u, config.fps);
     encCfg.fpsDen = 1;
-    encCfg.gopSeconds = config.enableReplayBuffer ? 2u : 5u;
+    encCfg.gopSeconds = 2u;  // 2-second closed-GOP IDR interval for instant, glitch-free seeking
     encCfg.rateControl = config.rateControl;
     encCfg.bitrateKbps = std::max(500u, config.bitrateKbps);
     encCfg.qp = std::clamp(config.qp, 16u, 38u);
@@ -303,6 +303,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     }
 
     MmcssGuard mmcss(L"Capture");
+    TimerResolutionGuard timerRes(1);
     SetStatus(config.writeRecordingFile ? L"Recording" : L"Replay Buffer Active");
 
     const int64_t minFrameIntervalUs = 1'000'000LL / static_cast<int64_t>(std::max(1u, config.fps));

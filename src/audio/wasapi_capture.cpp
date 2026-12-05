@@ -4,6 +4,7 @@
 #include <Windows.h>
 #include <audioclient.h>
 #include <mmdeviceapi.h>
+#include <ksmedia.h>
 #include <wrl/client.h>
 
 #include <cstdio>
@@ -104,15 +105,32 @@ void WasapiCapture::CaptureLoop(bool loopback, ChunkCallback onChunk) {
         return;
     }
 
+    bool useEventMode = true;
     DWORD streamFlags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
     if (loopback) {
         streamFlags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
     }
 
-    const REFERENCE_TIME bufferDuration = 200'000;  // 20 ms
-    const HRESULT initHr = client->Initialize(
-        AUDCLNT_SHAREMODE_SHARED, streamFlags, bufferDuration, 0, mixFmt, nullptr);
     const uint16_t channels = mixFmt->nChannels;
+    const uint16_t bitsPerSample = mixFmt->wBitsPerSample;
+    bool isFloatPcm = (mixFmt->wFormatTag == WAVE_FORMAT_IEEE_FLOAT);
+    if (mixFmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE && mixFmt->cbSize >= 22) {
+        const auto* ext = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(mixFmt);
+        isFloatPcm = (ext->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
+    }
+
+    const REFERENCE_TIME bufferDuration = 200'000;  // 20 ms
+    HRESULT initHr = client->Initialize(
+        AUDCLNT_SHAREMODE_SHARED, streamFlags, bufferDuration, 0, mixFmt, nullptr);
+    if (FAILED(initHr) && loopback) {
+        // Fallback for audio drivers that reject LOOPBACK + EVENTCALLBACK together.
+        useEventMode = false;
+        client.Reset();
+        if (SUCCEEDED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &client))) {
+            initHr = client->Initialize(
+                AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, bufferDuration, 0, mixFmt, nullptr);
+        }
+    }
     CoTaskMemFree(mixFmt);
 
     if (FAILED(initHr)) {
@@ -120,18 +138,27 @@ void WasapiCapture::CaptureLoop(bool loopback, ChunkCallback onChunk) {
         return;
     }
 
-    audioEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (!audioEvent || FAILED(client->SetEventHandle(audioEvent)) ||
-        FAILED(client->GetService(IID_PPV_ARGS(&captureClient))) ||
+    if (useEventMode) {
+        audioEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!audioEvent || FAILED(client->SetEventHandle(audioEvent))) {
+            cleanup();
+            return;
+        }
+    }
+    if (FAILED(client->GetService(IID_PPV_ARGS(&captureClient))) ||
         FAILED(client->Start())) {
         cleanup();
         return;
     }
 
     while (running_.load(std::memory_order_acquire)) {
-        const DWORD waitRes = WaitForSingleObject(audioEvent, 50);
-        if (waitRes != WAIT_OBJECT_0 && waitRes != WAIT_TIMEOUT) {
-            break;
+        if (useEventMode) {
+            const DWORD waitRes = WaitForSingleObject(audioEvent, 50);
+            if (waitRes != WAIT_OBJECT_0 && waitRes != WAIT_TIMEOUT) {
+                break;
+            }
+        } else {
+            Sleep(10);
         }
 
         UINT32 packetFrames = 0;
@@ -147,12 +174,32 @@ void WasapiCapture::CaptureLoop(bool loopback, ChunkCallback onChunk) {
                 AudioChunk chunk{};
                 chunk.timestampUs = NowMicroseconds();
                 chunk.frameCount = numFrames;
-                chunk.samples.resize(static_cast<size_t>(numFrames) * channels);
+                const size_t sampleCount = static_cast<size_t>(numFrames) * channels;
+                chunk.samples.resize(sampleCount);
 
                 if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || !data) {
-                    std::memset(chunk.samples.data(), 0, chunk.samples.size() * sizeof(float));
+                    std::memset(chunk.samples.data(), 0, sampleCount * sizeof(float));
+                } else if (isFloatPcm && bitsPerSample == 32) {
+                    std::memcpy(chunk.samples.data(), data, sampleCount * sizeof(float));
+                } else if (bitsPerSample == 16) {
+                    const auto* src = reinterpret_cast<const int16_t*>(data);
+                    for (size_t i = 0; i < sampleCount; ++i) {
+                        chunk.samples[i] = static_cast<float>(src[i]) / 32768.0f;
+                    }
+                } else if (bitsPerSample == 24) {
+                    for (size_t i = 0; i < sampleCount; ++i) {
+                        const int32_t v = (static_cast<int32_t>(data[i * 3]) << 8) |
+                                          (static_cast<int32_t>(data[i * 3 + 1]) << 16) |
+                                          (static_cast<int32_t>(data[i * 3 + 2]) << 24);
+                        chunk.samples[i] = static_cast<float>(v >> 8) / 8388608.0f;
+                    }
+                } else if (bitsPerSample == 32) {
+                    const auto* src = reinterpret_cast<const int32_t*>(data);
+                    for (size_t i = 0; i < sampleCount; ++i) {
+                        chunk.samples[i] = static_cast<float>(static_cast<double>(src[i]) / 2147483648.0);
+                    }
                 } else {
-                    std::memcpy(chunk.samples.data(), data, chunk.samples.size() * sizeof(float));
+                    std::memset(chunk.samples.data(), 0, sampleCount * sizeof(float));
                 }
                 onChunk(std::move(chunk));
             }

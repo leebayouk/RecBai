@@ -148,6 +148,7 @@ void AsyncWriter::WriterLoop() {
     AVFrame* audioFrame = nullptr;
     const int audioChannels = std::max<int>(1, config_.audio.channels);
     std::vector<std::vector<float>> audioFifo;
+    size_t audioFifoOffset = 0;
 
     if (config_.enableAudio && config_.audio.sampleRate > 0) {
         const AVCodec* aac = avcodec_find_encoder(AV_CODEC_ID_AAC);
@@ -231,7 +232,8 @@ void AsyncWriter::WriterLoop() {
 
         AVDictionary* muxOpts = nullptr;
         if (EndsWithInsensitive(config_.outputPath, ".mp4")) {
-            av_dict_set(&muxOpts, "movflags", "+frag_keyframe+empty_moov+default_base_moof", 0);
+            // Standard MP4 with faststart moov seek index at front for instant, zero-glitch seeking in all players.
+            av_dict_set(&muxOpts, "movflags", "+faststart", 0);
         }
 
         const int hdrRet = avformat_write_header(fmtCtx, &muxOpts);
@@ -246,8 +248,11 @@ void AsyncWriter::WriterLoop() {
 
     auto writeVideoPacket = [&](const EncodedPacket& pkt) -> bool {
         if (pkt.data.empty()) return true;
+        const bool isTrueKey = (config_.video.codec == VideoCodec::H264 || config_.video.codec == VideoCodec::HEVC)
+                                   ? (pkt.keyframe || ContainsIdrNal(pkt.data, config_.video.codec))
+                                   : pkt.keyframe;
         if (!headerWritten) {
-            if (!pkt.keyframe) return true;  // Wait for first IDR keyframe so SPS/PPS/VPS is always valid
+            if (!isTrueKey) return true;  // Wait for first true IDR keyframe so SPS/PPS/VPS is always valid
             if (!writeHeaderWithPacket(pkt)) return false;
         }
         if (firstPtsUs < 0) firstPtsUs = pkt.ptsUs;
@@ -264,9 +269,13 @@ void AsyncWriter::WriterLoop() {
         }
         lastVideoPts = scaledPts;
 
+        const int64_t nominalDur = std::max<int64_t>(
+            1, av_rescale_q(1'000'000LL / static_cast<int64_t>(std::max(1u, config_.video.fpsNum)),
+                            AVRational{1, 1'000'000}, videoStream->time_base));
         avPkt->pts = scaledPts;
         avPkt->dts = scaledPts;
-        if (pkt.keyframe) {
+        avPkt->duration = nominalDur;
+        if (isTrueKey) {
             avPkt->flags |= AV_PKT_FLAG_KEY;
         }
 
@@ -311,17 +320,23 @@ void AsyncWriter::WriterLoop() {
         }
 
         const size_t needed = static_cast<size_t>(audioFrame->nb_samples);
-        while (audioFifo[0].size() >= needed) {
+        while (audioFifo[0].size() - audioFifoOffset >= needed) {
             if (av_frame_make_writable(audioFrame) < 0) break;
             for (size_t c = 0; c < chCount; ++c) {
-                std::memcpy(audioFrame->data[c], audioFifo[c].data(), needed * sizeof(float));
-                audioFifo[c].erase(audioFifo[c].begin(), audioFifo[c].begin() + static_cast<ptrdiff_t>(needed));
+                std::memcpy(audioFrame->data[c], audioFifo[c].data() + audioFifoOffset, needed * sizeof(float));
             }
+            audioFifoOffset += needed;
             audioFrame->pts = audioSamplesSent;
             audioSamplesSent += static_cast<int64_t>(needed);
             if (avcodec_send_frame(audioCtx, audioFrame) >= 0) {
                 drainAudioEncoder();
             }
+        }
+        if (audioFifoOffset >= 4096) {
+            for (size_t c = 0; c < chCount; ++c) {
+                audioFifo[c].erase(audioFifo[c].begin(), audioFifo[c].begin() + static_cast<ptrdiff_t>(audioFifoOffset));
+            }
+            audioFifoOffset = 0;
         }
     };
 

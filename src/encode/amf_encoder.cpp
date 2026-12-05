@@ -64,8 +64,8 @@ void PullAmfOutputs(amf::AMFComponent* comp,
             amf_int64 frameType = 0;
             if (codec == VideoCodec::HEVC) {
                 if (buffer->GetProperty(AMF_VIDEO_ENCODER_HEVC_OUTPUT_DATA_TYPE, &frameType) == AMF_OK) {
-                    pkt.keyframe = (frameType == AMF_VIDEO_ENCODER_HEVC_OUTPUT_DATA_TYPE_IDR ||
-                                    frameType == AMF_VIDEO_ENCODER_HEVC_OUTPUT_DATA_TYPE_I);
+                    // Only true IDR frames are safe MP4 seek/skip points (non-IDR I-frames cause seek glitches).
+                    pkt.keyframe = (frameType == AMF_VIDEO_ENCODER_HEVC_OUTPUT_DATA_TYPE_IDR);
                 }
             } else if (codec == VideoCodec::AV1) {
                 if (buffer->GetProperty(AMF_VIDEO_ENCODER_AV1_OUTPUT_FRAME_TYPE, &frameType) == AMF_OK) {
@@ -73,8 +73,7 @@ void PullAmfOutputs(amf::AMFComponent* comp,
                 }
             } else {
                 if (buffer->GetProperty(AMF_VIDEO_ENCODER_OUTPUT_DATA_TYPE, &frameType) == AMF_OK) {
-                    pkt.keyframe = (frameType == AMF_VIDEO_ENCODER_OUTPUT_DATA_TYPE_IDR ||
-                                    frameType == AMF_VIDEO_ENCODER_OUTPUT_DATA_TYPE_I);
+                    pkt.keyframe = (frameType == AMF_VIDEO_ENCODER_OUTPUT_DATA_TYPE_IDR);
                 }
             }
             outPackets.push_back(std::move(pkt));
@@ -199,6 +198,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
                           AMFConstructSize(config_.width, config_.height));
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_FRAMERATE, AMFConstructRate(static_cast<amf_uint32>(fpsNum), static_cast<amf_uint32>(fpsDen)));
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_GOP_SIZE, gop);
+        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_NUM_GOPS_PER_IDR, static_cast<amf_int64>(1));
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_HEADER_INSERTION_MODE, AMF_VIDEO_ENCODER_HEVC_HEADER_INSERTION_MODE_IDR_ALIGNED);
 
         if (config_.rateControl == RateControlMode::CQP) {
