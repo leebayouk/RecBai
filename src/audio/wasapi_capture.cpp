@@ -4,7 +4,7 @@
 #include <Windows.h>
 #include <audioclient.h>
 #include <mmdeviceapi.h>
-#include <ksmedia.h>
+#include <mmreg.h>
 #include <wrl/client.h>
 
 #include <cstdio>
@@ -115,8 +115,11 @@ void WasapiCapture::CaptureLoop(bool loopback, ChunkCallback onChunk) {
     const uint16_t bitsPerSample = mixFmt->wBitsPerSample;
     bool isFloatPcm = (mixFmt->wFormatTag == WAVE_FORMAT_IEEE_FLOAT);
     if (mixFmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE && mixFmt->cbSize >= 22) {
+        static constexpr GUID kSubTypeIeeeFloat = {
+            0x00000003u, 0x0000u, 0x0010u, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}
+        };
         const auto* ext = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(mixFmt);
-        isFloatPcm = (ext->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
+        isFloatPcm = (IsEqualGUID(ext->SubFormat, kSubTypeIeeeFloat) != 0);
     }
 
     const REFERENCE_TIME bufferDuration = 200'000;  // 20 ms
