@@ -7,7 +7,7 @@
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdShow) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-    HANDLE singleMutex = CreateMutexW(nullptr, FALSE, L"Local\RecBai_SingleInstance_Mutex");
+    HANDLE singleMutex = CreateMutexW(nullptr, FALSE, L"Local\\RecBai_SingleInstance_Mutex");
     if (singleMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         if (HWND existing = FindWindowW(L"RecBaiMainWindow", nullptr)) {
             ShowWindow(existing, SW_RESTORE);

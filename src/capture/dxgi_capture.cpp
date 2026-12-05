@@ -176,7 +176,7 @@ CaptureResult DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFr
     ID3D11Texture2D* outputTex = currentTexture_.Get();
     if (captureCursor_ && desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM &&
         EnsureCursorCanvas(width_, height_)) {
-        gpu_->Context()->CopyResource(cursorCanvas_.Get(), currentTexture_.Get());
+        gpu_->ImmediateContext()->CopyResource(cursorCanvas_.Get(), currentTexture_.Get());
         DrawCursorOnCanvas();
         outputTex = cursorCanvas_.Get();
     }
