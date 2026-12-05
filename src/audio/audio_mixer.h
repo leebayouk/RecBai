@@ -93,6 +93,59 @@ public:
         }
     }
 
+    // Pure-C++ Clean Mic DSP: smooth noise gate (cuts fan hum / keyboard ticks)
+    // + gentle auto-leveler (AGC) with soft limiting. Called on mic capture thread.
+    void ProcessCleanMic(std::vector<float>& samples, uint32_t sampleRate, uint16_t channels) noexcept {
+        if (samples.empty() || sampleRate == 0 || channels == 0) return;
+
+        double sumSq = 0.0;
+        for (float s : samples) {
+            sumSq += static_cast<double>(s) * static_cast<double>(s);
+        }
+        const float rms = static_cast<float>(std::sqrt(sumSq / static_cast<double>(samples.size())));
+        const uint32_t frameCount = static_cast<uint32_t>(samples.size() / channels);
+
+        constexpr float kOpenThresh = 0.014f;   // ~ -37 dBFS (voice opens gate)
+        constexpr float kCloseThresh = 0.007f;  // ~ -43 dBFS (hysteresis prevents chatter)
+        const uint32_t holdLimit = sampleRate / 5u;  // 200 ms hold so word tails stay intact
+
+        if (rms >= kOpenThresh) {
+            micGateOpen_ = true;
+            micHoldRemaining_ = holdLimit;
+        } else if (rms < kCloseThresh) {
+            if (micHoldRemaining_ > frameCount) {
+                micHoldRemaining_ -= frameCount;
+            } else {
+                micHoldRemaining_ = 0;
+                micGateOpen_ = false;
+            }
+        }
+
+        // Smooth gate ramp & gentle AGC toward comfortable -12 dBFS (rms ~ 0.25)
+        const float targetGate = micGateOpen_ ? 1.0f : 0.0f;
+        const float gateCoeff = micGateOpen_ ? 0.45f : 0.12f;
+        micGateGain_ += (targetGate - micGateGain_) * gateCoeff;
+
+        if (micGateOpen_ && rms > 0.015f) {
+            const float desiredGain = std::clamp(0.24f / rms, 0.55f, 2.4f);
+            micAgcGain_ += (desiredGain - micAgcGain_) * 0.08f;
+        }
+
+        const float totalGain = micGateGain_ * micAgcGain_;
+        for (float& s : samples) {
+            const float v = s * totalGain;
+            // Soft limiter prevents harsh digital clipping on loud voice peaks
+            s = (std::fabs(v) > 0.90f) ? std::tanh(v) : v;
+        }
+    }
+
+    void ResetCleanMic() noexcept {
+        micGateOpen_ = false;
+        micHoldRemaining_ = 0;
+        micGateGain_ = 0.0f;
+        micAgcGain_ = 1.0f;
+    }
+
 private:
     std::mutex mutex_;
     uint32_t targetRate_ = 48000;
@@ -100,6 +153,11 @@ private:
     uint32_t micRate_ = 48000;
     uint16_t micChannels_ = 1;
     std::deque<float> micFifo_;
+
+    bool micGateOpen_ = false;
+    uint32_t micHoldRemaining_ = 0;
+    float micGateGain_ = 0.0f;
+    float micAgcGain_ = 1.0f;
 };
 
 }  // namespace fr

@@ -83,7 +83,6 @@ AppSettings LoadAppSettings() {
 
     s.codec = std::clamp<int>(GetPrivateProfileIntW(kSec, L"Codec", s.codec, ini.c_str()), 0, 2);
     if (settingsVer < 2) {
-        // Migrate pre-v1.0.10 INI files to MP4 (0) + HEVC (0) defaults once.
         s.outputFormat = 0;
         s.codec = 0;
     }
@@ -91,15 +90,15 @@ AppSettings LoadAppSettings() {
     s.fpsIndex = std::clamp<int>(GetPrivateProfileIntW(kSec, L"FpsIndex", s.fpsIndex, ini.c_str()), 0, 2);
     s.rateControl = std::clamp<int>(GetPrivateProfileIntW(kSec, L"RateControl", s.rateControl, ini.c_str()), 0, 1);
     s.bitrateKbps = std::clamp<uint32_t>(GetPrivateProfileIntW(kSec, L"BitrateKbps", static_cast<int>(s.bitrateKbps), ini.c_str()), 500u, 200000u);
-    s.qp = std::clamp<uint32_t>(GetPrivateProfileIntW(kSec, L"QP", static_cast<int>(s.qp), ini.c_str()), 12u, 38u);
+    s.qp = std::clamp<uint32_t>(GetPrivateProfileIntW(kSec, L"QP", static_cast<int>(s.qp), ini.c_str()), 16u, 38u);
     s.qualityPercent = std::clamp<int>(GetPrivateProfileIntW(kSec, L"QualityPercent", 80, ini.c_str()), 10, 100);
     if (settingsVer < 3 && s.videoQualityPreset == 2) {
-        // Migrate High preset to v1.0.11 sharp & small 80% sweet spot once.
         s.qualityPercent = 80;
         s.qp = 21;
     }
 
     s.enableMic = GetPrivateProfileIntW(kSec, L"EnableMic", 0, ini.c_str()) != 0;
+    s.cleanMic = GetPrivateProfileIntW(kSec, L"CleanMic", 1, ini.c_str()) != 0;
     s.systemVolumePct = std::clamp<int>(GetPrivateProfileIntW(kSec, L"SystemVolumePct", 100, ini.c_str()), 0, 150);
     s.micVolumePct = std::clamp<int>(GetPrivateProfileIntW(kSec, L"MicVolumePct", 100, ini.c_str()), 0, 150);
 
@@ -108,13 +107,10 @@ AppSettings LoadAppSettings() {
     s.minimizeOnRecord = GetPrivateProfileIntW(kSec, L"MinimizeOnRecord", 0, ini.c_str()) != 0;
     s.launchWithWindows = GetPrivateProfileIntW(kSec, L"LaunchWithWindows", 0, ini.c_str()) != 0;
 
-    s.replayEnabled = GetPrivateProfileIntW(kSec, L"ReplayEnabled", 0, ini.c_str()) != 0;
-    s.replayOnlyMode = GetPrivateProfileIntW(kSec, L"ReplayOnlyMode", 0, ini.c_str()) != 0;
-    s.replaySecondsIndex = std::clamp<int>(GetPrivateProfileIntW(kSec, L"ReplaySecondsIndex", s.replaySecondsIndex, ini.c_str()), 0, 2);
+    s.autoStopMode = std::clamp<int>(GetPrivateProfileIntW(kSec, L"AutoStopMode", 0, ini.c_str()), 0, 7);
 
     s.hotkeyRecord = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyRecord", VK_F9, ini.c_str()), VK_F6, VK_F12);
     s.hotkeyPause = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyPause", VK_F10, ini.c_str()), VK_F6, VK_F12);
-    s.hotkeyReplay = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyReplay", VK_F8, ini.c_str()), VK_F6, VK_F12);
 
     wchar_t dirBuf[MAX_PATH]{};
     GetPrivateProfileStringW(kSec, L"OutputDir", L"", dirBuf, MAX_PATH, ini.c_str());
@@ -145,6 +141,7 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"QualityPercent", s.qualityPercent, ini);
 
     WriteInt(kSec, L"EnableMic", s.enableMic ? 1 : 0, ini);
+    WriteInt(kSec, L"CleanMic", s.cleanMic ? 1 : 0, ini);
     WriteInt(kSec, L"SystemVolumePct", s.systemVolumePct, ini);
     WriteInt(kSec, L"MicVolumePct", s.micVolumePct, ini);
 
@@ -153,13 +150,10 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"MinimizeOnRecord", s.minimizeOnRecord ? 1 : 0, ini);
     WriteInt(kSec, L"LaunchWithWindows", s.launchWithWindows ? 1 : 0, ini);
 
-    WriteInt(kSec, L"ReplayEnabled", s.replayEnabled ? 1 : 0, ini);
-    WriteInt(kSec, L"ReplayOnlyMode", s.replayOnlyMode ? 1 : 0, ini);
-    WriteInt(kSec, L"ReplaySecondsIndex", s.replaySecondsIndex, ini);
+    WriteInt(kSec, L"AutoStopMode", s.autoStopMode, ini);
 
     WriteInt(kSec, L"HotkeyRecord", static_cast<int>(s.hotkeyRecord), ini);
     WriteInt(kSec, L"HotkeyPause", static_cast<int>(s.hotkeyPause), ini);
-    WriteInt(kSec, L"HotkeyReplay", static_cast<int>(s.hotkeyReplay), ini);
 
     WritePrivateProfileStringW(kSec, L"OutputDir", s.outputDir.c_str(), ini.c_str());
 }

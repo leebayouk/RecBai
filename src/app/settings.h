@@ -22,6 +22,7 @@ struct AppSettings {
     int qualityPercent = 80;     // 10..100% quality slider (80% = Bandicam sharp & small sweet spot)
 
     bool enableMic = false;
+    bool cleanMic = true;        // Built-in noise gate + gentle auto-leveler
     int systemVolumePct = 100;   // 0..150%
     int micVolumePct = 100;      // 0..150%
 
@@ -30,13 +31,10 @@ struct AppSettings {
     bool minimizeOnRecord = false;
     bool launchWithWindows = false;
 
-    bool replayEnabled = false;
-    bool replayOnlyMode = false;
-    int replaySecondsIndex = 1;  // 0 = 30s, 1 = 60s, 2 = 120s
+    int autoStopMode = 0;        // 0=Off, 1=5m, 2=15m, 3=30m, 4=60m, 5=10MB, 6=25MB, 7=100MB
 
     UINT hotkeyRecord = VK_F9;
     UINT hotkeyPause = VK_F10;
-    UINT hotkeyReplay = VK_F8;
 
     std::wstring outputDir;
 };
