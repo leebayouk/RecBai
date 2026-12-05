@@ -59,6 +59,8 @@ struct RecorderStats {
     uint64_t replayBytes = 0;
     uint64_t videoDrops = 0;
     uint64_t audioDrops = 0;
+    float sysAudioLevel = 0.0f;
+    float micAudioLevel = 0.0f;
     std::wstring statusText;
 };
 
@@ -93,6 +95,8 @@ private:
 
     std::atomic<float> systemGain_{1.0f};
     std::atomic<float> micGain_{1.0f};
+    std::atomic<float> sysPeak_{0.0f};
+    std::atomic<float> micPeak_{0.0f};
 
     std::atomic<uint64_t> framesProcessed_{0};
     std::atomic<int64_t> startTimeUs_{0};

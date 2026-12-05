@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <deque>
 #include <mutex>
@@ -10,7 +11,7 @@ namespace fr {
 
 // Lightweight real-time float32 audio mixer for System Loopback + Microphone.
 // Handles mono->stereo upmix, sample-rate conversion (linear), gain scaling (0..1.5),
-// and soft clipping with virtually zero CPU overhead.
+// soft clipping, and zero-overhead peak level metering for UI VU bars.
 class AudioMixer {
 public:
     void Configure(uint32_t targetRate, uint16_t targetChannels,
@@ -28,7 +29,17 @@ public:
         micFifo_.clear();
     }
 
-    // Pushes a raw microphone chunk (converts channels + resamples to targetRate_).
+    // Computes normalized peak amplitude [0.0 .. 1.0] for VU meters.
+    static float ComputePeak(const float* data, size_t count, float gain = 1.0f) noexcept {
+        if (!data || count == 0) return 0.0f;
+        float peak = 0.0f;
+        for (size_t i = 0; i < count; ++i) {
+            const float a = std::fabs(data[i] * gain);
+            if (a > peak) peak = a;
+        }
+        return std::min(1.0f, peak);
+    }
+
     void PushMicSamples(const float* data, uint32_t frameCount) {
         if (!data || frameCount == 0) return;
         std::lock_guard<std::mutex> lock(mutex_);
@@ -48,21 +59,19 @@ public:
             const float frac = static_cast<float>(srcPos - idx0);
 
             for (uint16_t ch = 0; ch < targetChannels_; ++ch) {
-                const uint16_t srcCh = (ch < micChannels_) ? ch : 0;  // Mono -> replicate
+                const uint16_t srcCh = (ch < micChannels_) ? ch : 0;
                 const float s0 = data[static_cast<size_t>(idx0) * micChannels_ + srcCh];
                 const float s1 = data[static_cast<size_t>(idx1) * micChannels_ + srcCh];
                 micFifo_.push_back(s0 + (s1 - s0) * frac);
             }
         }
 
-        // Cap buffered mic audio at ~250 ms to avoid drift if system audio pauses.
         const size_t maxSamples = static_cast<size_t>(targetRate_ / 4) * targetChannels_;
         while (micFifo_.size() > maxSamples) {
             micFifo_.pop_front();
         }
     }
 
-    // Applies system gain and mixes buffered mic samples (with micGain) in place.
     void MixIntoSystem(std::vector<float>& sysSamples, float sysGain, float micGain) {
         std::lock_guard<std::mutex> lock(mutex_);
         const size_t n = sysSamples.size();
@@ -78,7 +87,6 @@ public:
         }
     }
 
-    // Applies gain in place for mic-only recordings.
     static void ApplyGainInPlace(std::vector<float>& samples, float gain) noexcept {
         for (float& s : samples) {
             s = std::clamp(s * gain, -1.0f, 1.0f);

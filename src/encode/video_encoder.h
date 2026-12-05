@@ -29,10 +29,11 @@ struct EncodeConfig {
     uint32_t height = 1080;
     uint32_t fpsNum = 60;
     uint32_t fpsDen = 1;
-    RateControlMode rateControl = RateControlMode::VBR;
+    uint32_t gopSeconds = 4;  // 4s for normal recording (better quality/size), 2s for Replay Buffer
+    RateControlMode rateControl = RateControlMode::CQP;
     uint32_t bitrateKbps = 15000;
-    uint32_t qp = 22;  // Used when rateControl == CQP (lower = sharper, typical 18-26)
-    VideoCodec codec = VideoCodec::H264;
+    uint32_t qp = 21;
+    VideoCodec codec = VideoCodec::HEVC;
     bool lowLatency = true;
 };
 

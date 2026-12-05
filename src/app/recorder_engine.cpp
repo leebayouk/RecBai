@@ -71,6 +71,8 @@ void RecorderEngine::Stop() {
         worker_.join();
     }
     paused_.store(false, std::memory_order_release);
+    sysPeak_.store(0.0f, std::memory_order_relaxed);
+    micPeak_.store(0.0f, std::memory_order_relaxed);
     replayActive_.store(false, std::memory_order_release);
     running_.store(false, std::memory_order_release);
 }
@@ -114,6 +116,8 @@ RecorderStats RecorderEngine::GetStats() const {
     stats.replayBytes = stats.replayActive ? replayBuffer_.BufferedBytes() : 0;
     stats.videoDrops = videoDrops_.load(std::memory_order_relaxed);
     stats.audioDrops = audioDrops_.load(std::memory_order_relaxed);
+    stats.sysAudioLevel = stats.recording ? sysPeak_.load(std::memory_order_relaxed) : 0.0f;
+    stats.micAudioLevel = stats.recording ? micPeak_.load(std::memory_order_relaxed) : 0.0f;
 
     const int64_t startUs = startTimeUs_.load(std::memory_order_relaxed);
     if (stats.recording && startUs > 0) {
@@ -190,6 +194,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     encCfg.height = converter.OutputHeight();
     encCfg.fpsNum = std::max(1u, config.fps);
     encCfg.fpsDen = 1;
+    encCfg.gopSeconds = config.enableReplayBuffer ? 2u : 4u;
     encCfg.rateControl = config.rateControl;
     encCfg.bitrateKbps = std::max(500u, config.bitrateKbps);
     encCfg.qp = std::clamp(config.qp, 14u, 38u);
@@ -219,9 +224,9 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         sysRunning = sysAudio.Start(true, [&](AudioChunk&& chunk) {
             chunk.timestampUs = std::max<int64_t>(
                 0, chunk.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
-            mixer.MixIntoSystem(chunk.samples,
-                                systemGain_.load(std::memory_order_relaxed),
-                                micRunning ? micGain_.load(std::memory_order_relaxed) : 0.0f);
+            const float sg = systemGain_.load(std::memory_order_relaxed);
+            sysPeak_.store(AudioMixer::ComputePeak(chunk.samples.data(), chunk.samples.size(), sg), std::memory_order_relaxed);
+            mixer.MixIntoSystem(chunk.samples, sg, micRunning ? micGain_.load(std::memory_order_relaxed) : 0.0f);
             if (config.enableReplayBuffer) {
                 replayBuffer_.PushAudio(chunk);
             }
@@ -240,6 +245,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
 
     if (config.enableMic) {
         micRunning = micAudio.Start(false, [&](AudioChunk&& chunk) {
+            const float mg = micGain_.load(std::memory_order_relaxed);
+            micPeak_.store(AudioMixer::ComputePeak(chunk.samples.data(), chunk.samples.size(), mg), std::memory_order_relaxed);
             if (sysRunning) {
                 mixer.PushMicSamples(chunk.samples.data(), chunk.frameCount);
             } else {
@@ -397,6 +404,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         SetStatus(config.writeRecordingFile ? L"Saved cleanly" : L"Replay buffer stopped");
     }
 
+    sysPeak_.store(0.0f, std::memory_order_relaxed);
+    micPeak_.store(0.0f, std::memory_order_relaxed);
     replayActive_.store(false, std::memory_order_release);
     running_.store(false, std::memory_order_release);
     winrt::uninit_apartment();

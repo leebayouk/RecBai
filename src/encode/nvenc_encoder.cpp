@@ -121,7 +121,9 @@ bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) 
         encCfg.rcParams.averageBitRate = config_.bitrateKbps * 1000u;
         encCfg.rcParams.maxBitRate = config_.bitrateKbps * 1500u;
     }
-    encCfg.gopLength = (config_.fpsNum / std::max(1u, config_.fpsDen)) * 2u;
+    encCfg.gopLength = (config_.fpsNum / std::max(1u, config_.fpsDen)) * std::max(1u, config_.gopSeconds);
+    encCfg.rcParams.enableAQ = 1;
+    encCfg.rcParams.aqStrength = 8;
     encCfg.frameIntervalP = 1;
 
     NV_ENC_INITIALIZE_PARAMS initParams{};

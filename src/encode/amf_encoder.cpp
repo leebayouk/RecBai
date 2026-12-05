@@ -158,7 +158,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
 
     const amf_int64 fpsNum = static_cast<amf_int64>(std::max(1u, config_.fpsNum));
     const amf_int64 fpsDen = static_cast<amf_int64>(std::max(1u, config_.fpsDen));
-    const amf_int64 gop = std::max<amf_int64>(30, (fpsNum / fpsDen) * 2);
+    const amf_int64 gop = std::max<amf_int64>(30, (fpsNum / fpsDen) * std::max<amf_int64>(1, config_.gopSeconds));
     const amf_int64 targetBps = static_cast<amf_int64>(config_.bitrateKbps) * 1000LL;
 
     if (config_.codec == VideoCodec::H264) {
@@ -174,6 +174,8 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         comp->SetProperty(AMF_VIDEO_ENCODER_IDR_PERIOD, gop);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEADER_INSERTION_SPACING, gop);
         comp->SetProperty(AMF_VIDEO_ENCODER_B_PIC_PATTERN, static_cast<amf_int64>(0));
+        comp->SetProperty(AMF_VIDEO_ENCODER_CABAC_ENABLE, AMF_VIDEO_ENCODER_CABAC_ENABLED);
+        comp->SetProperty(AMF_VIDEO_ENCODER_DE_BLOCKING_FILTER, true);
 
         if (config_.rateControl == RateControlMode::CQP) {
             const amf_int64 qp = static_cast<amf_int64>(std::clamp(config_.qp, 14u, 38u));

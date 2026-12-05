@@ -136,7 +136,7 @@ bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         }
 
         var.vt = VT_UI4;
-        var.ulVal = (config_.fpsNum / std::max(1u, config_.fpsDen)) * 2u;
+        var.ulVal = (config_.fpsNum / std::max(1u, config_.fpsDen)) * std::max(1u, config_.gopSeconds);
         codecApi->SetValue(&CODECAPI_AVEncMPVGOPSize, &var);
 
         if (config_.lowLatency) {
