@@ -124,10 +124,4 @@ if(FR_USE_FFMPEG)
     target_link_libraries(RecBai PRIVATE "${AVFORMAT_LIB}" "${AVCODEC_LIB}" "${AVUTIL_LIB}")
     target_compile_definitions(RecBai PRIVATE FR_ENABLE_FFMPEG=1)
 
-    add_custom_command(TARGET RecBai POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            $<TARGET_RUNTIME_DLLS:RecBai>
-            $<TARGET_FILE_DIR:RecBai>
-        COMMAND_EXPAND_LISTS
-    )
 endif()
