@@ -1,0 +1,14 @@
+build/
+vcpkg_installed/
+third_party/
+*.exe
+*.dll
+*.pdb
+*.mkv
+*.mp4
+*.h264
+*.hevc
+*.av1
+*.pcm
+.vs/
+out/

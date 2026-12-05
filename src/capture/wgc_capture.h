@@ -1,0 +1,60 @@
+#pragma once
+
+#include "capture/capture_source.h"
+#include "gpu/d3d_context.h"
+
+#include <Windows.h>
+#include <wrl/client.h>
+#include <winrt/Windows.Graphics.Capture.h>
+#include <winrt/Windows.Graphics.h>
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <mutex>
+
+namespace fr {
+
+// Window and borderless-game capture via Windows.Graphics.Capture (free-threaded frame pool).
+class WgcCapture final : public ICaptureSource {
+public:
+    ~WgcCapture() override;
+
+    bool InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCursor = true);
+
+    CaptureResult AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFrame) override;
+    void ReleaseFrame() override;
+    bool Recreate() override;
+
+    uint32_t Width() const noexcept override { return width_.load(std::memory_order_relaxed); }
+    uint32_t Height() const noexcept override { return height_.load(std::memory_order_relaxed); }
+    const char* Name() const noexcept override { return "Windows.Graphics.Capture"; }
+
+private:
+    void Stop();
+
+    D3DContext* gpu_ = nullptr;
+    HWND hwnd_ = nullptr;
+    bool captureCursor_ = true;
+
+    std::atomic<uint32_t> width_{0};
+    std::atomic<uint32_t> height_{0};
+    std::atomic<bool> closed_{false};
+
+    winrt::Windows::Graphics::Capture::GraphicsCaptureItem item_{nullptr};
+    winrt::Windows::Graphics::Capture::Direct3D11CaptureFramePool framePool_{nullptr};
+    winrt::Windows::Graphics::Capture::GraphicsCaptureSession session_{nullptr};
+    winrt::Windows::Graphics::SizeInt32 poolSize_{0, 0};
+
+    winrt::event_token frameArrivedToken_{};
+    winrt::event_token closedToken_{};
+
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    bool hasPendingFrame_ = false;
+
+    winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame currentFrame_{nullptr};
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> currentTexture_;
+};
+
+}  // namespace fr

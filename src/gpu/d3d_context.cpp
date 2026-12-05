@@ -1,0 +1,131 @@
+#include "gpu/d3d_context.h"
+
+#include <d3d11_4.h>
+#include <windows.graphics.directx.direct3d11.interop.h>
+#include <winrt/base.h>
+
+#include <cstdio>
+
+namespace fr {
+namespace {
+
+GpuVendor ClassifyVendor(uint32_t vendorId) noexcept {
+    switch (vendorId) {
+        case 0x10DE:
+            return GpuVendor::Nvidia;
+        case 0x1002:
+            return GpuVendor::Amd;
+        case 0x8086:
+            return GpuVendor::Intel;
+        default:
+            return GpuVendor::Unknown;
+    }
+}
+
+}  // namespace
+
+bool D3DContext::Initialize(uint32_t adapterIndex) {
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
+    if (FAILED(hr)) {
+        std::fprintf(stderr, "[D3DContext] CreateDXGIFactory1 failed: 0x%08X\n",
+                     static_cast<unsigned>(hr));
+        return false;
+    }
+
+    hr = factory->EnumAdapters1(adapterIndex, &adapter_);
+    if (FAILED(hr)) {
+        std::fprintf(stderr, "[D3DContext] EnumAdapters1(%u) failed: 0x%08X\n",
+                     adapterIndex, static_cast<unsigned>(hr));
+        return false;
+    }
+
+    DXGI_ADAPTER_DESC1 desc{};
+    adapter_->GetDesc1(&desc);
+    info_.name = desc.Description;
+    info_.vendorId = desc.VendorId;
+    info_.deviceId = desc.DeviceId;
+    info_.dedicatedVramBytes = desc.DedicatedVideoMemory;
+    info_.vendor = ClassifyVendor(desc.VendorId);
+
+    constexpr D3D_FEATURE_LEVEL levels[] = {
+        D3D_FEATURE_LEVEL_11_1,
+        D3D_FEATURE_LEVEL_11_0,
+    };
+
+    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+#ifdef _DEBUG
+    flags |= D3D11_CREATE_DEVICE_DEBUG;
+#endif
+
+    D3D_FEATURE_LEVEL achieved = D3D_FEATURE_LEVEL_11_0;
+    hr = D3D11CreateDevice(adapter_.Get(),
+                           D3D_DRIVER_TYPE_UNKNOWN,
+                           nullptr,
+                           flags,
+                           levels,
+                           static_cast<UINT>(sizeof(levels) / sizeof(levels[0])),
+                           D3D11_SDK_VERSION,
+                           &device_,
+                           &achieved,
+                           &context_);
+    if (FAILED(hr)) {
+        // Retry without debug layer if Graphics Tools optional feature is not installed.
+        flags &= ~D3D11_CREATE_DEVICE_DEBUG;
+        hr = D3D11CreateDevice(adapter_.Get(),
+                               D3D_DRIVER_TYPE_UNKNOWN,
+                               nullptr,
+                               flags,
+                               levels,
+                               static_cast<UINT>(sizeof(levels) / sizeof(levels[0])),
+                               D3D11_SDK_VERSION,
+                               &device_,
+                               &achieved,
+                               &context_);
+    }
+    if (FAILED(hr)) {
+        std::fprintf(stderr, "[D3DContext] D3D11CreateDevice failed: 0x%08X\n",
+                     static_cast<unsigned>(hr));
+        return false;
+    }
+
+    // Use ID3D11Multithread (d3d11_4.h) so WGC's free-threaded pool, MF/NVENC/AMF,
+    // and the capture loop can safely share one ID3D11Device.
+    Microsoft::WRL::ComPtr<ID3D11Multithread> multithread;
+    if (SUCCEEDED(device_.As(&multithread))) {
+        multithread->SetMultithreadProtected(TRUE);
+    }
+
+    hr = device_.As(&videoDevice_);
+    if (FAILED(hr)) {
+        std::fprintf(stderr, "[D3DContext] QueryInterface(ID3D11VideoDevice) failed: 0x%08X\n",
+                     static_cast<unsigned>(hr));
+        return false;
+    }
+
+    hr = context_.As(&videoContext_);
+    if (FAILED(hr)) {
+        std::fprintf(stderr, "[D3DContext] QueryInterface(ID3D11VideoContext) failed: 0x%08X\n",
+                     static_cast<unsigned>(hr));
+        return false;
+    }
+
+    hr = device_.As(&dxgiDevice_);
+    if (FAILED(hr)) {
+        std::fprintf(stderr, "[D3DContext] QueryInterface(IDXGIDevice) failed: 0x%08X\n",
+                     static_cast<unsigned>(hr));
+        return false;
+    }
+
+    winrt::com_ptr<IInspectable> inspectable;
+    hr = CreateDirect3D11DeviceFromDXGIDevice(dxgiDevice_.Get(), inspectable.put());
+    if (FAILED(hr)) {
+        std::fprintf(stderr, "[D3DContext] CreateDirect3D11DeviceFromDXGIDevice failed: 0x%08X\n",
+                     static_cast<unsigned>(hr));
+        return false;
+    }
+    winrtDevice_ = inspectable.as<winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice>();
+    return true;
+}
+
+}  // namespace fr

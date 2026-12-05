@@ -1,0 +1,331 @@
+#include "mux/async_writer.h"
+
+#include <Windows.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <vector>
+
+#ifdef FR_ENABLE_FFMPEG
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/channel_layout.h>
+#include <libavutil/opt.h>
+}
+#endif
+
+namespace fr {
+namespace {
+
+bool EndsWithInsensitive(const std::string& s, const char* suffix) {
+    const size_t suffixLen = std::strlen(suffix);
+    if (s.size() < suffixLen) {
+        return false;
+    }
+    const size_t offset = s.size() - suffixLen;
+    for (size_t i = 0; i < suffixLen; ++i) {
+        char a = s[offset + i];
+        char b = suffix[i];
+        if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+        if (a != b) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+AsyncWriter::AsyncWriter()
+    : videoQueue_(256), audioQueue_(512) {}
+
+AsyncWriter::~AsyncWriter() {
+    Stop();
+}
+
+bool AsyncWriter::Start(const WriterConfig& config) {
+    Stop();
+    config_ = config;
+    videoWritten_.store(0, std::memory_order_relaxed);
+    videoDropped_.store(0, std::memory_order_relaxed);
+    bytesWritten_.store(0, std::memory_order_relaxed);
+    running_.store(true, std::memory_order_release);
+    worker_ = std::thread(&AsyncWriter::WriterLoop, this);
+    return true;
+}
+
+void AsyncWriter::Stop() {
+    running_.store(false, std::memory_order_release);
+    if (worker_.joinable()) {
+        worker_.join();
+    }
+}
+
+bool AsyncWriter::PushVideo(EncodedPacket&& packet) {
+    if (!videoQueue_.TryPush(std::move(packet))) {
+        videoDropped_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    return true;
+}
+
+void AsyncWriter::WriterLoop() {
+#ifdef FR_ENABLE_FFMPEG
+    AVFormatContext* fmtCtx = nullptr;
+    if (avformat_alloc_output_context2(&fmtCtx, nullptr, nullptr, config_.outputPath.c_str()) < 0 ||
+        !fmtCtx) {
+        std::fprintf(stderr, "[AsyncWriter] avformat_alloc_output_context2 failed for %s\n",
+                     config_.outputPath.c_str());
+        return;
+    }
+
+    AVStream* videoStream = avformat_new_stream(fmtCtx, nullptr);
+    if (!videoStream) {
+        avformat_free_context(fmtCtx);
+        return;
+    }
+    videoStream->time_base = AVRational{1, 1'000'000};
+    videoStream->codecpar->codec_type = AVMEDIA_TYPE_VIDEO;
+    switch (config_.video.codec) {
+        case VideoCodec::HEVC:
+            videoStream->codecpar->codec_id = AV_CODEC_ID_HEVC;
+            break;
+        case VideoCodec::AV1:
+            videoStream->codecpar->codec_id = AV_CODEC_ID_AV1;
+            break;
+        case VideoCodec::H264:
+        default:
+            videoStream->codecpar->codec_id = AV_CODEC_ID_H264;
+            break;
+    }
+    videoStream->codecpar->width = static_cast<int>(config_.video.width);
+    videoStream->codecpar->height = static_cast<int>(config_.video.height);
+
+    // Optional AAC audio stream (encodes WASAPI interleaved float32 PCM directly to FLTP).
+    AVStream* audioStream = nullptr;
+    AVCodecContext* audioCtx = nullptr;
+    AVFrame* audioFrame = nullptr;
+    const int audioChannels = std::max<int>(1, config_.audio.channels);
+    std::vector<std::vector<float>> audioFifo;
+
+    if (config_.enableAudio && config_.audio.sampleRate > 0) {
+        const AVCodec* aac = avcodec_find_encoder(AV_CODEC_ID_AAC);
+        if (aac) {
+            audioCtx = avcodec_alloc_context3(aac);
+            if (audioCtx) {
+                audioCtx->sample_rate = static_cast<int>(config_.audio.sampleRate);
+                av_channel_layout_default(&audioCtx->ch_layout, audioChannels);
+                audioCtx->sample_fmt = AV_SAMPLE_FMT_FLTP;
+                audioCtx->bit_rate = 192000;
+                audioCtx->time_base = AVRational{1, audioCtx->sample_rate};
+                if (fmtCtx->oformat->flags & AVFMT_GLOBALHEADER) {
+                    audioCtx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+                }
+                if (avcodec_open2(audioCtx, aac, nullptr) >= 0) {
+                    audioStream = avformat_new_stream(fmtCtx, nullptr);
+                    if (audioStream &&
+                        avcodec_parameters_from_context(audioStream->codecpar, audioCtx) >= 0) {
+                        audioStream->time_base = audioCtx->time_base;
+                        audioFrame = av_frame_alloc();
+                        audioFrame->nb_samples = audioCtx->frame_size > 0 ? audioCtx->frame_size : 1024;
+                        audioFrame->format = audioCtx->sample_fmt;
+                        av_channel_layout_copy(&audioFrame->ch_layout, &audioCtx->ch_layout);
+                        audioFrame->sample_rate = audioCtx->sample_rate;
+                        av_frame_get_buffer(audioFrame, 0);
+                        audioFifo.resize(static_cast<size_t>(audioChannels));
+                    } else {
+                        avcodec_free_context(&audioCtx);
+                        audioStream = nullptr;
+                    }
+                } else {
+                    avcodec_free_context(&audioCtx);
+                }
+            }
+        }
+    }
+
+    // Crash-safe fragmented MP4 if output ends with .mp4; MKV is inherently crash-resilient.
+    AVDictionary* muxOpts = nullptr;
+    if (EndsWithInsensitive(config_.outputPath, ".mp4")) {
+        av_dict_set(&muxOpts, "movflags", "+frag_keyframe+empty_moov+default_base_moof", 0);
+    }
+
+    if (!(fmtCtx->oformat->flags & AVFMT_NOFILE)) {
+        if (avio_open(&fmtCtx->pb, config_.outputPath.c_str(), AVIO_FLAG_WRITE) < 0) {
+            std::fprintf(stderr, "[AsyncWriter] Failed to open %s\n", config_.outputPath.c_str());
+            av_dict_free(&muxOpts);
+            if (audioFrame) av_frame_free(&audioFrame);
+            if (audioCtx) avcodec_free_context(&audioCtx);
+            avformat_free_context(fmtCtx);
+            return;
+        }
+    }
+
+    if (avformat_write_header(fmtCtx, &muxOpts) < 0) {
+        std::fprintf(stderr, "[AsyncWriter] avformat_write_header failed.\n");
+        av_dict_free(&muxOpts);
+        if (!(fmtCtx->oformat->flags & AVFMT_NOFILE)) {
+            avio_closep(&fmtCtx->pb);
+        }
+        if (audioFrame) av_frame_free(&audioFrame);
+        if (audioCtx) avcodec_free_context(&audioCtx);
+        avformat_free_context(fmtCtx);
+        return;
+    }
+    av_dict_free(&muxOpts);
+
+    int64_t firstPtsUs = -1;
+    int64_t audioSamplesSent = 0;
+    AVPacket* avPkt = av_packet_alloc();
+
+    auto writeVideoPacket = [&](const EncodedPacket& pkt) {
+        if (pkt.data.empty()) return;
+        if (firstPtsUs < 0) firstPtsUs = pkt.ptsUs;
+        const int64_t relPts = std::max<int64_t>(0, pkt.ptsUs - firstPtsUs);
+
+        av_packet_unref(avPkt);
+        if (av_new_packet(avPkt, static_cast<int>(pkt.data.size())) < 0) return;
+        std::memcpy(avPkt->data, pkt.data.data(), pkt.data.size());
+        avPkt->stream_index = videoStream->index;
+        avPkt->pts = av_rescale_q(relPts, AVRational{1, 1'000'000}, videoStream->time_base);
+        avPkt->dts = avPkt->pts;
+        if (pkt.keyframe) {
+            avPkt->flags |= AV_PKT_FLAG_KEY;
+        }
+
+        if (av_interleaved_write_frame(fmtCtx, avPkt) >= 0) {
+            videoWritten_.fetch_add(1, std::memory_order_relaxed);
+            bytesWritten_.fetch_add(pkt.data.size(), std::memory_order_relaxed);
+        }
+    };
+
+    auto drainAudioEncoder = [&]() {
+        if (!audioCtx || !audioStream) return;
+        while (avcodec_receive_packet(audioCtx, avPkt) == 0) {
+            avPkt->stream_index = audioStream->index;
+            av_packet_rescale_ts(avPkt, audioCtx->time_base, audioStream->time_base);
+            const int pktSize = avPkt->size;
+            if (av_interleaved_write_frame(fmtCtx, avPkt) >= 0 && pktSize > 0) {
+                bytesWritten_.fetch_add(static_cast<uint64_t>(pktSize), std::memory_order_relaxed);
+            }
+            av_packet_unref(avPkt);
+        }
+    };
+
+    auto processAudioChunk = [&](const AudioChunk& chunk) {
+        if (!audioCtx || !audioFrame || chunk.frameCount == 0) return;
+        const size_t frames = chunk.frameCount;
+        const size_t chCount = static_cast<size_t>(audioChannels);
+        if (chunk.samples.size() < frames * chCount) return;
+
+        for (size_t c = 0; c < chCount; ++c) {
+            auto& chBuf = audioFifo[c];
+            chBuf.reserve(chBuf.size() + frames);
+            for (size_t i = 0; i < frames; ++i) {
+                chBuf.push_back(chunk.samples[i * chCount + c]);
+            }
+        }
+
+        const size_t needed = static_cast<size_t>(audioFrame->nb_samples);
+        while (audioFifo[0].size() >= needed) {
+            if (av_frame_make_writable(audioFrame) < 0) break;
+            for (size_t c = 0; c < chCount; ++c) {
+                std::memcpy(audioFrame->data[c], audioFifo[c].data(), needed * sizeof(float));
+                audioFifo[c].erase(audioFifo[c].begin(), audioFifo[c].begin() + static_cast<ptrdiff_t>(needed));
+            }
+            audioFrame->pts = audioSamplesSent;
+            audioSamplesSent += static_cast<int64_t>(needed);
+            if (avcodec_send_frame(audioCtx, audioFrame) >= 0) {
+                drainAudioEncoder();
+            }
+        }
+    };
+
+    while (running_.load(std::memory_order_acquire) || !videoQueue_.Empty() || !audioQueue_.Empty()) {
+        bool didWork = false;
+
+        EncodedPacket pkt{};
+        while (videoQueue_.TryPop(pkt)) {
+            writeVideoPacket(pkt);
+            didWork = true;
+        }
+
+        AudioChunk chunk{};
+        while (audioQueue_.TryPop(chunk)) {
+            processAudioChunk(chunk);
+            didWork = true;
+        }
+
+        if (!didWork) {
+            Sleep(2);
+        }
+    }
+
+    if (audioCtx) {
+        avcodec_send_frame(audioCtx, nullptr);
+        drainAudioEncoder();
+    }
+
+    av_write_trailer(fmtCtx);
+    av_packet_free(&avPkt);
+    if (audioFrame) av_frame_free(&audioFrame);
+    if (audioCtx) avcodec_free_context(&audioCtx);
+    if (!(fmtCtx->oformat->flags & AVFMT_NOFILE)) {
+        avio_closep(&fmtCtx->pb);
+    }
+    avformat_free_context(fmtCtx);
+#else
+    // Zero-dependency buffered sequential writer (2 MB write buffer avoids SSD/HDD stalls).
+    std::ofstream out(config_.outputPath, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) {
+        std::fprintf(stderr, "[AsyncWriter] Failed to open output file: %s\n",
+                     config_.outputPath.c_str());
+        return;
+    }
+
+    std::vector<char> ioBuf(2 * 1024 * 1024);
+    out.rdbuf()->pubsetbuf(ioBuf.data(), static_cast<std::streamsize>(ioBuf.size()));
+
+    std::ofstream audioOut;
+    if (config_.enableAudio) {
+        audioOut.open(config_.outputPath + ".f32.pcm", std::ios::binary | std::ios::trunc);
+    }
+
+    while (running_.load(std::memory_order_acquire) || !videoQueue_.Empty() || !audioQueue_.Empty()) {
+        bool didWork = false;
+
+        EncodedPacket pkt{};
+        while (videoQueue_.TryPop(pkt)) {
+            if (!pkt.data.empty()) {
+                out.write(reinterpret_cast<const char*>(pkt.data.data()),
+                          static_cast<std::streamsize>(pkt.data.size()));
+                videoWritten_.fetch_add(1, std::memory_order_relaxed);
+                bytesWritten_.fetch_add(pkt.data.size(), std::memory_order_relaxed);
+            }
+            didWork = true;
+        }
+
+        AudioChunk chunk{};
+        while (audioQueue_.TryPop(chunk)) {
+            if (audioOut.is_open() && !chunk.samples.empty()) {
+                audioOut.write(reinterpret_cast<const char*>(chunk.samples.data()),
+                               static_cast<std::streamsize>(chunk.samples.size() * sizeof(float)));
+            }
+            didWork = true;
+        }
+
+        if (!didWork) {
+            Sleep(2);
+        }
+    }
+
+    out.flush();
+    if (audioOut.is_open()) {
+        audioOut.flush();
+    }
+#endif
+}
+
+}  // namespace fr

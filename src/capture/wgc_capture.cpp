@@ -1,0 +1,226 @@
+#include "capture/wgc_capture.h"
+#include "util/clock.h"
+
+#include <windows.graphics.capture.interop.h>
+#include <windows.graphics.directx.direct3d11.interop.h>
+#include <winrt/Windows.Foundation.Metadata.h>
+#include <winrt/Windows.Graphics.DirectX.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+
+namespace fr {
+namespace {
+
+namespace wgc = winrt::Windows::Graphics::Capture;
+namespace wgd = winrt::Windows::Graphics::DirectX;
+
+}  // namespace
+
+WgcCapture::~WgcCapture() {
+    Stop();
+}
+
+void WgcCapture::Stop() {
+    ReleaseFrame();
+
+    if (framePool_ && frameArrivedToken_) {
+        framePool_.FrameArrived(frameArrivedToken_);
+        frameArrivedToken_ = {};
+    }
+    if (item_ && closedToken_) {
+        item_.Closed(closedToken_);
+        closedToken_ = {};
+    }
+    if (session_) {
+        session_.Close();
+        session_ = nullptr;
+    }
+    if (framePool_) {
+        framePool_.Close();
+        framePool_ = nullptr;
+    }
+    item_ = nullptr;
+}
+
+bool WgcCapture::InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCursor) {
+    Stop();
+
+    gpu_ = &gpu;
+    hwnd_ = hwnd;
+    captureCursor_ = captureCursor;
+    closed_.store(false, std::memory_order_release);
+
+    if (!gpu_ || !hwnd_ || !IsWindow(hwnd_)) {
+        std::fprintf(stderr, "[WgcCapture] Invalid GPU context or HWND.\n");
+        return false;
+    }
+
+    try {
+        auto interop = winrt::get_activation_factory<wgc::GraphicsCaptureItem,
+                                                     IGraphicsCaptureItemInterop>();
+        HRESULT hr = interop->CreateForWindow(
+            hwnd_,
+            winrt::guid_of<wgc::IGraphicsCaptureItem>(),
+            winrt::put_abi(item_));
+        if (FAILED(hr) || !item_) {
+            std::fprintf(stderr, "[WgcCapture] CreateForWindow failed: 0x%08X\n",
+                         static_cast<unsigned>(hr));
+            return false;
+        }
+
+        poolSize_ = item_.Size();
+        if (poolSize_.Width <= 0 || poolSize_.Height <= 0) {
+            std::fprintf(stderr, "[WgcCapture] Target window has zero dimensions.\n");
+            return false;
+        }
+
+        width_.store(static_cast<uint32_t>(poolSize_.Width), std::memory_order_relaxed);
+        height_.store(static_cast<uint32_t>(poolSize_.Height), std::memory_order_relaxed);
+
+        framePool_ = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(
+            gpu_->WinRTDevice(),
+            wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            2,
+            poolSize_);
+
+        session_ = framePool_.CreateCaptureSession(item_);
+
+        if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
+                L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsCursorCaptureEnabled")) {
+            session_.IsCursorCaptureEnabled(captureCursor_);
+        }
+        if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
+                L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsBorderRequired")) {
+            session_.IsBorderRequired(false);
+        }
+
+        closedToken_ = item_.Closed([this](auto&&, auto&&) {
+            closed_.store(true, std::memory_order_release);
+            cv_.notify_all();
+        });
+
+        frameArrivedToken_ = framePool_.FrameArrived([this](auto&&, auto&&) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                hasPendingFrame_ = true;
+            }
+            cv_.notify_one();
+        });
+
+        session_.StartCapture();
+        return true;
+    } catch (const winrt::hresult_error& err) {
+        std::fprintf(stderr, "[WgcCapture] WinRT error 0x%08X: %ls\n",
+                     static_cast<unsigned>(err.code().value), err.message().c_str());
+        Stop();
+        return false;
+    }
+}
+
+bool WgcCapture::Recreate() {
+    if (!gpu_ || !hwnd_) {
+        return false;
+    }
+    return InitializeForWindow(*gpu_, hwnd_, captureCursor_);
+}
+
+CaptureResult WgcCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFrame) {
+    if (!framePool_) {
+        return CaptureResult::Error;
+    }
+    if (closed_.load(std::memory_order_acquire)) {
+        return CaptureResult::Closed;
+    }
+
+    ReleaseFrame();
+
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (!hasPendingFrame_) {
+            const bool signaled = cv_.wait_for(
+                lock, std::chrono::milliseconds(timeoutMs), [this]() {
+                    return hasPendingFrame_ || closed_.load(std::memory_order_acquire);
+                });
+            if (closed_.load(std::memory_order_acquire)) {
+                return CaptureResult::Closed;
+            }
+            if (!signaled) {
+                return CaptureResult::Timeout;
+            }
+        }
+        hasPendingFrame_ = false;
+    }
+
+    try {
+        // Drain to the newest available frame so latency stays minimal if the consumer lagged.
+        wgc::Direct3D11CaptureFrame latest{nullptr};
+        while (auto next = framePool_.TryGetNextFrame()) {
+            if (latest) {
+                latest.Close();
+            }
+            latest = std::move(next);
+        }
+
+        if (!latest) {
+            return CaptureResult::Timeout;
+        }
+
+        const auto contentSize = latest.ContentSize();
+        if (contentSize.Width > 0 && contentSize.Height > 0 &&
+            (contentSize.Width != poolSize_.Width || contentSize.Height != poolSize_.Height)) {
+            poolSize_ = contentSize;
+            width_.store(static_cast<uint32_t>(poolSize_.Width), std::memory_order_relaxed);
+            height_.store(static_cast<uint32_t>(poolSize_.Height), std::memory_order_relaxed);
+            framePool_.Recreate(
+                gpu_->WinRTDevice(),
+                wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                2,
+                poolSize_);
+        }
+
+        auto access = latest.Surface().as<
+            ::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
+        const HRESULT hr = access->GetInterface(IID_PPV_ARGS(&currentTexture_));
+        if (FAILED(hr) || !currentTexture_) {
+            latest.Close();
+            return CaptureResult::Error;
+        }
+
+        currentFrame_ = std::move(latest);
+
+        D3D11_TEXTURE2D_DESC desc{};
+        currentTexture_->GetDesc(&desc);
+
+        // Clamp to active ContentSize so WGC resize padding is cropped cleanly by ColorConverter.
+        const uint32_t activeW = (contentSize.Width > 0)
+                                     ? std::min(static_cast<uint32_t>(contentSize.Width), desc.Width)
+                                     : desc.Width;
+        const uint32_t activeH = (contentSize.Height > 0)
+                                     ? std::min(static_cast<uint32_t>(contentSize.Height), desc.Height)
+                                     : desc.Height;
+
+        outFrame.texture = currentTexture_.Get();
+        outFrame.timestampUs = NowMicroseconds();
+        outFrame.width = activeW;
+        outFrame.height = activeH;
+        return CaptureResult::Frame;
+    } catch (const winrt::hresult_error& err) {
+        std::fprintf(stderr, "[WgcCapture] AcquireFrame WinRT error 0x%08X: %ls\n",
+                     static_cast<unsigned>(err.code().value), err.message().c_str());
+        ReleaseFrame();
+        return closed_.load(std::memory_order_acquire) ? CaptureResult::Closed
+                                                       : CaptureResult::AccessLost;
+    }
+}
+
+void WgcCapture::ReleaseFrame() {
+    currentTexture_.Reset();
+    if (currentFrame_) {
+        currentFrame_.Close();
+        currentFrame_ = nullptr;
+    }
+}
+
+}  // namespace fr

@@ -1,0 +1,101 @@
+name: Build & Release RecBai (Windows x64)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag (e.g. v1.0.0) to publish a GitHub Release"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version from tag
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.release_tag }}"
+          if ([string]::IsNullOrWhiteSpace($tag) -and "${{ github.ref }}".StartsWith("refs/tags/")) {
+            $tag = "${{ github.ref_name }}"
+          }
+          $clean = $tag.TrimStart("v", "V")
+          if ([string]::IsNullOrWhiteSpace($clean)) { $clean = "1.0.0" }
+          echo "version=$clean" >> $env:GITHUB_OUTPUT
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Cache vcpkg FFmpeg build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/vcpkg_installed
+            ${{ env.LOCALAPPDATA }}/vcpkg/archives
+          key: vcpkg-recbai-x64-${{ hashFiles('vcpkg.json') }}
+
+      - name: Checkout AMD AMF SDK (open-source headers)
+        shell: pwsh
+        run: |
+          git clone --depth 1 https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git third_party/AMF
+
+      - name: Configure CMake (MSVC x64 + FFmpeg + AMD AMF + Auto-Updater)
+        shell: pwsh
+        run: |
+          $argsList = @(
+            "-S", ".",
+            "-B", "build",
+            "-A", "x64",
+            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake",
+            "-DVCPKG_TARGET_TRIPLET=x64-windows",
+            "-DRECBAI_VERSION=${{ steps.ver.outputs.version }}",
+            "-DRECBAI_GITHUB_REPO=${{ github.repository }}",
+            "-DFR_USE_FFMPEG=ON",
+            "-DAMF_SDK_DIR=$($PWD.Path)/third_party/AMF/amf/public/include"
+          )
+          if (Test-Path "third_party/nvenc/nvEncodeAPI.h") {
+            Write-Host "Found third_party/nvenc/nvEncodeAPI.h - enabling direct NVENC SDK"
+            $argsList += "-DNVENC_SDK_DIR=$($PWD.Path)/third_party/nvenc"
+          } else {
+            Write-Host "Direct NVENC SDK header not present - NVIDIA GPUs will use built-in Media Foundation NVENC MFT"
+          }
+          cmake @argsList
+
+      - name: Build Release x64
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel
+
+      - name: Package RecBai-win64.zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/RecBai | Out-Null
+          Copy-Item build/Release/RecBai.exe dist/RecBai/
+          Copy-Item build/Release/*.dll dist/RecBai/ -ErrorAction SilentlyContinue
+          Copy-Item README.md dist/RecBai/
+          Compress-Archive -Path dist/RecBai/* -DestinationPath RecBai-win64.zip -Force
+          Get-ChildItem dist/RecBai
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RecBai-win64
+          path: RecBai-win64.zip
+
+      - name: Publish GitHub Release
+        if: steps.ver.outputs.tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: RecBai ${{ steps.ver.outputs.tag }}
+          generate_release_notes: true
+          files: RecBai-win64.zip
