@@ -176,10 +176,10 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         comp->SetProperty(AMF_VIDEO_ENCODER_DE_BLOCKING_FILTER, true);
 
         if (config_.rateControl == RateControlMode::CQP) {
-            const amf_int64 qp = static_cast<amf_int64>(std::clamp(config_.qp, 14u, 38u));
+            const amf_int64 qp = static_cast<amf_int64>(std::clamp(config_.qp, 16u, 38u));
             comp->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD,
                               AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CONSTANT_QP);
-            comp->SetProperty(AMF_VIDEO_ENCODER_QP_I, qp);
+            comp->SetProperty(AMF_VIDEO_ENCODER_QP_I, std::max<amf_int64>(14, qp - 2));
             comp->SetProperty(AMF_VIDEO_ENCODER_QP_P, qp);
         } else {
             comp->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD,
@@ -202,10 +202,10 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_HEADER_INSERTION_MODE, AMF_VIDEO_ENCODER_HEVC_HEADER_INSERTION_MODE_IDR_ALIGNED);
 
         if (config_.rateControl == RateControlMode::CQP) {
-            const amf_int64 qp = static_cast<amf_int64>(std::clamp(config_.qp, 12u, 38u));
+            const amf_int64 qp = static_cast<amf_int64>(std::clamp(config_.qp, 16u, 38u));
             comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD,
                               AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_CONSTANT_QP);
-            comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_QP_I, std::max<amf_int64>(12, qp - 2));
+            comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_QP_I, std::max<amf_int64>(14, qp - 2));
             comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_QP_P, qp);
         } else {
             comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD,

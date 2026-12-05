@@ -58,6 +58,7 @@ constexpr COLORREF kColPausedAmber = RGB(251, 191, 36);
 constexpr COLORREF kColMeterBg = RGB(16, 19, 26);
 
 enum ControlId : int {
+    kIdLogoBtn = 97,
     kIdMinBtn = 98,
     kIdCloseBtn = 99,
     kIdModeCombo = 103,
@@ -114,9 +115,13 @@ struct UiState {
     float sysPeak = 0.0f;
     float micPeak = 0.0f;
 
-    // Frameless header buttons
+    // Frameless header buttons & About dialog
+    HWND logoBtn = nullptr;
     HWND minBtn = nullptr;
     HWND closeBtn = nullptr;
+    HICON logoIcon = nullptr;
+    HICON logoIconLarge = nullptr;
+    HWND aboutHwnd = nullptr;
 
     // Simple Mode controls
     HWND modeCombo = nullptr;
@@ -176,12 +181,12 @@ struct UiState {
     std::mutex updateMutex;
 };
 
-// Maps intuitive 10%..100% quality slider directly to hardware CQP (lower QP = sharper).
-// 100% -> QP 14 (Near-Lossless), 85% -> QP 18 (Razor Sharp), 70% -> QP 21 (Crisp), 45% -> QP 26, 10% -> QP 34.
+// Bandicam-style 10%..100% quality curve mapped to hardware CQP (lower QP = sharper, higher = smaller).
+// 100% -> QP 16 (Near-Lossless), 80% -> QP 21 (Sharp & Small Default), 65% -> QP 25 (Balanced), 45% -> QP 29, 10% -> QP 38.
 uint32_t QualityPercentToQp(int pct) noexcept {
     const int p = std::clamp(pct, 10, 100);
-    const int qp = 34 - ((p - 10) * 20) / 90;
-    return static_cast<uint32_t>(std::clamp(qp, 14, 34));
+    const int qp = 38 - ((p - 10) * 22) / 90;
+    return static_cast<uint32_t>(std::clamp(qp, 16, 38));
 }
 
 void ApplyWindowRounding(HWND hwnd, int width, int height) {
@@ -235,6 +240,7 @@ void DrawVuMeterBar(HDC hdc, const RECT& rc, float level) {
     DeleteObject(br);
 }
 
+
 std::string WideToUtf8(const std::wstring& w) {
     if (w.empty()) return {};
     const int needed = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
@@ -252,6 +258,216 @@ std::wstring Utf8ToWide(const std::string& s) {
     MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), needed);
     return out;
 }
+
+constexpr int kAboutWidth = 440;
+constexpr int kAboutHeight = 382;
+constexpr int kIdAboutCloseBtn = 201;
+
+LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* st = reinterpret_cast<UiState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (msg) {
+        case WM_CREATE: {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+            st = static_cast<UiState*>(cs->lpCreateParams);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
+            ApplyDarkTitleBarAndMica(hwnd);
+            ApplyWindowRounding(hwnd, kAboutWidth, kAboutHeight);
+
+            HWND closeBtn = CreateWindowExW(
+                0, L"BUTTON", L"Close",
+                WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
+                kAboutWidth - 104, kAboutHeight - 44, 86, 30, hwnd,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdAboutCloseBtn)),
+                cs->hInstance, nullptr);
+            if (st && st->font) {
+                SendMessageW(closeBtn, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
+            }
+            return 0;
+        }
+        case WM_NCHITTEST: {
+            POINT pt{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+            ScreenToClient(hwnd, &pt);
+            if (pt.y >= 0 && pt.y < 56) {
+                return HTCAPTION;
+            }
+            return HTCLIENT;
+        }
+        case WM_KEYDOWN: {
+            if (wParam == VK_ESCAPE) {
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            break;
+        }
+        case WM_COMMAND: {
+            if (LOWORD(wParam) == kIdAboutCloseBtn && HIWORD(wParam) == BN_CLICKED) {
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            break;
+        }
+        case WM_DRAWITEM: {
+            auto* dis = reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
+            if (dis && st) {
+                HDC hdc = dis->hDC;
+                const RECT& rc = dis->rcItem;
+                const bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+                FillRect(hdc, &rc, st->bgBrush);
+                DrawRoundedRect(hdc, rc, 8, pressed ? kColSurface : kColAccentBlue, kColAccentBlue);
+                SetBkMode(hdc, TRANSPARENT);
+                SetTextColor(hdc, kColText);
+                HGDIOBJ oldF = SelectObject(hdc, st->boldFont ? st->boldFont : st->font);
+                RECT txtRc = rc;
+                DrawTextW(hdc, L"Close", -1, &txtRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                SelectObject(hdc, oldF);
+                return TRUE;
+            }
+            break;
+        }
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            if (!st) break;
+            PAINTSTRUCT ps{};
+            HDC hdcScreen = BeginPaint(hwnd, &ps);
+            RECT cr{};
+            GetClientRect(hwnd, &cr);
+            const int cw = cr.right - cr.left;
+            const int ch = cr.bottom - cr.top;
+
+            HDC hdc = CreateCompatibleDC(hdcScreen);
+            HBITMAP bmp = CreateCompatibleBitmap(hdcScreen, cw, ch);
+            HGDIOBJ oldBmp = SelectObject(hdc, bmp);
+
+            FillRect(hdc, &cr, st->bgBrush);
+            SetBkMode(hdc, TRANSPARENT);
+
+            // Outer rounded border
+            HPEN bPen = CreatePen(PS_SOLID, 1, kColCardBorder);
+            HGDIOBJ oldBr = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+            HGDIOBJ oldPn = SelectObject(hdc, bPen);
+            RoundRect(hdc, 0, 0, cw, ch, kWindowRadius, kWindowRadius);
+            SelectObject(hdc, oldBr);
+            SelectObject(hdc, oldPn);
+            DeleteObject(bPen);
+
+            // Header with large icon + title
+            if (st->logoIconLarge) {
+                DrawIconEx(hdc, 20, 16, st->logoIconLarge, 32, 32, 0, nullptr, DI_NORMAL);
+            }
+            HGDIOBJ oldFont = SelectObject(hdc, st->brandFont);
+            SetTextColor(hdc, kColText);
+            const std::wstring titleStr = L"RecBai v" + Utf8ToWide(kAppVersion);
+            RECT titleRc{62, 14, cw - 20, 38};
+            DrawTextW(hdc, titleStr.c_str(), -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            SelectObject(hdc, st->smallFont);
+            SetTextColor(hdc, kColMuted);
+            RECT subRc{62, 36, cw - 20, 54};
+            DrawTextW(hdc, L"Zero-Copy GPU Screen & Game Recorder for Windows", -1, &subRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            // Card 1: Created By
+            RECT credCard{18, 64, cw - 18, 146};
+            DrawRoundedRect(hdc, credCard, 12, kColCard, kColCardBorder);
+
+            SelectObject(hdc, st->boldFont ? st->boldFont : st->font);
+            SetTextColor(hdc, kColAccentPurple);
+            RECT cHead{32, 72, cw - 32, 92};
+            DrawTextW(hdc, L"CREATED BY", -1, &cHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            SelectObject(hdc, st->font);
+            SetTextColor(hdc, kColText);
+            RECT cBody{32, 94, cw - 32, 140};
+            DrawTextW(
+                hdc,
+                L"leebayouk  —  Creator, Vision & Hardware Testing\n"
+                L"Gemini  —  Co-Developer & Systems Architecture",
+                -1, &cBody, DT_LEFT | DT_WORDBREAK);
+
+            // Card 2: How We Made RecBai
+            RECT howCard{18, 156, cw - 18, 326};
+            DrawRoundedRect(hdc, howCard, 12, kColCard, kColCardBorder);
+
+            SelectObject(hdc, st->boldFont ? st->boldFont : st->font);
+            SetTextColor(hdc, kColAccentBlue);
+            RECT hHead{32, 164, cw - 32, 184};
+            DrawTextW(hdc, L"HOW WE MADE RECBAI", -1, &hHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            SelectObject(hdc, st->smallFont);
+            SetTextColor(hdc, kColText);
+            RECT hBody{32, 188, cw - 32, 318};
+            DrawTextW(
+                hdc,
+                L"• Pure C++20 & Native Win32 — zero Electron/Qt bloat for ultra-low RAM & CPU.\n"
+                L"• Zero-Copy Direct3D 11 — DXGI + WGC capture stays in VRAM end-to-end.\n"
+                L"• Direct GPU Encoders — AMD AMF, NVIDIA NVENC & HW MFT tuned for\n"
+                L"  Bandicam-class 80% HEVC/MP4 quality with tiny file sizes.\n"
+                L"• Smooth Pacing & Audio — WASAPI loopback + mic VU mixer, Instant Clips\n"
+                L"  RAM buffer, crash-safe MP4/MKV muxing, and silent GitHub auto-updates.",
+                -1, &hBody, DT_LEFT | DT_WORDBREAK);
+
+            // Footer note
+            SelectObject(hdc, st->smallFont);
+            SetTextColor(hdc, kColMuted);
+            RECT footRc{20, ch - 40, cw - 116, ch - 16};
+            DrawTextW(hdc, L"Built together by leebayouk & Gemini", -1, &footRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            SelectObject(hdc, oldFont);
+            BitBlt(hdcScreen, 0, 0, cw, ch, hdc, 0, 0, SRCCOPY);
+            SelectObject(hdc, oldBmp);
+            DeleteObject(bmp);
+            DeleteDC(hdc);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_DESTROY: {
+            if (st && st->aboutHwnd == hwnd) {
+                st->aboutHwnd = nullptr;
+            }
+            return 0;
+        }
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+void ShowAboutWindow(UiState& st) {
+    if (st.aboutHwnd && IsWindow(st.aboutHwnd)) {
+        SetForegroundWindow(st.aboutHwnd);
+        return;
+    }
+
+    static bool classRegistered = false;
+    constexpr wchar_t kAboutClass[] = L"RecBaiAboutWindow";
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    if (!classRegistered) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = AboutWndProc;
+        wc.hInstance = hInst;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.lpszClassName = kAboutClass;
+        wc.hIcon = st.logoIconLarge;
+        wc.hIconSm = st.logoIcon;
+        if (RegisterClassExW(&wc)) {
+            classRegistered = true;
+        }
+    }
+
+    RECT pr{};
+    GetWindowRect(st.hwnd, &pr);
+    const int x = pr.left + ((pr.right - pr.left) - kAboutWidth) / 2;
+    const int y = pr.top + ((pr.bottom - pr.top) - kAboutHeight) / 2;
+
+    st.aboutHwnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW, kAboutClass, L"About RecBai",
+        WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
+        x, y, kAboutWidth, kAboutHeight,
+        st.hwnd, nullptr, hInst, &st);
+    if (st.aboutHwnd) {
+        SetForegroundWindow(st.aboutHwnd);
+    }
+}
+
 
 void PlayCueBeepAsync(bool enabled, DWORD freqHz, DWORD durationMs, bool doubleBeep = false) {
     if (!enabled) return;
@@ -306,7 +522,7 @@ std::wstring MakeTimestampedPath(const std::wstring& dir,
     wchar_t name[128]{};
 #ifdef FR_ENABLE_FFMPEG
     (void)codec;
-    const wchar_t* ext = (outputFormat == 1) ? L"mp4" : L"mkv";
+    const wchar_t* ext = (outputFormat == 0) ? L"mp4" : L"mkv";
     std::swprintf(name, 128, L"%ls_%04d%02d%02d_%02d%02d%02d.%ls",
                   prefix,
                   tmBuf.tm_year + 1900, tmBuf.tm_mon + 1, tmBuf.tm_mday,
@@ -341,9 +557,9 @@ std::wstring GetControlText(HWND ctrl) {
 
 VideoCodec SelectedCodec(const UiState& st) {
     const LRESULT idx = SendMessageW(st.codecCombo, CB_GETCURSEL, 0, 0);
-    if (idx == 0) return VideoCodec::HEVC;  // 0 = HEVC (Sharp & Small)
+    if (idx == 1) return VideoCodec::H264;
     if (idx == 2) return VideoCodec::AV1;
-    return VideoCodec::H264;
+    return VideoCodec::HEVC;  // 0 = HEVC (Default)
 }
 
 int SelectedFormat(const UiState& st) {
@@ -368,20 +584,21 @@ void ApplyVideoQualityPresetToUi(UiState& st, int preset) {
     if (preset < 0 || preset > 3) return;
     st.updatingControls = true;
 
-    int resIdx = 0, fpsIdx = 1, pct = 85;
-    if (preset == 0) {         // Low (Small File: 720p, 30 FPS, 45%)
+    int resIdx = 0, fpsIdx = 1, pct = 80;
+    if (preset == 0) {         // Low (Tiny File: 720p, 30 FPS, 45%)
         resIdx = 2; fpsIdx = 0; pct = 45;
-    } else if (preset == 1) {  // Medium (Balanced: 1080p, 60 FPS, 70%)
-        resIdx = 1; fpsIdx = 1; pct = 70;
-    } else if (preset == 2) {  // High (Crisp: Native, 60 FPS, 85%)
-        resIdx = 0; fpsIdx = 1; pct = 85;
-    } else if (preset == 3) {  // Ultra (Best: Native, 60 FPS, 100%)
+    } else if (preset == 1) {  // Medium (Balanced: 1080p, 60 FPS, 65%)
+        resIdx = 1; fpsIdx = 1; pct = 65;
+    } else if (preset == 2) {  // High (Sharp & Small: Native, 60 FPS, 80%)
+        resIdx = 0; fpsIdx = 1; pct = 80;
+    } else if (preset == 3) {  // Ultra (Near-Lossless: Native, 60 FPS, 100%)
         resIdx = 0; fpsIdx = 1; pct = 100;
     }
 
     SendMessageW(st.resCombo, CB_SETCURSEL, resIdx, 0);
     SendMessageW(st.fpsCombo, CB_SETCURSEL, fpsIdx, 0);
     SendMessageW(st.qualitySlider, TBM_SETPOS, TRUE, pct);
+    InvalidateRect(st.qualitySlider, nullptr, FALSE);
     UpdateQualityLabel(st);
 
     st.settings.videoQualityPreset = preset;
@@ -748,8 +965,8 @@ void BrowseOutputFile(UiState& st) {
     ofn.lpstrFile = fileBuf;
     ofn.nMaxFile = MAX_PATH;
 #ifdef FR_ENABLE_FFMPEG
-    ofn.lpstrFilter = L"Matroska Video (*.mkv)\0*.mkv\0MP4 Video (*.mp4)\0*.mp4\0All Files (*.*)\0*.*\0";
-    ofn.lpstrDefExt = (SelectedFormat(st) == 1) ? L"mp4" : L"mkv";
+    ofn.lpstrFilter = L"MP4 Video (*.mp4)\0*.mp4\0Matroska Video (*.mkv)\0*.mkv\0All Files (*.*)\0*.*\0";
+    ofn.lpstrDefExt = (SelectedFormat(st) == 0) ? L"mp4" : L"mkv";
 #else
     ofn.lpstrFilter = L"HEVC Bitstream (*.hevc)\0*.hevc\0H.264 Bitstream (*.h264)\0*.h264\0All Files (*.*)\0*.*\0";
     ofn.lpstrDefExt = L"hevc";
@@ -817,19 +1034,19 @@ void PaintMainWindow(HWND hwnd, const UiState& st) {
     SelectObject(hdc, oldBPen);
     DeleteObject(borderPen);
 
-    // 1. Brand Header ("RecBai v1.0.9" + GPU Pill)
+    // 1. Brand Header (Clickable Logo + "RecBai vX.Y.Z" + GPU Pill)
     HGDIOBJ oldFont = SelectObject(hdc, st.brandFont);
     SetTextColor(hdc, kColText);
-    RECT brandRc{18, 10, 140, 38};
+    RECT brandRc{50, 10, 126, 38};
     DrawTextW(hdc, L"RecBai", -1, &brandRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     SelectObject(hdc, st.smallFont);
     SetTextColor(hdc, kColMuted);
     const std::wstring verStr = L"v" + Utf8ToWide(kAppVersion);
-    RECT verRc{88, 14, 155, 38};
+    RECT verRc{118, 14, 174, 38};
     DrawTextW(hdc, verStr.c_str(), -1, &verRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-    RECT pillRc{168, 12, kClientWidth - 82, 36};
+    RECT pillRc{178, 12, kClientWidth - 82, 36};
     DrawRoundedRect(hdc, pillRc, 12, kColCard, kColCardBorder);
     SetTextColor(hdc, kColText);
     RECT pillTxt = pillRc;
@@ -901,7 +1118,7 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis, const UiState& st) {
     } else if (dis->CtlID == kIdCloseBtn) {
         fill = pressed ? kColAccentRedDark : kColCard;
         border = kColCardBorder;
-    } else if (dis->CtlID == kIdMinBtn) {
+    } else if (dis->CtlID == kIdMinBtn || dis->CtlID == kIdLogoBtn) {
         fill = pressed ? kColSurface : kColCard;
         border = kColCardBorder;
     } else if (pressed) {
@@ -911,6 +1128,13 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis, const UiState& st) {
     const bool insideCard = (dis->CtlID == kIdRefreshBtn || dis->CtlID == kIdSaveReplayBtn || dis->CtlID == kIdBrowseBtn);
     FillRect(hdc, &rc, insideCard ? st.cardBrush : st.bgBrush);
     DrawRoundedRect(hdc, rc, 8, fill, border);
+
+    if (dis->CtlID == kIdLogoBtn && st.logoIcon) {
+        const int ix = rc.left + ((rc.right - rc.left) - 20) / 2;
+        const int iy = rc.top + ((rc.bottom - rc.top) - 20) / 2;
+        DrawIconEx(hdc, ix, iy, st.logoIcon, 20, 20, 0, nullptr, DI_NORMAL);
+        return;
+    }
 
     wchar_t text[64]{};
     GetWindowTextW(dis->hwndItem, text, 64);
@@ -922,7 +1146,7 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis, const UiState& st) {
     SelectObject(hdc, oldFont);
 }
 
-LRESULT HandleSliderCustomDraw(LPNMCUSTOMDRAW cd, HWND slider, int minVal, int maxVal, COLORREF accent) {
+LRESULT HandleSliderCustomDraw(LPNMCUSTOMDRAW cd, HWND slider, COLORREF accent) {
     if (cd->dwDrawStage == CDDS_PREPAINT) {
         return CDRF_NOTIFYITEMDRAW;
     }
@@ -933,11 +1157,15 @@ LRESULT HandleSliderCustomDraw(LPNMCUSTOMDRAW cd, HWND slider, int minVal, int m
             RECT track{r.left, mid - 3, r.right, mid + 3};
             DrawRoundedRect(cd->hdc, track, 4, kColMeterBg, kColCardBorder);
 
-            const int pos = static_cast<int>(SendMessageW(slider, TBM_GETPOS, 0, 0));
-            const int span = std::max(1, maxVal - minVal);
-            const int fillW = ((track.right - track.left) * std::clamp(pos - minVal, 0, span)) / span;
-            if (fillW > 2) {
-                RECT filled{track.left, track.top, track.left + fillW, track.bottom};
+            // Query exact thumb pixel rect so the colored fill always stops dead-center under the thumb.
+            RECT thumbRc{};
+            SendMessageW(slider, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&thumbRc));
+            const int thumbCenterX = std::clamp(
+                static_cast<int>((thumbRc.left + thumbRc.right) / 2),
+                static_cast<int>(track.left),
+                static_cast<int>(track.right));
+            if (thumbCenterX > track.left + 2) {
+                RECT filled{track.left, track.top, thumbCenterX, track.bottom};
                 DrawRoundedRect(cd->hdc, filled, 4, accent, accent);
             }
             return CDRF_SKIPDEFAULT;
@@ -1031,7 +1259,12 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
         return sl;
     };
 
-    // Custom Borderless Header Min/Close Buttons
+    // Load app icons (20px for header logo button, 32px for About window)
+    st.logoIcon = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON, 20, 20, LR_DEFAULTCOLOR));
+    st.logoIconLarge = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR));
+
+    // Custom Borderless Header Clickable Logo + Min/Close Buttons
+    st.logoBtn = makeOwnerButton(L"", 16, 10, 28, 28, kIdLogoBtn);
     st.minBtn = makeOwnerButton(L"—", kClientWidth - 74, 11, 28, 26, kIdMinBtn);
     st.closeBtn = makeOwnerButton(L"✕", kClientWidth - 42, 11, 28, 26, kIdCloseBtn);
 
@@ -1049,17 +1282,17 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
 
     makeLabel(L"Quality:", 28, 188, 64, 24);
     st.videoQualCombo = makeCombo(96, 188, 214, 140, kIdVideoQualCombo);
-    SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Low (45% • Small File)"));
-    SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Medium (70% • Balanced)"));
-    SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"High (85% • Sharp)"));
+    SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Low (45% • Tiny File)"));
+    SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Medium (65% • Balanced)"));
+    SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"High (80% • Sharp & Small)"));
     SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Ultra (100% • Best)"));
     SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Custom % (More)"));
     SendMessageW(st.videoQualCombo, CB_SETCURSEL, st.settings.videoQualityPreset, 0);
 
     makeLabel(L"File:", 324, 188, 42, 24);
     st.formatCombo = makeCombo(370, 188, 108, 100, kIdFormatCombo);
+    SendMessageW(st.formatCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"MP4 (Default)"));
     SendMessageW(st.formatCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"MKV (Safe)"));
-    SendMessageW(st.formatCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"MP4 (Share)"));
     SendMessageW(st.formatCombo, CB_SETCURSEL, st.settings.outputFormat, 0);
 
     // ===== CARD 3: AUDIO MIXER & VU METERS =====
@@ -1097,8 +1330,8 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     SendMessageW(st.codecCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"HEVC (Sharp)"));
     SendMessageW(st.codecCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"H.264 (Classic)"));
     SendMessageW(st.codecCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"AV1 (Newest)"));
-    // Default index 0 = HEVC
-    SendMessageW(st.codecCombo, CB_SETCURSEL, st.settings.codec == 0 ? 1 : (st.settings.codec == 2 ? 2 : 0), 0);
+    // 0 = HEVC (Default), 1 = H.264, 2 = AV1
+    SendMessageW(st.codecCombo, CB_SETCURSEL, st.settings.codec, 0);
 
     makeLabel(L"Size:", 212, 410, 34, 24, 0, nullptr, true);
     st.resCombo = makeCombo(248, 410, 114, 120, kIdResCombo, true);
@@ -1118,7 +1351,7 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     // Intuitive Video Quality % Slider (10% .. 100%) + Instant Clip toggle
     makeLabel(L"Quality:", 28, 444, 56, 24, 0, nullptr, true);
     st.qualitySlider = makeSlider(86, 443, 152, 24, kIdQualitySlider, 10, 100, st.settings.qualityPercent, true);
-    st.qualityValLabel = makeLabel(L"85%", 244, 444, 42, 24, kIdQualityValLabel, st.boldFont, true);
+    st.qualityValLabel = makeLabel(L"80%", 244, 444, 42, 24, kIdQualityValLabel, st.boldFont, true);
     UpdateQualityLabel(st);
 
     st.replayCheck = makeCheck(L"Clips:", 300, 445, 62, 22, kIdReplayCheck, st.settings.replayEnabled, true);
@@ -1200,7 +1433,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case WM_NCHITTEST: {
             POINT pt{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
             ScreenToClient(hwnd, &pt);
-            if (pt.y >= 0 && pt.y < 44 && pt.x < (kClientWidth - 78)) {
+            if (pt.y >= 0 && pt.y < 44 && pt.x > 46 && pt.x < (kClientWidth - 78)) {
                 return HTCAPTION;
             }
             return HTCLIENT;
@@ -1226,13 +1459,13 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 auto* hdr = reinterpret_cast<NMHDR*>(lParam);
                 if (hdr && hdr->code == NM_CUSTOMDRAW) {
                     if (hdr->hwndFrom == st->sysVolSlider) {
-                        return HandleSliderCustomDraw(reinterpret_cast<LPNMCUSTOMDRAW>(lParam), hdr->hwndFrom, 0, 150, kColAccentBlue);
+                        return HandleSliderCustomDraw(reinterpret_cast<LPNMCUSTOMDRAW>(lParam), hdr->hwndFrom, kColAccentBlue);
                     }
                     if (hdr->hwndFrom == st->micVolSlider) {
-                        return HandleSliderCustomDraw(reinterpret_cast<LPNMCUSTOMDRAW>(lParam), hdr->hwndFrom, 0, 150, kColAccentGreen);
+                        return HandleSliderCustomDraw(reinterpret_cast<LPNMCUSTOMDRAW>(lParam), hdr->hwndFrom, kColAccentGreen);
                     }
                     if (hdr->hwndFrom == st->qualitySlider) {
-                        return HandleSliderCustomDraw(reinterpret_cast<LPNMCUSTOMDRAW>(lParam), hdr->hwndFrom, 10, 100, kColAccentPurple);
+                        return HandleSliderCustomDraw(reinterpret_cast<LPNMCUSTOMDRAW>(lParam), hdr->hwndFrom, kColAccentPurple);
                     }
                 }
             }
@@ -1242,6 +1475,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             if (st) {
                 HWND src = reinterpret_cast<HWND>(lParam);
                 if (src == st->sysVolSlider || src == st->micVolSlider) {
+                    InvalidateRect(src, nullptr, FALSE);
                     UpdateVolumeLabels(*st);
                     const int sysV = static_cast<int>(SendMessageW(st->sysVolSlider, TBM_GETPOS, 0, 0));
                     const int micV = static_cast<int>(SendMessageW(st->micVolSlider, TBM_GETPOS, 0, 0));
@@ -1250,6 +1484,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     st->engine.SetSystemVolume(static_cast<float>(sysV) / 100.0f);
                     st->engine.SetMicVolume(static_cast<float>(micV) / 100.0f);
                 } else if (src == st->qualitySlider && !st->updatingControls) {
+                    InvalidateRect(src, nullptr, FALSE);
                     UpdateQualityLabel(*st);
                     st->updatingControls = true;
                     SendMessageW(st->videoQualCombo, CB_SETCURSEL, 4, 0);
@@ -1298,7 +1533,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             if (!st || st->updatingControls) break;
             const int id = LOWORD(wParam);
             const int code = HIWORD(wParam);
-            if (id == kIdMinBtn && code == BN_CLICKED) {
+            if (id == kIdLogoBtn && code == BN_CLICKED) {
+                ShowAboutWindow(*st);
+                return 0;
+            } else if (id == kIdMinBtn && code == BN_CLICKED) {
                 ShowWindow(hwnd, SW_HIDE);
                 return 0;
             } else if (id == kIdCloseBtn && code == BN_CLICKED) {
@@ -1486,6 +1724,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 if (st->brandFont) DeleteObject(st->brandFont);
                 if (st->timerFont) DeleteObject(st->timerFont);
                 if (st->smallFont) DeleteObject(st->smallFont);
+                if (st->aboutHwnd && IsWindow(st->aboutHwnd)) DestroyWindow(st->aboutHwnd);
+                if (st->logoIcon) DestroyIcon(st->logoIcon);
+                if (st->logoIconLarge) DestroyIcon(st->logoIconLarge);
                 if (st->bgBrush) DeleteObject(st->bgBrush);
                 if (st->cardBrush) DeleteObject(st->cardBrush);
                 if (st->surfaceBrush) DeleteObject(st->surfaceBrush);

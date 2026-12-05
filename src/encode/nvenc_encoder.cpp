@@ -112,10 +112,10 @@ bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) 
     NV_ENC_CONFIG encCfg = presetCfg.presetCfg;
     if (config_.rateControl == RateControlMode::CQP) {
         encCfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CONSTQP;
-        const uint32_t qp = std::clamp(config_.qp, 14u, 38u);
-        encCfg.rcParams.constQP.qpIntra = qp;
+        const uint32_t qp = std::clamp(config_.qp, 16u, 38u);
+        encCfg.rcParams.constQP.qpIntra = (qp > 16u) ? (qp - 2u) : 14u;
         encCfg.rcParams.constQP.qpInterP = qp;
-        encCfg.rcParams.constQP.qpInterB = qp;
+        encCfg.rcParams.constQP.qpInterB = std::min(38u, qp + 1u);
     } else {
         encCfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_VBR;
         encCfg.rcParams.averageBitRate = config_.bitrateKbps * 1000u;

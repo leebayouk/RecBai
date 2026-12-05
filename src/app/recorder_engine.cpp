@@ -197,12 +197,12 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     encCfg.height = converter.OutputHeight();
     encCfg.fpsNum = std::max(1u, config.fps);
     encCfg.fpsDen = 1;
-    encCfg.gopSeconds = config.enableReplayBuffer ? 2u : 4u;
+    encCfg.gopSeconds = config.enableReplayBuffer ? 2u : 5u;
     encCfg.rateControl = config.rateControl;
     encCfg.bitrateKbps = std::max(500u, config.bitrateKbps);
-    encCfg.qp = std::clamp(config.qp, 12u, 38u);
+    encCfg.qp = std::clamp(config.qp, 16u, 38u);
     encCfg.codec = config.codec;
-    encCfg.lowLatency = true;
+    encCfg.lowLatency = false;  // High-efficiency local recording (better compression at same sharpness)
 
     auto encoder = CreateHardwareEncoder(gpu, encCfg);
     if (!encoder) {
@@ -306,7 +306,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     SetStatus(config.writeRecordingFile ? L"Recording" : L"Replay Buffer Active");
 
     const int64_t minFrameIntervalUs = 1'000'000LL / static_cast<int64_t>(std::max(1u, config.fps));
-    int64_t lastEncodedUs = 0;
+    const int64_t jitterToleranceUs = minFrameIntervalUs / 8;  // ~2ms at 60fps for smooth DWM pacing
+    int64_t nextFrameDueUs = 0;
     uint64_t totalEncodedPackets = 0;
 
     std::vector<EncodedPacket> batchPackets;
@@ -342,11 +343,15 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             break;
         }
 
-        if (lastEncodedUs > 0 && (frame.timestampUs - lastEncodedUs) < (minFrameIntervalUs * 85 / 100)) {
+        if (nextFrameDueUs > 0 && frame.timestampUs < (nextFrameDueUs - jitterToleranceUs)) {
             capture->ReleaseFrame();
             continue;
         }
-        lastEncodedUs = frame.timestampUs;
+        if (nextFrameDueUs == 0 || (frame.timestampUs - nextFrameDueUs) > (minFrameIntervalUs * 2)) {
+            nextFrameDueUs = frame.timestampUs + minFrameIntervalUs;
+        } else {
+            nextFrameDueUs += minFrameIntervalUs;
+        }
 
         const int64_t relPtsUs = std::max<int64_t>(
             0, frame.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));

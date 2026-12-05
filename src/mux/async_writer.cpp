@@ -246,8 +246,9 @@ void AsyncWriter::WriterLoop() {
 
     auto writeVideoPacket = [&](const EncodedPacket& pkt) -> bool {
         if (pkt.data.empty()) return true;
-        if (!headerWritten && !writeHeaderWithPacket(pkt)) {
-            return false;
+        if (!headerWritten) {
+            if (!pkt.keyframe) return true;  // Wait for first IDR keyframe so SPS/PPS/VPS is always valid
+            if (!writeHeaderWithPacket(pkt)) return false;
         }
         if (firstPtsUs < 0) firstPtsUs = pkt.ptsUs;
         const int64_t relPts = std::max<int64_t>(0, pkt.ptsUs - firstPtsUs);

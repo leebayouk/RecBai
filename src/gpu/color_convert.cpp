@@ -63,7 +63,7 @@ bool ColorConverter::EnsureProcessor(uint32_t inWidth, uint32_t inHeight) {
     contentDesc.InputHeight = inHeight;
     contentDesc.OutputWidth = outWidth_;
     contentDesc.OutputHeight = outHeight_;
-    contentDesc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+    contentDesc.Usage = D3D11_VIDEO_USAGE_OPTIMAL_QUALITY;
 
     HRESULT hr = gpu_->VideoDevice()->CreateVideoProcessorEnumerator(&contentDesc, &enumerator_);
     if (FAILED(hr)) {

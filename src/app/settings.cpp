@@ -73,6 +73,8 @@ AppSettings LoadAppSettings() {
     const std::wstring ini = GetIniPath();
     constexpr wchar_t kSec[] = L"RecBai";
 
+    const int settingsVer = GetPrivateProfileIntW(kSec, L"SettingsVersion", 1, ini.c_str());
+
     s.captureMode = std::clamp<int>(GetPrivateProfileIntW(kSec, L"CaptureMode", s.captureMode, ini.c_str()), 0, 2);
     s.outputFormat = std::clamp<int>(GetPrivateProfileIntW(kSec, L"OutputFormat", s.outputFormat, ini.c_str()), 0, 1);
     s.videoQualityPreset = std::clamp<int>(GetPrivateProfileIntW(kSec, L"VideoQualityPreset", s.videoQualityPreset, ini.c_str()), 0, 4);
@@ -80,12 +82,22 @@ AppSettings LoadAppSettings() {
     s.showAdvanced = GetPrivateProfileIntW(kSec, L"ShowAdvanced", 0, ini.c_str()) != 0;
 
     s.codec = std::clamp<int>(GetPrivateProfileIntW(kSec, L"Codec", s.codec, ini.c_str()), 0, 2);
+    if (settingsVer < 2) {
+        // Migrate pre-v1.0.10 INI files to MP4 (0) + HEVC (0) defaults once.
+        s.outputFormat = 0;
+        s.codec = 0;
+    }
     s.resolution = std::clamp<int>(GetPrivateProfileIntW(kSec, L"Resolution", s.resolution, ini.c_str()), 0, 3);
     s.fpsIndex = std::clamp<int>(GetPrivateProfileIntW(kSec, L"FpsIndex", s.fpsIndex, ini.c_str()), 0, 2);
     s.rateControl = std::clamp<int>(GetPrivateProfileIntW(kSec, L"RateControl", s.rateControl, ini.c_str()), 0, 1);
     s.bitrateKbps = std::clamp<uint32_t>(GetPrivateProfileIntW(kSec, L"BitrateKbps", static_cast<int>(s.bitrateKbps), ini.c_str()), 500u, 200000u);
     s.qp = std::clamp<uint32_t>(GetPrivateProfileIntW(kSec, L"QP", static_cast<int>(s.qp), ini.c_str()), 12u, 38u);
-    s.qualityPercent = std::clamp<int>(GetPrivateProfileIntW(kSec, L"QualityPercent", 85, ini.c_str()), 10, 100);
+    s.qualityPercent = std::clamp<int>(GetPrivateProfileIntW(kSec, L"QualityPercent", 80, ini.c_str()), 10, 100);
+    if (settingsVer < 3 && s.videoQualityPreset == 2) {
+        // Migrate High preset to v1.0.11 sharp & small 80% sweet spot once.
+        s.qualityPercent = 80;
+        s.qp = 21;
+    }
 
     s.enableMic = GetPrivateProfileIntW(kSec, L"EnableMic", 0, ini.c_str()) != 0;
     s.systemVolumePct = std::clamp<int>(GetPrivateProfileIntW(kSec, L"SystemVolumePct", 100, ini.c_str()), 0, 150);
@@ -117,6 +129,7 @@ void SaveAppSettings(const AppSettings& s) {
     const std::wstring ini = GetIniPath();
     constexpr wchar_t kSec[] = L"RecBai";
 
+    WriteInt(kSec, L"SettingsVersion", 3, ini);
     WriteInt(kSec, L"CaptureMode", s.captureMode, ini);
     WriteInt(kSec, L"OutputFormat", s.outputFormat, ini);
     WriteInt(kSec, L"VideoQualityPreset", s.videoQualityPreset, ini);
