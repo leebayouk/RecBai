@@ -1,40 +1,68 @@
+&lt;div align=&quot;center&quot;&gt;
+
 # RecBai
 
-**Ultra-lightweight zero-copy GPU screen & game recorder for Windows 10/11 (NVIDIA & AMD).**
+### Sharp Recordings. Tiny Files. Zero Lag.
 
-Built in native **C++20** with a sleek **Dark Mica** Win32 interface, **no Electron**, **no live preview GPU tax**, and a **100% GPU VRAM pipeline** (`DXGI / WGC` → `ID3D11VideoProcessor` → `AMD AMF / NVIDIA NVENC / Hardware MFT` → event-driven `FFmpeg` MKV/MP4 muxer).
+**An ultra-lightweight native Windows 10/11 screen & game recorder powered directly by your GPU.**
+
+
+
+
+
+
+\[suspicious link removed\] · [Quick Start](#quick-start) · [Features](#features) · [Build from Source](#building-from-source)
+
+&lt;/div&gt;
 
 ---
 
-## Highlights
+## Why RecBai?
 
-| Feature | How RecBai Does It |
+Most screen recorders are bloated, confusing to configure, or drop your game FPS. **RecBai** is built from scratch in pure **C++20 & Native Win32** (no Electron, no WebView, no heavy frameworks) so you can just open it, click **Start Recording**, and get crisp, small videos with practically zero performance impact.
+
+- **Crisp Quality, Small File Sizes** — Defaults to **80% Quality • HEVC • MP4** for sharp text and smooth gameplay at roughly half the file size of typical recorders.
+- **0% Idle CPU & Zero-Copy GPU Pipeline** — Frames stay in GPU VRAM from capture to encode, so your CPU and games stay fast.
+- **Beginner-Friendly by Default** — Clean one-click layout with an intuitive **10%–100% Quality** slider, plus an expandable **More ▾** panel when you want extra control.
+- **Instant, Glitch-Free Seeking** — Standard `+faststart` MP4 files with 2-second closed-GOP keyframes play and scrub smoothly in Windows Media Player, VLC, Discord, CapCut, and Premiere.
+
+---
+
+## Features
+
+| Feature | What It Does |
 | :--- | :--- |
-| **Beginner & Advanced Modes** | Opens in clean one-click **Simple Mode** (Capture Mode, Video Quality `Low–Ultra`, Format `MKV/MP4`, Audio Quality, Mic + live Volume Sliders) with an expandable **Advanced ▾** panel |
-| **3 Capture Modes** | **Fullscreen** (`IDXGIOutputDuplication`), **Window Capture** (`Windows.Graphics.Capture`), and **Game Capture** (auto-switches between WGC borderless and DXGI exclusive fullscreen—no process injection) |
-| **Zero-Copy GPU Video** | Hardware BGRA → NV12 conversion & scaling (`Native / 1080p / 720p / 480p`) with BT.709 color tags, **AMD AMF Balanced + VBAQ** adaptive quantization, and **NVIDIA NVENC** |
-| **Game Audio + Microphone** | Event-driven **WASAPI** system loopback + microphone real-time mixer with live **0–150%** volume sliders and selectable **64–256 kbps** AAC quality |
-| **Instant Replay Buffer** | Rolling **30s / 60s / 120s** RAM ring buffer with optional **Replay Only** mode (zero continuous SSD wear) |
-| **Tray & Startup Ready** | Optional **Minimize on Rec**, **Start with Windows** (`--minimized` tray mode), Pause/Resume, and silent background GitHub auto-updates |
+| **3 Capture Modes** | **Entire Screen**, **Active Game (Auto)** (no game injection), and **Specific Window**—with smooth hardware cursor capture. |
+| **Direct GPU Encoding** | Hardware **AMD AMF** (High Motion Quality Boost + VBAQ), **NVIDIA NVENC** (Spatial + Temporal AQ), and Windows Hardware MFT supporting **HEVC**, **H.264**, and **AV1**. |
+| **Clean Mic & Audio Mixer** | Record Game Audio + Microphone together with live **0–150%** volume sliders, real-time VU meters, and built-in **Clean Mic** (noise gate + auto-leveler to cut fan hum and keyboard clicks). |
+| **Auto-Stop Limits** | Automatically stop recording by time (**5 / 15 / 30 / 60 min**) or file size (**10 MB / 25 MB Discord / 100 MB**). |
+| **Modern Dark Mica UI** | Sleek rounded dark window on Windows 10 & 11, audible start/stop chimes, **Hide on Record**, **Start with Windows** tray mode, and silent background GitHub auto-updates. |
 
 ---
 
 ## Quick Start
 
-1. Download **`RecBai-win64.zip`** from the **[Releases](../../releases)** page.
-2. Extract all files into a folder and double-click **`RecBai.exe`**.
-3. Pick **Video Quality**, **Format** (`MKV` or `MP4`), and **Audio**, then press **`F9`** or click **Start Recording**.
-4. Recordings save automatically to **`Videos\RecBai`** (click **Folder** anytime to open it).
+1. Download **`RecBai-win64.zip`** from the **\[suspicious link removed\]** page.
+2. Extract the folder anywhere and double-click **`RecBai.exe`**.
+3. Click **● Start Recording** (or press **`F9`**).
+4. Click **Videos** anytime to open your saved recordings in **`Videos\RecBai`**.
 
-### Default Hotkeys *(customizable `F6–F12` in Advanced)*
+### Default Hotkeys *(customizable `F6–F12` in More ▾)*
+
 | Action | Default Key |
 | :--- | :--- |
 | **Start / Stop Recording** | `F9` |
 | **Pause / Resume** | `F10` |
-| **Save Instant Replay Clip** | `F8` |
 
 ---
 
-## Building from Source (Windows 10/11 x64)
-- **GitHub Actions:** Push a tag (e.g. `v1.0.6`) and `.github/workflows/release.yml` builds `RecBai.exe` with FFmpeg + AMD AMF and publishes `RecBai-win64.zip` automatically.
-- **Local Visual Studio + CMake:** Double-click **`build.bat`** (or pass `-DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-windows -DFR_USE_FFMPEG=ON`).
+## Building from Source
+
+- **GitHub Actions (Recommended):** Push a version tag (e.g. `v1.0.18`) and `.github/workflows/release.yml` automatically compiles `RecBai.exe` with FFmpeg + AMD AMF and publishes `RecBai-win64.zip`.
+- **Local Build (Windows 10/11 x64 + Visual Studio + CMake + vcpkg):** Run **`build.bat`** or configure with `-DFR_USE_FFMPEG=ON`.
+
+---
+
+## Credits
+
+Created together by **leebayouk** *(Creator, Vision & Hardware Testing)* and **Gemini** *(Co-Developer & Systems Architecture)*.
