@@ -174,7 +174,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         comp->SetProperty(AMF_VIDEO_ENCODER_IDR_PERIOD, gop);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEADER_INSERTION_SPACING, gop);
         comp->SetProperty(AMF_VIDEO_ENCODER_B_PIC_PATTERN, static_cast<amf_int64>(0));
-        comp->SetProperty(AMF_VIDEO_ENCODER_CABAC_ENABLE, AMF_VIDEO_ENCODER_CABAC_ENABLED);
+        comp->SetProperty(AMF_VIDEO_ENCODER_CABAC_ENABLE, AMF_VIDEO_ENCODER_CABAC);
         comp->SetProperty(AMF_VIDEO_ENCODER_DE_BLOCKING_FILTER, true);
 
         if (config_.rateControl == RateControlMode::CQP) {
