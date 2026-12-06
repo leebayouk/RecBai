@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(RecBai VERSION 1.0.27 LANGUAGES CXX)
+project(RecBai VERSION 1.0.28 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "RecBai targets Windows 10/11 (MSVC x64) with Direct3D 11, DXGI, and Windows.Graphics.Capture.")
@@ -88,6 +88,7 @@ endif()
 
 target_link_libraries(RecBai PRIVATE
     d3d11
+    d3dcompiler
     dxgi
     windowsapp
     avrt

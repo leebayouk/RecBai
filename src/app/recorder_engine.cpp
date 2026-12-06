@@ -172,24 +172,19 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     // Never upscale above native source resolution (prevents scaling blur on smaller displays/windows).
     const uint32_t srcW = capture->Width();
     const uint32_t srcH = capture->Height();
-    const uint32_t outW = (config.outWidth > 0 && config.outWidth < srcW) ? config.outWidth : srcW;
-    const uint32_t outH = (config.outHeight > 0 && config.outHeight < srcH) ? config.outHeight : srcH;
-
-    ColorConverter converter;
-    if (!converter.Initialize(gpu, outW, outH)) {
-        finishWithError(L"Error: Hardware BGRA->NV12 converter failed.");
-        return;
-    }
+    const uint32_t rawOutW = (config.outWidth > 0 && config.outWidth < srcW) ? config.outWidth : srcW;
+    const uint32_t rawOutH = (config.outHeight > 0 && config.outHeight < srcH) ? config.outHeight : srcH;
+    const uint32_t outW = std::max(2u, rawOutW & ~1u);
+    const uint32_t outH = std::max(2u, rawOutH & ~1u);
 
     EncodeConfig encCfg{};
-    encCfg.width = converter.OutputWidth();
-    encCfg.height = converter.OutputHeight();
+    encCfg.width = outW;
+    encCfg.height = outH;
     encCfg.fpsNum = std::max(1u, config.fps);
     encCfg.fpsDen = 1;
     encCfg.gopSeconds = 4u;  // 4-second closed-GOP IDR interval: max compression + clean +faststart seeking
     encCfg.rateControl = config.rateControl;
-    // Scale QVBR bitrate cap dynamically with BOTH Quality % (qp) AND resolution/FPS
-    // so sliding Quality from 10% -> 100% visibly changes sharpness and file size at any resolution!
+    encCfg.qp = std::clamp(config.qp, 16u, 38u);
     const double pixelScale = (static_cast<double>(encCfg.width) * static_cast<double>(encCfg.height)) / (1920.0 * 1080.0);
     const double fpsScale = static_cast<double>(encCfg.fpsNum) / 60.0;
     const double qualScale = std::pow(2.0, (21.0 - static_cast<double>(encCfg.qp)) / 6.0);
@@ -197,17 +192,32 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     const uint32_t smartCapKbps = static_cast<uint32_t>(
         std::clamp(codecBaseKbps * std::max(0.25, pixelScale) * std::max(0.55, fpsScale) * qualScale, 800.0, 60000.0));
     encCfg.bitrateKbps = (config.rateControl == RateControlMode::QVBR) ? smartCapKbps : std::max(500u, config.bitrateKbps);
-    encCfg.qp = std::clamp(config.qp, 16u, 38u);
     encCfg.codec = config.codec;
-    encCfg.lowLatency = false;  // High-efficiency local recording (better compression at same sharpness)
+    encCfg.lowLatency = false;
+    encCfg.tenBit = (config.tenBitHevc && config.codec == VideoCodec::HEVC);
 
     auto encoder = CreateHardwareEncoder(gpu, encCfg);
     if (!encoder) {
         finishWithError(L"Error: No hardware encoder available for selected codec.");
         return;
     }
-    LogLine("INFO", "Using encoder: %s (%ux%u @ %u fps)",
-            encoder->Name(), encCfg.width, encCfg.height, encCfg.fpsNum);
+
+    ColorConverter converter;
+    if (!converter.Initialize(gpu, outW, outH, encoder->UsingTenBit())) {
+        finishWithError(L"Error: Hardware BGRA->NV12 converter failed.");
+        return;
+    }
+    if (encoder->UsingTenBit() && !converter.IsTenBit()) {
+        // GPU video processor lacked P010 support: re-create encoder in 8-bit NV12 so textures always match.
+        encCfg.tenBit = false;
+        encoder = CreateHardwareEncoder(gpu, encCfg);
+        if (!encoder) {
+            finishWithError(L"Error: Failed to initialize 8-bit hardware encoder fallback.");
+            return;
+        }
+    }
+    LogLine("INFO", "Using encoder: %s (%ux%u @ %u fps, 10bit=%d)",
+            encoder->Name(), encCfg.width, encCfg.height, encCfg.fpsNum, encoder->UsingTenBit() ? 1 : 0);
 
     const int64_t sessionStartUs = NowMicroseconds();
     startTimeUs_.store(sessionStartUs, std::memory_order_relaxed);
@@ -222,17 +232,23 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     bool sysRunning = false;
     bool micRunning = false;
 
+    const bool wantSplitTracks = config.splitAudioTracks && config.enableSystemAudio && config.enableMic;
+
     if (config.enableSystemAudio) {
         sysRunning = sysAudio.Start(true, [&](AudioChunk&& chunk) {
             chunk.timestampUs = std::max<int64_t>(
                 0, chunk.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
             const float sg = systemGain_.load(std::memory_order_relaxed);
             sysPeak_.store(AudioMixer::ComputePeak(chunk.samples.data(), chunk.samples.size(), sg), std::memory_order_relaxed);
-            mixer.MixIntoSystem(chunk.samples, sg, micRunning ? micGain_.load(std::memory_order_relaxed) : 0.0f);
+            if (wantSplitTracks && micRunning) {
+                AudioMixer::ApplyGainInPlace(chunk.samples, sg);
+            } else {
+                mixer.MixIntoSystem(chunk.samples, sg, micRunning ? micGain_.load(std::memory_order_relaxed) : 0.0f);
+            }
             if (!writer.PushAudio(std::move(chunk))) {
                 audioDrops_.fetch_add(1, std::memory_order_relaxed);
             }
-        });
+        }, config.sysAudioDeviceId);
         if (sysRunning) {
             activeAudioFmt = sysAudio.Format();
             LogLine("INFO", "WASAPI System Audio started (%u Hz, %u ch).",
@@ -248,40 +264,46 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             }
             const float mg = micGain_.load(std::memory_order_relaxed);
             micPeak_.store(AudioMixer::ComputePeak(chunk.samples.data(), chunk.samples.size(), mg), std::memory_order_relaxed);
-            if (sysRunning) {
+            if (sysRunning && !wantSplitTracks) {
                 mixer.PushMicSamples(chunk.samples.data(), chunk.frameCount);
             } else {
                 chunk.timestampUs = std::max<int64_t>(
                     0, chunk.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
                 AudioMixer::ApplyGainInPlace(chunk.samples, mg);
-                if (!writer.PushAudio(std::move(chunk))) {
+                const bool pushed = (sysRunning && wantSplitTracks)
+                                        ? writer.PushMicAudio(std::move(chunk))
+                                        : writer.PushAudio(std::move(chunk));
+                if (!pushed) {
                     audioDrops_.fetch_add(1, std::memory_order_relaxed);
                 }
             }
-        });
+        }, config.micAudioDeviceId);
         if (micRunning) {
             micAudioFmt = micAudio.Format();
-            if (sysRunning) {
+            if (sysRunning && !wantSplitTracks) {
                 mixer.Configure(activeAudioFmt.sampleRate, activeAudioFmt.channels,
                                 micAudioFmt.sampleRate, micAudioFmt.channels);
-            } else {
+            } else if (!sysRunning) {
                 activeAudioFmt = micAudioFmt;
             }
-            LogLine("INFO", "WASAPI Microphone started (%u Hz, %u ch, cleanMic=%d).",
-                    micAudioFmt.sampleRate, micAudioFmt.channels, config.cleanMic ? 1 : 0);
+            LogLine("INFO", "WASAPI Microphone started (%u Hz, %u ch, cleanMic=%d, split=%d).",
+                    micAudioFmt.sampleRate, micAudioFmt.channels, config.cleanMic ? 1 : 0, wantSplitTracks ? 1 : 0);
         } else {
             LogLine("WARN", "WASAPI Microphone failed to start.");
         }
     }
 
     const bool anyAudio = sysRunning || micRunning;
+    const bool activeSplitTracks = wantSplitTracks && sysRunning && micRunning;
 
     WriterConfig wCfg{};
     wCfg.outputPath = config.outputPath;
     wCfg.video = encCfg;
     wCfg.audio = activeAudioFmt;
+    wCfg.micAudio = micAudioFmt;
     wCfg.audioBitrateKbps = config.audioBitrateKbps;
     wCfg.enableAudio = anyAudio;
+    wCfg.splitAudioTracks = activeSplitTracks;
     if (!writer.Start(wCfg)) {
         sysAudio.Stop();
         micAudio.Stop();

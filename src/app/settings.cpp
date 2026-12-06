@@ -108,6 +108,8 @@ AppSettings LoadAppSettings() {
 
     s.enableMic = GetPrivateProfileIntW(kSec, L"EnableMic", 0, ini.c_str()) != 0;
     s.cleanMic = GetPrivateProfileIntW(kSec, L"CleanMic", 1, ini.c_str()) != 0;
+    s.splitAudioTracks = GetPrivateProfileIntW(kSec, L"SplitAudioTracks", 1, ini.c_str()) != 0;
+    s.tenBitHevc = GetPrivateProfileIntW(kSec, L"TenBitHevc", 0, ini.c_str()) != 0;
     s.systemVolumePct = std::clamp<int>(GetPrivateProfileIntW(kSec, L"SystemVolumePct", 100, ini.c_str()), 0, 150);
     s.micVolumePct = std::clamp<int>(GetPrivateProfileIntW(kSec, L"MicVolumePct", 100, ini.c_str()), 0, 150);
 
@@ -130,6 +132,13 @@ AppSettings LoadAppSettings() {
         s.hotkeyPause = VK_F12;
         s.hotkeyPauseMod = 0;
     }
+
+    wchar_t devBuf[256]{};
+    GetPrivateProfileStringW(kSec, L"SysAudioDeviceId", L"", devBuf, 256, ini.c_str());
+    s.sysAudioDeviceId = devBuf;
+    devBuf[0] = L'\0';
+    GetPrivateProfileStringW(kSec, L"MicAudioDeviceId", L"", devBuf, 256, ini.c_str());
+    s.micAudioDeviceId = devBuf;
 
     wchar_t dirBuf[MAX_PATH]{};
     GetPrivateProfileStringW(kSec, L"OutputDir", L"", dirBuf, MAX_PATH, ini.c_str());
@@ -161,6 +170,8 @@ void SaveAppSettings(const AppSettings& s) {
 
     WriteInt(kSec, L"EnableMic", s.enableMic ? 1 : 0, ini);
     WriteInt(kSec, L"CleanMic", s.cleanMic ? 1 : 0, ini);
+    WriteInt(kSec, L"SplitAudioTracks", s.splitAudioTracks ? 1 : 0, ini);
+    WriteInt(kSec, L"TenBitHevc", s.tenBitHevc ? 1 : 0, ini);
     WriteInt(kSec, L"SystemVolumePct", s.systemVolumePct, ini);
     WriteInt(kSec, L"MicVolumePct", s.micVolumePct, ini);
 
@@ -177,6 +188,8 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"HotkeyPause", static_cast<int>(s.hotkeyPause), ini);
     WriteInt(kSec, L"HotkeyPauseMod", static_cast<int>(s.hotkeyPauseMod), ini);
 
+    WritePrivateProfileStringW(kSec, L"SysAudioDeviceId", s.sysAudioDeviceId.c_str(), ini.c_str());
+    WritePrivateProfileStringW(kSec, L"MicAudioDeviceId", s.micAudioDeviceId.c_str(), ini.c_str());
     WritePrivateProfileStringW(kSec, L"OutputDir", s.outputDir.c_str(), ini.c_str());
 }
 

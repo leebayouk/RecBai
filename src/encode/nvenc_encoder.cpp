@@ -138,6 +138,12 @@ bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) 
     encCfg.rcParams.aqStrength = 8;
     encCfg.rcParams.enableTemporalAQ = 1;
     encCfg.frameIntervalP = 3;  // 2 B-frames on supported NVIDIA GPUs (fallback to 1 if unsupported)
+    usingTenBit_ = false;
+    if (config_.codec == VideoCodec::HEVC && config_.tenBit) {
+        encCfg.profileGUID = NV_ENC_HEVC_PROFILE_MAIN10_GUID;
+        encCfg.encodeCodecConfig.hevcConfig.pixelBitDepthMinus8 = 2;
+        usingTenBit_ = true;
+    }
 
     NV_ENC_INITIALIZE_PARAMS initParams{};
     initParams.version = NV_ENC_INITIALIZE_PARAMS_VER;
@@ -155,6 +161,11 @@ bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) 
 
     if (api.fn.nvEncInitializeEncoder(encoder_, &initParams) != NV_ENC_SUCCESS) {
         encCfg.frameIntervalP = 1;
+        if (usingTenBit_) {
+            usingTenBit_ = false;
+            encCfg.profileGUID = NV_ENC_HEVC_PROFILE_MAIN_GUID;
+            encCfg.encodeCodecConfig.hevcConfig.pixelBitDepthMinus8 = 0;
+        }
         if (api.fn.nvEncInitializeEncoder(encoder_, &initParams) != NV_ENC_SUCCESS) {
             return false;
         }
@@ -186,7 +197,7 @@ bool NvencEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
         reg.resourceToRegister = nv12Texture;
         reg.width = config_.width;
         reg.height = config_.height;
-        reg.bufferFormat = NV_ENC_BUFFER_FORMAT_NV12;
+        reg.bufferFormat = usingTenBit_ ? NV_ENC_BUFFER_FORMAT_YUV420_10BIT : NV_ENC_BUFFER_FORMAT_NV12;
         reg.bufferUsage = NV_ENC_INPUT_IMAGE;
         if (api.nvEncRegisterResource(encoder_, &reg) != NV_ENC_SUCCESS) {
             return false;
@@ -230,8 +241,7 @@ bool NvencEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
             std::memcpy(pkt.data.data(), lock.bitstreamBufferPtr, lock.bitstreamSizeInBytes);
             pkt.ptsUs = static_cast<int64_t>(lock.outputTimeStamp);
             pkt.dtsUs = pkt.ptsUs;
-            pkt.keyframe = (lock.pictureType == NV_ENC_PIC_TYPE_IDR ||
-                            lock.pictureType == NV_ENC_PIC_TYPE_I);
+            pkt.keyframe = (lock.pictureType == NV_ENC_PIC_TYPE_IDR);
             outPackets.push_back(std::move(pkt));
             api.nvEncUnlockBitstream(encoder_, bitstreamBuffer_);
         }

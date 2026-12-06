@@ -5,10 +5,19 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <thread>
 #include <vector>
 
 namespace fr {
+
+struct AudioDeviceInfo {
+    std::wstring id;
+    std::wstring name;
+};
+
+// Enumerates active Windows audio output (loopback=true) or microphone (loopback=false) endpoints.
+std::vector<AudioDeviceInfo> ListAudioDevices(bool loopback);
 
 struct AudioFormat {
     uint32_t sampleRate = 48000;
@@ -30,7 +39,7 @@ public:
 
     ~WasapiCapture();
 
-    bool Start(bool loopback, ChunkCallback onChunk);
+    bool Start(bool loopback, ChunkCallback onChunk, const std::wstring& deviceId = L"");
     void Stop();
 
     void SetPaused(bool paused) noexcept { paused_.store(paused, std::memory_order_release); }
@@ -38,7 +47,7 @@ public:
     uint64_t DroppedChunks() const noexcept { return dropped_.load(std::memory_order_relaxed); }
 
 private:
-    void CaptureLoop(bool loopback, ChunkCallback onChunk);
+    void CaptureLoop(bool loopback, std::wstring deviceId, ChunkCallback onChunk);
 
     AudioFormat format_{};
     std::atomic<bool> running_{false};

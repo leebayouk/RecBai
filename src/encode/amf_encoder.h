@@ -7,12 +7,14 @@
 #include <wrl/client.h>
 
 #include <cstdint>
+#include <deque>
 #include <vector>
 
 namespace fr {
 
 // Direct AMD AMF backend (dynamically loads amfrt64.dll at runtime).
-// Uses AMF-allocated DX11 NV12 surfaces + GPU CopyResource for full Polaris/VCE & RDNA/VCN compatibility.
+// Uses a pre-allocated ring pool of AMF DX11 NV12/P010 surfaces + GPU CopyResource for
+// zero per-frame allocations and full Polaris/VCE through RDNA/VCN compatibility.
 class AmfEncoder final : public IVideoEncoder {
 public:
     ~AmfEncoder() override;
@@ -23,6 +25,7 @@ public:
                      std::vector<EncodedPacket>& outPackets) override;
     bool Flush(std::vector<EncodedPacket>& outPackets) override;
     const char* Name() const noexcept override { return "AMD AMF (Direct D3D11)"; }
+    bool UsingTenBit() const noexcept override { return usingTenBit_; }
 
 private:
     HMODULE dll_ = nullptr;
@@ -32,6 +35,11 @@ private:
     void* component_ = nullptr;
     EncodeConfig config_{};
     bool firstFrame_ = true;
+    bool bFramesActive_ = false;
+    bool usingTenBit_ = false;
+    std::deque<int64_t> dtsQueue_;
+    std::vector<void*> surfacePool_;  // Pre-allocated amf::AMFSurface* ring pool
+    size_t surfacePoolIdx_ = 0;
 };
 
 }  // namespace fr

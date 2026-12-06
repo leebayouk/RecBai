@@ -5,18 +5,92 @@
 #include <audioclient.h>
 #include <mmdeviceapi.h>
 #include <mmreg.h>
+#include <propidl.h>
 #include <wrl/client.h>
 
 #include <cstdio>
 #include <cstring>
 
 namespace fr {
+namespace {
+
+// Inline PKEY_Device_FriendlyName ({a45c254e-df1c-4efd-8020-67d146a850e0}, 14) to avoid INITGUID linker conflicts.
+constexpr PROPERTYKEY kPkeyDeviceFriendlyName = {
+    {0xa45c254eu, 0xdf1cu, 0x4efdu, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}},
+    14u
+};
+
+HRESULT OpenEndpointDevice(IMMDeviceEnumerator* enumerator,
+                           bool loopback,
+                           const std::wstring& deviceId,
+                           IMMDevice** outDevice) {
+    if (!enumerator || !outDevice) return E_INVALIDARG;
+    if (!deviceId.empty()) {
+        if (SUCCEEDED(enumerator->GetDevice(deviceId.c_str(), outDevice)) && *outDevice) {
+            DWORD state = 0;
+            if (SUCCEEDED((*outDevice)->GetState(&state)) && state == DEVICE_STATE_ACTIVE) {
+                return S_OK;
+            }
+            (*outDevice)->Release();
+            *outDevice = nullptr;
+        }
+    }
+    return enumerator->GetDefaultAudioEndpoint(loopback ? eRender : eCapture, eConsole, outDevice);
+}
+
+}  // namespace
+
+std::vector<AudioDeviceInfo> ListAudioDevices(bool loopback) {
+    std::vector<AudioDeviceInfo> list;
+    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool comOwned = SUCCEEDED(comHr);
+
+    Microsoft::WRL::ComPtr<IMMDeviceEnumerator> enumerator;
+    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                   IID_PPV_ARGS(&enumerator)))) {
+        Microsoft::WRL::ComPtr<IMMDeviceCollection> collection;
+        if (SUCCEEDED(enumerator->EnumAudioEndpoints(loopback ? eRender : eCapture,
+                                                     DEVICE_STATE_ACTIVE, &collection)) &&
+            collection) {
+            UINT count = 0;
+            if (SUCCEEDED(collection->GetCount(&count))) {
+                for (UINT i = 0; i < count; ++i) {
+                    Microsoft::WRL::ComPtr<IMMDevice> dev;
+                    if (FAILED(collection->Item(i, &dev)) || !dev) continue;
+
+                    LPWSTR idPtr = nullptr;
+                    if (FAILED(dev->GetId(&idPtr)) || !idPtr) continue;
+                    std::wstring devId(idPtr);
+                    CoTaskMemFree(idPtr);
+
+                    std::wstring friendlyName = L"Audio Device";
+                    Microsoft::WRL::ComPtr<IPropertyStore> props;
+                    if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &props)) && props) {
+                        PROPVARIANT var{};
+                        PropVariantInit(&var);
+                        if (SUCCEEDED(props->GetValue(kPkeyDeviceFriendlyName, &var)) &&
+                            var.vt == VT_LPWSTR && var.pwszVal) {
+                            friendlyName = var.pwszVal;
+                        }
+                        PropVariantClear(&var);
+                    }
+                    list.push_back(AudioDeviceInfo{std::move(devId), std::move(friendlyName)});
+                }
+            }
+        }
+    }
+
+    if (comOwned) {
+        CoUninitialize();
+    }
+    return list;
+}
 
 WasapiCapture::~WasapiCapture() {
     Stop();
 }
 
-bool WasapiCapture::Start(bool loopback, ChunkCallback onChunk) {
+bool WasapiCapture::Start(bool loopback, ChunkCallback onChunk, const std::wstring& deviceId) {
     Stop();
 
     Microsoft::WRL::ComPtr<IMMDeviceEnumerator> enumerator;
@@ -29,8 +103,8 @@ bool WasapiCapture::Start(bool loopback, ChunkCallback onChunk) {
     }
 
     Microsoft::WRL::ComPtr<IMMDevice> device;
-    hr = enumerator->GetDefaultAudioEndpoint(loopback ? eRender : eCapture, eConsole, &device);
-    if (FAILED(hr)) {
+    hr = OpenEndpointDevice(enumerator.Get(), loopback, deviceId, &device);
+    if (FAILED(hr) || !device) {
         return false;
     }
 
@@ -56,7 +130,7 @@ bool WasapiCapture::Start(bool loopback, ChunkCallback onChunk) {
     dropped_.store(0, std::memory_order_relaxed);
     paused_.store(false, std::memory_order_release);
     running_.store(true, std::memory_order_release);
-    worker_ = std::thread(&WasapiCapture::CaptureLoop, this, loopback, std::move(onChunk));
+    worker_ = std::thread(&WasapiCapture::CaptureLoop, this, loopback, deviceId, std::move(onChunk));
     return true;
 }
 
@@ -67,7 +141,7 @@ void WasapiCapture::Stop() {
     }
 }
 
-void WasapiCapture::CaptureLoop(bool loopback, ChunkCallback onChunk) {
+void WasapiCapture::CaptureLoop(bool loopback, std::wstring deviceId, ChunkCallback onChunk) {
     const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool comOwned = SUCCEEDED(comHr);
     MmcssGuard mmcss(L"Pro Audio");
@@ -93,7 +167,7 @@ void WasapiCapture::CaptureLoop(bool loopback, ChunkCallback onChunk) {
 
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                                 IID_PPV_ARGS(&enumerator))) ||
-        FAILED(enumerator->GetDefaultAudioEndpoint(loopback ? eRender : eCapture, eConsole, &device)) ||
+        FAILED(OpenEndpointDevice(enumerator.Get(), loopback, deviceId, &device)) ||
         FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &client))) {
         cleanup();
         return;
@@ -126,7 +200,6 @@ void WasapiCapture::CaptureLoop(bool loopback, ChunkCallback onChunk) {
     HRESULT initHr = client->Initialize(
         AUDCLNT_SHAREMODE_SHARED, streamFlags, bufferDuration, 0, mixFmt, nullptr);
     if (FAILED(initHr) && loopback) {
-        // Fallback for audio drivers that reject LOOPBACK + EVENTCALLBACK together.
         useEventMode = false;
         client.Reset();
         if (SUCCEEDED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &client))) {

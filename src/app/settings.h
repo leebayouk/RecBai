@@ -23,6 +23,8 @@ struct AppSettings {
 
     bool enableMic = false;
     bool cleanMic = true;        // Built-in noise gate + gentle auto-leveler
+    bool splitAudioTracks = true;// Separate Game & Mic tracks in MKV
+    bool tenBitHevc = false;     // Optional 10-bit HEVC (P010 Main10) with 8-bit fallback
     int systemVolumePct = 100;   // 0..150%
     int micVolumePct = 100;      // 0..150%
 
@@ -33,12 +35,13 @@ struct AppSettings {
 
     int autoStopMode = 0;        // 0=Off, 1=30s, 2=60s, 3=90s, 4=120s, 5=20MB, 6=25MB, 7=50MB, 8=100MB, 9=1GB
 
-
     UINT hotkeyRecord = VK_F11;
     UINT hotkeyRecordMod = 0;
     UINT hotkeyPause = VK_F12;
     UINT hotkeyPauseMod = 0;
 
+    std::wstring sysAudioDeviceId;
+    std::wstring micAudioDeviceId;
     std::wstring outputDir;
 };
 

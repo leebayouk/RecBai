@@ -24,12 +24,14 @@ public:
                      std::vector<EncodedPacket>& outPackets) override;
     bool Flush(std::vector<EncodedPacket>& outPackets) override;
     const char* Name() const noexcept override { return "NVIDIA NVENC (Direct D3D11)"; }
+    bool UsingTenBit() const noexcept override { return usingTenBit_; }
 
 private:
     HMODULE dll_ = nullptr;
     void* encoder_ = nullptr;
     void* bitstreamBuffer_ = nullptr;
     EncodeConfig config_{};
+    bool usingTenBit_ = false;
     std::unordered_map<ID3D11Texture2D*, void*> registeredResources_;
 };
 

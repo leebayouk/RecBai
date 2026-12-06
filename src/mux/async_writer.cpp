@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -52,12 +53,166 @@ std::string FfmpegErrStr(int errnum) {
     av_strerror(errnum, buf, sizeof(buf));
     return std::string(buf);
 }
+
+struct AudioTrackState {
+    AVStream* stream = nullptr;
+    AVCodecContext* ctx = nullptr;
+    AVFrame* frame = nullptr;
+    int channels = 2;
+    int64_t samplesSent = 0;
+    std::vector<std::vector<float>> fifo;
+    size_t fifoOffset = 0;
+
+    bool Init(AVFormatContext* fmtCtx,
+              const std::string& outputPath,
+              const AudioFormat& fmt,
+              uint32_t bitrateKbps,
+              const char* trackTitle) {
+        if (fmt.sampleRate == 0) return false;
+        channels = std::max<int>(1, fmt.channels);
+
+        const bool wantOpus = EndsWithInsensitive(outputPath, ".mkv") &&
+                              fmt.sampleRate == 48000u &&
+                              channels <= 2;
+        const AVCodec* codec = wantOpus ? avcodec_find_encoder(AV_CODEC_ID_OPUS) : nullptr;
+        bool usingOpus = (codec != nullptr);
+        if (!codec) {
+            codec = avcodec_find_encoder(AV_CODEC_ID_AAC);
+            usingOpus = false;
+        }
+        if (!codec) return false;
+
+        auto openCodec = [&](const AVCodec* c, bool isOpus) -> bool {
+            ctx = avcodec_alloc_context3(c);
+            if (!ctx) return false;
+            ctx->sample_rate = static_cast<int>(fmt.sampleRate);
+            av_channel_layout_default(&ctx->ch_layout, channels);
+            ctx->sample_fmt = AV_SAMPLE_FMT_FLTP;
+            const int64_t targetBps =
+                static_cast<int64_t>(std::clamp(bitrateKbps, 32u, 320u)) * 1000LL;
+            ctx->bit_rate = isOpus ? std::min<int64_t>(targetBps, 128000LL) : targetBps;
+            if (!isOpus) {
+                ctx->rc_max_rate = (targetBps * 115LL) / 100LL;
+                ctx->rc_buffer_size = static_cast<int>(targetBps);
+            }
+            ctx->time_base = AVRational{1, ctx->sample_rate};
+            if (fmtCtx->oformat->flags & AVFMT_GLOBALHEADER) {
+                ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+            }
+            if (avcodec_open2(ctx, c, nullptr) < 0) {
+                avcodec_free_context(&ctx);
+                return false;
+            }
+            return true;
+        };
+
+        bool opened = openCodec(codec, usingOpus);
+        if (!opened && usingOpus) {
+            usingOpus = false;
+            codec = avcodec_find_encoder(AV_CODEC_ID_AAC);
+            if (codec) opened = openCodec(codec, false);
+        }
+        if (!opened || !ctx) return false;
+
+        stream = avformat_new_stream(fmtCtx, nullptr);
+        if (!stream || avcodec_parameters_from_context(stream->codecpar, ctx) < 0) {
+            avcodec_free_context(&ctx);
+            stream = nullptr;
+            return false;
+        }
+        stream->time_base = ctx->time_base;
+        if (trackTitle && trackTitle[0] != '\0') {
+            av_dict_set(&stream->metadata, "title", trackTitle, 0);
+        }
+
+        frame = av_frame_alloc();
+        frame->nb_samples = ctx->frame_size > 0 ? ctx->frame_size : (usingOpus ? 960 : 1024);
+        frame->format = ctx->sample_fmt;
+        av_channel_layout_copy(&frame->ch_layout, &ctx->ch_layout);
+        frame->sample_rate = ctx->sample_rate;
+        av_frame_get_buffer(frame, 0);
+        fifo.resize(static_cast<size_t>(channels));
+
+        LogLine("INFO", "AsyncWriter: Track '%s' (%s, %d Hz, %d ch, %u kbps) ready.",
+                trackTitle ? trackTitle : "Audio",
+                usingOpus ? "Opus" : "AAC",
+                ctx->sample_rate, channels, bitrateKbps);
+        return true;
+    }
+
+    void Drain(AVFormatContext* fmtCtx, AVPacket* avPkt, std::atomic<uint64_t>& bytesWritten) {
+        if (!ctx || !stream) return;
+        while (avcodec_receive_packet(ctx, avPkt) == 0) {
+            avPkt->stream_index = stream->index;
+            av_packet_rescale_ts(avPkt, ctx->time_base, stream->time_base);
+            const int pktSize = avPkt->size;
+            const int wr = av_interleaved_write_frame(fmtCtx, avPkt);
+            if (wr >= 0 && pktSize > 0) {
+                bytesWritten.fetch_add(static_cast<uint64_t>(pktSize), std::memory_order_relaxed);
+            }
+            av_packet_unref(avPkt);
+        }
+    }
+
+    void ProcessChunk(const AudioChunk& chunk,
+                      int64_t firstPtsUs,
+                      AVFormatContext* fmtCtx,
+                      AVPacket* avPkt,
+                      std::atomic<uint64_t>& bytesWritten) {
+        if (!ctx || !frame || chunk.frameCount == 0) return;
+        if (firstPtsUs < 0 || chunk.timestampUs < firstPtsUs) return;
+
+        const size_t frames = chunk.frameCount;
+        const size_t chCount = static_cast<size_t>(channels);
+        if (chunk.samples.size() < frames * chCount) return;
+
+        for (size_t c = 0; c < chCount; ++c) {
+            auto& chBuf = fifo[c];
+            chBuf.reserve(chBuf.size() + frames);
+            for (size_t i = 0; i < frames; ++i) {
+                chBuf.push_back(chunk.samples[i * chCount + c]);
+            }
+        }
+
+        const size_t needed = static_cast<size_t>(frame->nb_samples);
+        while (fifo[0].size() - fifoOffset >= needed) {
+            if (av_frame_make_writable(frame) < 0) break;
+            for (size_t c = 0; c < chCount; ++c) {
+                std::memcpy(frame->data[c], fifo[c].data() + fifoOffset, needed * sizeof(float));
+            }
+            fifoOffset += needed;
+            frame->pts = samplesSent;
+            samplesSent += static_cast<int64_t>(needed);
+            if (avcodec_send_frame(ctx, frame) >= 0) {
+                Drain(fmtCtx, avPkt, bytesWritten);
+            }
+        }
+        if (fifoOffset >= 4096) {
+            for (size_t c = 0; c < chCount; ++c) {
+                fifo[c].erase(fifo[c].begin(), fifo[c].begin() + static_cast<ptrdiff_t>(fifoOffset));
+            }
+            fifoOffset = 0;
+        }
+    }
+
+    void Flush(AVFormatContext* fmtCtx, AVPacket* avPkt, std::atomic<uint64_t>& bytesWritten) {
+        if (!ctx) return;
+        avcodec_send_frame(ctx, nullptr);
+        Drain(fmtCtx, avPkt, bytesWritten);
+    }
+
+    void Cleanup() {
+        if (frame) av_frame_free(&frame);
+        if (ctx) avcodec_free_context(&ctx);
+        stream = nullptr;
+    }
+};
 #endif
 
 }  // namespace
 
 AsyncWriter::AsyncWriter()
-    : videoQueue_(512), audioQueue_(1024) {}
+    : videoQueue_(512), audioQueue_(1024), micAudioQueue_(1024) {}
 
 AsyncWriter::~AsyncWriter() {
     Stop();
@@ -93,6 +248,14 @@ bool AsyncWriter::PushVideo(EncodedPacket&& packet) {
 
 bool AsyncWriter::PushAudio(AudioChunk&& chunk) {
     if (!audioQueue_.TryPush(std::move(chunk))) {
+        return false;
+    }
+    wakeCv_.notify_one();
+    return true;
+}
+
+bool AsyncWriter::PushMicAudio(AudioChunk&& chunk) {
+    if (!micAudioQueue_.TryPush(std::move(chunk))) {
         return false;
     }
     wakeCv_.notify_one();
@@ -137,88 +300,24 @@ void AsyncWriter::WriterLoop() {
     }
     videoStream->codecpar->width = static_cast<int>(config_.video.width);
     videoStream->codecpar->height = static_cast<int>(config_.video.height);
-    // Explicit BT.709 color tags so recordings never look washed out on YouTube/Discord/VLC.
     videoStream->codecpar->color_primaries = AVCOL_PRI_BT709;
     videoStream->codecpar->color_trc = AVCOL_TRC_BT709;
     videoStream->codecpar->color_space = AVCOL_SPC_BT709;
     videoStream->codecpar->color_range = AVCOL_RANGE_MPEG;
 
-    AVStream* audioStream = nullptr;
-    AVCodecContext* audioCtx = nullptr;
-    AVFrame* audioFrame = nullptr;
-    const int audioChannels = std::max<int>(1, config_.audio.channels);
-    std::vector<std::vector<float>> audioFifo;
-    size_t audioFifoOffset = 0;
-
+    AudioTrackState mainAudioTrack{};
+    AudioTrackState micAudioTrack{};
     if (config_.enableAudio && config_.audio.sampleRate > 0) {
-        // Use ultra-compact Opus for MKV at 48 kHz when available; always use universal AAC for MP4 or fallback.
-        const bool wantOpus = EndsWithInsensitive(config_.outputPath, ".mkv") &&
-                              config_.audio.sampleRate == 48000u &&
-                              audioChannels <= 2;
-        const AVCodec* audioCodec = wantOpus ? avcodec_find_encoder(AV_CODEC_ID_OPUS) : nullptr;
-        bool usingOpus = (audioCodec != nullptr);
-        if (!audioCodec) {
-            audioCodec = avcodec_find_encoder(AV_CODEC_ID_AAC);
-            usingOpus = false;
-        }
-        if (audioCodec) {
-            auto openAudioCodec = [&](const AVCodec* codec, bool isOpus) -> bool {
-                audioCtx = avcodec_alloc_context3(codec);
-                if (!audioCtx) return false;
-                audioCtx->sample_rate = static_cast<int>(config_.audio.sampleRate);
-                av_channel_layout_default(&audioCtx->ch_layout, audioChannels);
-                audioCtx->sample_fmt = AV_SAMPLE_FMT_FLTP;
-                const int64_t targetAudioBps =
-                    static_cast<int64_t>(std::clamp(config_.audioBitrateKbps, 32u, 320u)) * 1000LL;
-                audioCtx->bit_rate = isOpus ? std::min<int64_t>(targetAudioBps, 128000LL) : targetAudioBps;
-                if (!isOpus) {
-                    audioCtx->rc_max_rate = (targetAudioBps * 115LL) / 100LL;
-                    audioCtx->rc_buffer_size = static_cast<int>(targetAudioBps);
-                }
-                audioCtx->time_base = AVRational{1, audioCtx->sample_rate};
-                if (fmtCtx->oformat->flags & AVFMT_GLOBALHEADER) {
-                    audioCtx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-                }
-                if (avcodec_open2(audioCtx, codec, nullptr) < 0) {
-                    avcodec_free_context(&audioCtx);
-                    return false;
-                }
-                return true;
-            };
-
-            bool opened = openAudioCodec(audioCodec, usingOpus);
-            if (!opened && usingOpus) {
-                usingOpus = false;
-                audioCodec = avcodec_find_encoder(AV_CODEC_ID_AAC);
-                if (audioCodec) opened = openAudioCodec(audioCodec, false);
-            }
-
-            if (opened && audioCtx) {
-                audioStream = avformat_new_stream(fmtCtx, nullptr);
-                if (audioStream &&
-                    avcodec_parameters_from_context(audioStream->codecpar, audioCtx) >= 0) {
-                    audioStream->time_base = audioCtx->time_base;
-                    audioFrame = av_frame_alloc();
-                    audioFrame->nb_samples = audioCtx->frame_size > 0 ? audioCtx->frame_size : (usingOpus ? 960 : 1024);
-                    audioFrame->format = audioCtx->sample_fmt;
-                    av_channel_layout_copy(&audioFrame->ch_layout, &audioCtx->ch_layout);
-                    audioFrame->sample_rate = audioCtx->sample_rate;
-                    av_frame_get_buffer(audioFrame, 0);
-                    audioFifo.resize(static_cast<size_t>(audioChannels));
-                    LogLine("INFO", "AsyncWriter: %s audio ready (%d Hz, %d ch, %u kbps).",
-                            usingOpus ? "Opus" : "AAC",
-                            audioCtx->sample_rate, audioChannels, config_.audioBitrateKbps);
-                } else {
-                    avcodec_free_context(&audioCtx);
-                    audioStream = nullptr;
-                }
-            }
-        }
+        mainAudioTrack.Init(fmtCtx, config_.outputPath, config_.audio, config_.audioBitrateKbps,
+                            config_.splitAudioTracks ? "Game Audio" : "Audio");
+    }
+    if (config_.splitAudioTracks && config_.micAudio.sampleRate > 0) {
+        micAudioTrack.Init(fmtCtx, config_.outputPath, config_.micAudio, config_.audioBitrateKbps, "Microphone");
     }
 
     auto cleanup = [&]() {
-        if (audioFrame) av_frame_free(&audioFrame);
-        if (audioCtx) avcodec_free_context(&audioCtx);
+        mainAudioTrack.Cleanup();
+        micAudioTrack.Cleanup();
         if (fmtCtx) {
             if (!(fmtCtx->oformat->flags & AVFMT_NOFILE) && fmtCtx->pb) {
                 avio_closep(&fmtCtx->pb);
@@ -240,8 +339,7 @@ void AsyncWriter::WriterLoop() {
 
     bool headerWritten = false;
     int64_t firstPtsUs = -1;
-    int64_t lastVideoPts = -1;
-    int64_t audioSamplesSent = 0;
+    int64_t lastVideoDts = INT64_MIN;
     AVPacket* avPkt = av_packet_alloc();
 
     auto writeHeaderWithPacket = [&](const EncodedPacket& firstPkt) -> bool {
@@ -258,7 +356,6 @@ void AsyncWriter::WriterLoop() {
 
         AVDictionary* muxOpts = nullptr;
         if (EndsWithInsensitive(config_.outputPath, ".mp4")) {
-            // Standard MP4 with faststart moov seek index at front for instant, zero-glitch seeking in all players.
             av_dict_set(&muxOpts, "movflags", "+faststart", 0);
         }
 
@@ -278,11 +375,12 @@ void AsyncWriter::WriterLoop() {
                                    ? (pkt.keyframe || ContainsIdrNal(pkt.data, config_.video.codec))
                                    : pkt.keyframe;
         if (!headerWritten) {
-            if (!isTrueKey) return true;  // Wait for first true IDR keyframe so SPS/PPS/VPS is always valid
+            if (!isTrueKey) return true;
             if (!writeHeaderWithPacket(pkt)) return false;
         }
         if (firstPtsUs < 0) firstPtsUs = pkt.ptsUs;
         const int64_t relPts = std::max<int64_t>(0, pkt.ptsUs - firstPtsUs);
+        const int64_t relDts = (pkt.dtsUs <= pkt.ptsUs) ? (pkt.dtsUs - firstPtsUs) : relPts;
 
         av_packet_unref(avPkt);
         if (av_new_packet(avPkt, static_cast<int>(pkt.data.size())) < 0) return true;
@@ -293,15 +391,14 @@ void AsyncWriter::WriterLoop() {
             1, av_rescale_q(1'000'000LL / static_cast<int64_t>(std::max(1u, config_.video.fpsNum)),
                             AVRational{1, 1'000'000}, videoStream->time_base));
         int64_t scaledPts = av_rescale_q(relPts, AVRational{1, 1'000'000}, videoStream->time_base);
-        // Handle out-of-order B-frame PTS cleanly while keeping strictly monotonic DTS (pts >= dts).
-        int64_t scaledDts = scaledPts;
-        if (lastVideoPts >= 0 && scaledDts <= lastVideoPts) {
-            scaledDts = lastVideoPts + 1;
+        int64_t scaledDts = av_rescale_q(relDts, AVRational{1, 1'000'000}, videoStream->time_base);
+        if (lastVideoDts != INT64_MIN && scaledDts <= lastVideoDts) {
+            scaledDts = lastVideoDts + 1;
         }
         if (scaledPts < scaledDts) {
             scaledPts = scaledDts;
         }
-        lastVideoPts = scaledDts;
+        lastVideoDts = scaledDts;
 
         avPkt->pts = scaledPts;
         avPkt->dts = scaledDts;
@@ -320,60 +417,10 @@ void AsyncWriter::WriterLoop() {
         return true;
     };
 
-    auto drainAudioEncoder = [&]() {
-        if (!audioCtx || !audioStream || !headerWritten) return;
-        while (avcodec_receive_packet(audioCtx, avPkt) == 0) {
-            avPkt->stream_index = audioStream->index;
-            av_packet_rescale_ts(avPkt, audioCtx->time_base, audioStream->time_base);
-            const int pktSize = avPkt->size;
-            const int wr = av_interleaved_write_frame(fmtCtx, avPkt);
-            if (wr >= 0 && pktSize > 0) {
-                bytesWritten_.fetch_add(static_cast<uint64_t>(pktSize), std::memory_order_relaxed);
-            }
-            av_packet_unref(avPkt);
-        }
-    };
-
-    auto processAudioChunk = [&](const AudioChunk& chunk) {
-        if (!audioCtx || !audioFrame || !headerWritten || chunk.frameCount == 0) return;
-        if (firstPtsUs < 0 || chunk.timestampUs < firstPtsUs) return;
-
-        const size_t frames = chunk.frameCount;
-        const size_t chCount = static_cast<size_t>(audioChannels);
-        if (chunk.samples.size() < frames * chCount) return;
-
-        for (size_t c = 0; c < chCount; ++c) {
-            auto& chBuf = audioFifo[c];
-            chBuf.reserve(chBuf.size() + frames);
-            for (size_t i = 0; i < frames; ++i) {
-                chBuf.push_back(chunk.samples[i * chCount + c]);
-            }
-        }
-
-        const size_t needed = static_cast<size_t>(audioFrame->nb_samples);
-        while (audioFifo[0].size() - audioFifoOffset >= needed) {
-            if (av_frame_make_writable(audioFrame) < 0) break;
-            for (size_t c = 0; c < chCount; ++c) {
-                std::memcpy(audioFrame->data[c], audioFifo[c].data() + audioFifoOffset, needed * sizeof(float));
-            }
-            audioFifoOffset += needed;
-            audioFrame->pts = audioSamplesSent;
-            audioSamplesSent += static_cast<int64_t>(needed);
-            if (avcodec_send_frame(audioCtx, audioFrame) >= 0) {
-                drainAudioEncoder();
-            }
-        }
-        if (audioFifoOffset >= 4096) {
-            for (size_t c = 0; c < chCount; ++c) {
-                audioFifo[c].erase(audioFifo[c].begin(), audioFifo[c].begin() + static_cast<ptrdiff_t>(audioFifoOffset));
-            }
-            audioFifoOffset = 0;
-        }
-    };
-
     bool fatalMuxError = false;
     while (!fatalMuxError &&
-           (running_.load(std::memory_order_acquire) || !videoQueue_.Empty() || !audioQueue_.Empty())) {
+           (running_.load(std::memory_order_acquire) || !videoQueue_.Empty() ||
+            !audioQueue_.Empty() || !micAudioQueue_.Empty())) {
         bool didWork = false;
 
         EncodedPacket pkt{};
@@ -388,23 +435,31 @@ void AsyncWriter::WriterLoop() {
 
         AudioChunk chunk{};
         while (audioQueue_.TryPop(chunk)) {
-            processAudioChunk(chunk);
+            if (headerWritten) {
+                mainAudioTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_);
+            }
+            didWork = true;
+        }
+
+        while (micAudioQueue_.TryPop(chunk)) {
+            if (headerWritten) {
+                micAudioTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_);
+            }
             didWork = true;
         }
 
         if (!didWork && running_.load(std::memory_order_acquire)) {
             std::unique_lock<std::mutex> lock(wakeMutex_);
             wakeCv_.wait_for(lock, std::chrono::milliseconds(20), [this]() {
-                return !running_.load(std::memory_order_acquire) || !videoQueue_.Empty() || !audioQueue_.Empty();
+                return !running_.load(std::memory_order_acquire) || !videoQueue_.Empty() ||
+                       !audioQueue_.Empty() || !micAudioQueue_.Empty();
             });
         }
     }
 
     if (headerWritten) {
-        if (audioCtx) {
-            avcodec_send_frame(audioCtx, nullptr);
-            drainAudioEncoder();
-        }
+        mainAudioTrack.Flush(fmtCtx, avPkt, bytesWritten_);
+        micAudioTrack.Flush(fmtCtx, avPkt, bytesWritten_);
         av_write_trailer(fmtCtx);
     }
 
@@ -422,7 +477,8 @@ void AsyncWriter::WriterLoop() {
         audioOut.open(config_.outputPath + ".f32.pcm", std::ios::binary | std::ios::trunc);
     }
 
-    while (running_.load(std::memory_order_acquire) || !videoQueue_.Empty() || !audioQueue_.Empty()) {
+    while (running_.load(std::memory_order_acquire) || !videoQueue_.Empty() ||
+           !audioQueue_.Empty() || !micAudioQueue_.Empty()) {
         bool didWork = false;
         EncodedPacket pkt{};
         while (videoQueue_.TryPop(pkt)) {
@@ -442,10 +498,14 @@ void AsyncWriter::WriterLoop() {
             }
             didWork = true;
         }
+        while (micAudioQueue_.TryPop(chunk)) {
+            didWork = true;
+        }
         if (!didWork && running_.load(std::memory_order_acquire)) {
             std::unique_lock<std::mutex> lock(wakeMutex_);
             wakeCv_.wait_for(lock, std::chrono::milliseconds(20), [this]() {
-                return !running_.load(std::memory_order_acquire) || !videoQueue_.Empty() || !audioQueue_.Empty();
+                return !running_.load(std::memory_order_acquire) || !videoQueue_.Empty() ||
+                       !audioQueue_.Empty() || !micAudioQueue_.Empty();
             });
         }
     }

@@ -11,6 +11,7 @@
 namespace fr {
 
 // Full-monitor and exclusive-fullscreen capture via DXGI Desktop Duplication.
+// Uses pure-GPU D3D11 shader alpha-blending for hardware cursor compositing (zero GDI GetDC stalls).
 class DxgiCapture final : public ICaptureSource {
 public:
     bool Initialize(D3DContext& gpu, uint32_t outputIndex = 0, bool captureCursor = true);
@@ -25,7 +26,9 @@ public:
 
 private:
     bool CreateDuplication();
+    bool EnsureCursorPipeline();
     bool EnsureCursorCanvas(uint32_t width, uint32_t height);
+    bool UploadCursorTexture(HCURSOR hCursor);
     void DrawCursorOnCanvas();
 
     D3DContext* gpu_ = nullptr;
@@ -38,6 +41,19 @@ private:
     Microsoft::WRL::ComPtr<IDXGIOutputDuplication> duplication_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> currentTexture_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> cursorCanvas_;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> cursorRtv_;
+
+    // Pure-GPU cursor overlay pipeline (compiled once, cached cursor SRV updated only on shape change).
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> cursorVs_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> cursorPs_;
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> cursorSampler_;
+    Microsoft::WRL::ComPtr<ID3D11BlendState> cursorBlend_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> cursorTex_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> cursorSrv_;
+    uint32_t cursorW_ = 0;
+    uint32_t cursorH_ = 0;
+    bool cursorPipelineReady_ = false;
+
     uint32_t canvasW_ = 0;
     uint32_t canvasH_ = 0;
     HCURSOR lastCursor_ = nullptr;

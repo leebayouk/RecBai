@@ -29,7 +29,10 @@ struct RecorderConfig {
     bool enableSystemAudio = true;
     bool enableMic = false;
     bool cleanMic = true;
-    uint32_t audioBitrateKbps = 192;
+    bool splitAudioTracks = false;
+    std::wstring sysAudioDeviceId;
+    std::wstring micAudioDeviceId;
+    uint32_t audioBitrateKbps = 96;
     float systemVolume = 1.0f;  // 0.0 .. 1.5
     float micVolume = 1.0f;     // 0.0 .. 1.5
 
@@ -40,6 +43,7 @@ struct RecorderConfig {
     uint32_t bitrateKbps = 15000;
     uint32_t qp = 21;
     VideoCodec codec = VideoCodec::HEVC;
+    bool tenBitHevc = false;
 
     uint32_t autoStopSeconds = 0;  // 0 = disabled
     uint64_t autoStopBytes = 0;    // 0 = disabled

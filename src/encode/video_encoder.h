@@ -36,6 +36,7 @@ struct EncodeConfig {
     uint32_t qp = 21;
     VideoCodec codec = VideoCodec::HEVC;
     bool lowLatency = true;
+    bool tenBit = false;
 };
 
 struct EncodedPacket {
@@ -55,6 +56,7 @@ public:
                              std::vector<EncodedPacket>& outPackets) = 0;
     virtual bool Flush(std::vector<EncodedPacket>& outPackets) = 0;
     virtual const char* Name() const noexcept = 0;
+    virtual bool UsingTenBit() const noexcept { return false; }
 };
 
 }  // namespace fr
