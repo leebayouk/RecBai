@@ -87,11 +87,15 @@ AppSettings LoadAppSettings() {
         s.codec = 0;
     }
     s.resolution = std::clamp<int>(GetPrivateProfileIntW(kSec, L"Resolution", s.resolution, ini.c_str()), 0, 4);
-    s.fpsIndex = std::clamp<int>(GetPrivateProfileIntW(kSec, L"FpsIndex", s.fpsIndex, ini.c_str()), 0, 3);
+    s.fpsIndex = std::clamp<int>(GetPrivateProfileIntW(kSec, L"FpsIndex", s.fpsIndex, ini.c_str()), 0, 5);
     if (settingsVer > 0 && settingsVer < 4) {
-        // Migrate existing pre-v1.0.22 INI files (old 1=60fps -> 2=60fps, old 2=720p -> 3=720p).
-        if (s.fpsIndex >= 1) s.fpsIndex = std::min(3, s.fpsIndex + 1);
+        // Migrate pre-v1.0.22 INI (old 1=60fps -> 2=60fps, old 2=120fps -> 5=120fps; old 2=720p -> 3=720p).
+        if (s.fpsIndex == 1) s.fpsIndex = 2;
+        else if (s.fpsIndex == 2) s.fpsIndex = 5;
         if (s.resolution >= 2) s.resolution = std::min(4, s.resolution + 1);
+    } else if (settingsVer == 4 && s.fpsIndex == 3) {
+        // Migrate v1.0.22 120fps (index 3) -> v1.0.23 120fps (index 5).
+        s.fpsIndex = 5;
     }
     s.rateControl = std::clamp<int>(GetPrivateProfileIntW(kSec, L"RateControl", s.rateControl, ini.c_str()), 0, 1);
     s.bitrateKbps = std::clamp<uint32_t>(GetPrivateProfileIntW(kSec, L"BitrateKbps", static_cast<int>(s.bitrateKbps), ini.c_str()), 500u, 200000u);
@@ -131,7 +135,7 @@ void SaveAppSettings(const AppSettings& s) {
     const std::wstring ini = GetIniPath();
     constexpr wchar_t kSec[] = L"RecBai";
 
-    WriteInt(kSec, L"SettingsVersion", 4, ini);
+    WriteInt(kSec, L"SettingsVersion", 5, ini);
     WriteInt(kSec, L"CaptureMode", s.captureMode, ini);
     WriteInt(kSec, L"OutputFormat", s.outputFormat, ini);
     WriteInt(kSec, L"VideoQualityPreset", s.videoQualityPreset, ini);

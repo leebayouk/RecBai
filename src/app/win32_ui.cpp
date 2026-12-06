@@ -793,7 +793,7 @@ void UpdateControlEnabledState(UiState& st, bool recording) {
     EnableWindow(st.browseBtn, !recording);
 
     EnableWindow(st.pauseBtn, recording);
-    EnableWindow(st.shrinkBtn, !recording && !st.lastRecordedFile.empty() && !st.shrinkBusy.load(std::memory_order_acquire));
+    EnableWindow(st.shrinkBtn, !recording && !st.shrinkBusy.load(std::memory_order_acquire));
 
     RefreshButtonLabels(st, recording, st.engine.IsPaused());
 }
@@ -953,7 +953,9 @@ void ToggleRecording(UiState& st) {
 
     cfg.fps = (st.settings.fpsIndex == 0) ? 30u
             : (st.settings.fpsIndex == 1) ? 48u
-            : (st.settings.fpsIndex == 3) ? 120u : 60u;
+            : (st.settings.fpsIndex == 3) ? 75u
+            : (st.settings.fpsIndex == 4) ? 90u
+            : (st.settings.fpsIndex == 5) ? 120u : 60u;
     cfg.rateControl = RateControlMode::QVBR;
     cfg.qp = QualityPercentToQp(st.settings.qualityPercent);
     cfg.bitrateKbps = 15000;
@@ -1427,10 +1429,12 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     SendMessageW(st.resCombo, CB_SETCURSEL, st.settings.resolution, 0);
 
     makeLabel(L"FPS:", 372, 410, 30, 24, 0, nullptr, true);
-    st.fpsCombo = makeCombo(406, 410, 72, 120, kIdFpsCombo, true);
+    st.fpsCombo = makeCombo(406, 410, 72, 160, kIdFpsCombo, true);
     SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"30"));
     SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"48"));
     SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"60"));
+    SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"75"));
+    SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"90"));
     SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"120"));
     SendMessageW(st.fpsCombo, CB_SETCURSEL, st.settings.fpsIndex, 0);
 
@@ -1640,23 +1644,39 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 ApplyAdvancedPanelVisibility(*st, !st->settings.showAdvanced);
                 SaveAppSettings(st->settings);
             } else if (id == kIdShrinkBtn && code == BN_CLICKED) {
-                if (!st->engine.IsRecording() && !st->lastRecordedFile.empty() &&
-                    !st->shrinkBusy.exchange(true, std::memory_order_acq_rel)) {
-                    if (st->shrinkThread.joinable()) st->shrinkThread.join();
-                    UpdateControlEnabledState(*st, false);
-                    SetWindowTextW(st->statusLabel, L"Shrinking last video for Discord (GPU)...");
-                    const std::wstring targetPath = st->lastRecordedFile;
-                    st->shrinkThread = std::thread([st, targetPath]() {
-                        const ShrinkResult sr = ShrinkVideoForDiscord(targetPath, 24ULL * 1024ULL * 1024ULL);
-                        {
-                            std::lock_guard<std::mutex> lock(st->shrinkMutex);
-                            st->shrinkBanner = sr.message;
+                if (!st->engine.IsRecording() && !st->shrinkBusy.load(std::memory_order_acquire)) {
+                    std::wstring targetPath = st->lastRecordedFile;
+                    if (targetPath.empty()) {
+                        wchar_t pickBuf[MAX_PATH]{};
+                        OPENFILENAMEW ofn{};
+                        ofn.lStructSize = sizeof(ofn);
+                        ofn.hwndOwner = st->hwnd;
+                        ofn.lpstrFilter = L"Video Files (*.mp4;*.mkv)\0*.mp4;*.mkv\0All Files (*.*)\0*.*\0";
+                        ofn.lpstrFile = pickBuf;
+                        ofn.nMaxFile = MAX_PATH;
+                        ofn.lpstrInitialDir = st->settings.outputDir.c_str();
+                        ofn.lpstrTitle = L"Select a video to shrink to 20 MB for Discord";
+                        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+                        if (GetOpenFileNameW(&ofn)) {
+                            targetPath = pickBuf;
                         }
-                        st->shrinkBusy.store(false, std::memory_order_release);
-                        if (!st->shuttingDown.load(std::memory_order_acquire) && st->hwnd) {
-                            PostMessageW(st->hwnd, kWmShrinkDone, sr.ok ? 1 : 0, 0);
-                        }
-                    });
+                    }
+                    if (!targetPath.empty() && !st->shrinkBusy.exchange(true, std::memory_order_acq_rel)) {
+                        if (st->shrinkThread.joinable()) st->shrinkThread.join();
+                        UpdateControlEnabledState(*st, false);
+                        SetWindowTextW(st->statusLabel, L"Shrinking to 20 MB for Discord (HandBrake-grade GPU)...");
+                        st->shrinkThread = std::thread([st, targetPath]() {
+                            const ShrinkResult sr = ShrinkVideoForDiscord20Mb(targetPath);
+                            {
+                                std::lock_guard<std::mutex> lock(st->shrinkMutex);
+                                st->shrinkBanner = sr.message;
+                            }
+                            st->shrinkBusy.store(false, std::memory_order_release);
+                            if (!st->shuttingDown.load(std::memory_order_acquire) && st->hwnd) {
+                                PostMessageW(st->hwnd, kWmShrinkDone, sr.ok ? 1 : 0, 0);
+                            }
+                        });
+                    }
                 }
             } else if (id == kIdOpenDirBtn && code == BN_CLICKED) {
                 std::wstring dir = ExtractDirectory(GetControlText(st->outputEdit));

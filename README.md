@@ -20,7 +20,7 @@
 
 </div>
 
-> **Latest Release — [v1.0.22](../../releases/latest):**
+> **Latest Release — [v1.0.23](../../releases/latest):**
 > Features locked **60 FPS** GPU encoding, silent-to-recording start/stop chimes, built-in **Clean Mic** (noise gate + auto-leveler), **Auto-Stop** timers (`30–120 sec`) & Discord file-size limits (`20 MB` / `25 MB` / `50 MB` / `100 MB` / `1 GB`), default **80% Quality • HEVC • MP4** with instant `+faststart` seeking, and full DXGI cursor capture.
 
 ---
@@ -66,7 +66,7 @@ Most screen recorders are bloated, confusing to configure, or drop your game FPS
 
 ## Building from Source
 
-- **GitHub Actions (Recommended):** Push a version tag (e.g. `v1.0.22`) and `.github/workflows/release.yml` automatically compiles `RecBai.exe` with FFmpeg + AMD AMF and publishes `RecBai-win64.zip`.
+- **GitHub Actions (Recommended):** Push a version tag (e.g. `v1.0.23`) and `.github/workflows/release.yml` automatically compiles `RecBai.exe` with FFmpeg + AMD AMF and publishes `RecBai-win64.zip`.
 - **Local Build (Windows 10/11 x64 + Visual Studio + CMake + vcpkg):** Run **`build.bat`** or configure with `-DFR_USE_FFMPEG=ON`.
 
 ---

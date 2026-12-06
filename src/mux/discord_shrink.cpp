@@ -2,6 +2,9 @@
 #include "util/logger.h"
 
 #include <Windows.h>
+#include <initguid.h>
+#include <strmif.h>
+#include <codecapi.h>
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfidl.h>
@@ -13,6 +16,9 @@
 
 namespace fr {
 namespace {
+
+constexpr uint64_t kDiscord20MbBytes = 20ULL * 1024ULL * 1024ULL;
+constexpr uint64_t kDiscordSkipBytes = 19800ULL * 1024ULL;
 
 uint64_t GetFileSizeBytes(const std::wstring& path) {
     WIN32_FILE_ATTRIBUTE_DATA fad{};
@@ -26,37 +32,35 @@ std::wstring MakeDiscordOutputPath(const std::wstring& inputPath) {
     const size_t dot = inputPath.find_last_of(L'.');
     const size_t slash = inputPath.find_last_of(L"\\/");
     if (dot != std::wstring::npos && (slash == std::wstring::npos || dot > slash)) {
-        return inputPath.substr(0, dot) + L"_Discord.mp4";
+        return inputPath.substr(0, dot) + L"_Discord20MB.mp4";
     }
-    return inputPath + L"_Discord.mp4";
+    return inputPath + L"_Discord20MB.mp4";
 }
 
 }  // namespace
 
-ShrinkResult ShrinkVideoForDiscord(const std::wstring& inputPath, uint64_t targetMaxBytes) {
+ShrinkResult ShrinkVideoForDiscord20Mb(const std::wstring& inputPath) {
     ShrinkResult res{};
     if (inputPath.empty()) {
-        res.message = L"No recent recording to shrink.";
+        res.message = L"No video selected to shrink.";
         return res;
     }
 
     const uint64_t origBytes = GetFileSizeBytes(inputPath);
     if (origBytes == 0) {
-        res.message = L"Recording file not found.";
+        res.message = L"Video file not found.";
         return res;
     }
 
-    // If file is already under 24 MB, target 9.5 MB (free Discord 10 MB tier).
-    uint64_t budgetBytes = targetMaxBytes;
-    if (origBytes <= budgetBytes) {
-        budgetBytes = 9500ULL * 1024ULL;
-        if (origBytes <= budgetBytes) {
-            res.ok = true;
-            res.outputPath = inputPath;
-            res.outputBytes = origBytes;
-            res.message = L"Already compact (< 9.5 MB) — ready for Discord!";
-            return res;
-        }
+    if (origBytes <= kDiscordSkipBytes) {
+        res.ok = true;
+        res.outputPath = inputPath;
+        res.outputBytes = origBytes;
+        wchar_t msg[128]{};
+        std::swprintf(msg, 128, L"Already under 20 MB (%.2f MB) — ready for Discord!",
+                      static_cast<double>(origBytes) / (1024.0 * 1024.0));
+        res.message = msg;
+        return res;
     }
 
     const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -84,11 +88,10 @@ ShrinkResult ShrinkVideoForDiscord(const std::wstring& inputPath, uint64_t targe
     Microsoft::WRL::ComPtr<IMFSourceReader> reader;
     HRESULT hr = MFCreateSourceReaderFromURL(inputPath.c_str(), readerAttrs.Get(), &reader);
     if (FAILED(hr) || !reader) {
-        res.message = L"Could not open recording for shrinking.";
+        res.message = L"Could not open video for shrinking.";
         return finish();
     }
 
-    // Query duration in 100-ns units
     double durationSec = 10.0;
     PROPVARIANT durVar{};
     PropVariantInit(&durVar);
@@ -102,51 +105,17 @@ ShrinkResult ShrinkVideoForDiscord(const std::wstring& inputPath, uint64_t targe
     PropVariantClear(&durVar);
     durationSec = std::max(1.0, durationSec);
 
-    // Inspect native video stream
     Microsoft::WRL::ComPtr<IMFMediaType> nativeVidType;
     hr = reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &nativeVidType);
     if (FAILED(hr) || !nativeVidType) {
-        res.message = L"No video track found in recording.";
+        res.message = L"No video track found.";
         return finish();
     }
 
-    UINT32 srcW = 1280, srcH = 720, fpsNum = 60, fpsDen = 1;
+    UINT32 srcW = 1920, srcH = 1080, fpsNum = 60, fpsDen = 1;
     MFGetAttributeSize(nativeVidType.Get(), MF_MT_FRAME_SIZE, &srcW, &srcH);
     MFGetAttributeRatio(nativeVidType.Get(), MF_MT_FRAME_RATE, &fpsNum, &fpsDen);
-    if (fpsNum == 0 || fpsDen == 0) {
-        fpsNum = 30;
-        fpsDen = 1;
-    }
-
-    // Scale down to 720p max for ultra-compact Discord sharing if original is larger.
-    UINT32 outW = srcW;
-    UINT32 outH = srcH;
-    if (outH > 720u) {
-        outW = ((srcW * 720u) / std::max(1u, srcH)) & ~1u;
-        outH = 720u;
-    }
-    outW = std::max(2u, outW & ~1u);
-    outH = std::max(2u, outH & ~1u);
-
-    // Request NV12 decoded video from reader
-    Microsoft::WRL::ComPtr<IMFMediaType> decVidType;
-    MFCreateMediaType(&decVidType);
-    decVidType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-    decVidType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
-    MFSetAttributeSize(decVidType.Get(), MF_MT_FRAME_SIZE, outW, outH);
-    hr = reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, decVidType.Get());
-    if (FAILED(hr)) {
-        // Fallback: keep original dimensions
-        outW = srcW & ~1u;
-        outH = srcH & ~1u;
-        MFSetAttributeSize(decVidType.Get(), MF_MT_FRAME_SIZE, outW, outH);
-        hr = reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, decVidType.Get());
-        if (FAILED(hr)) {
-            res.message = L"Failed to decode video stream.";
-            return finish();
-        }
-    }
-    reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &decVidType);
+    const uint32_t srcFps = (fpsNum > 0 && fpsDen > 0) ? std::max(1u, fpsNum / fpsDen) : 60u;
 
     // Check optional audio stream
     bool hasAudio = false;
@@ -167,11 +136,28 @@ ShrinkResult ShrinkVideoForDiscord(const std::wstring& inputPath, uint64_t targe
         }
     }
 
-    // Calculate exact video bitrate with ~8% container headroom so output fits cleanly under budgetBytes.
-    const uint32_t audioBps = hasAudio ? 96000u : 0u;
-    const double totalBps = (static_cast<double>(budgetBytes) * 8.0 * 0.92) / durationSec;
-    const uint32_t videoBps = static_cast<uint32_t>(
-        std::clamp(totalBps - static_cast<double>(audioBps), 350'000.0, 10'000'000.0));
+    const DiscordShrinkPlan plan = ComputeDiscord20MbPlan(srcW, srcH, srcFps, durationSec, hasAudio, kDiscord20MbBytes);
+    uint32_t outW = plan.outWidth;
+    uint32_t outH = plan.outHeight;
+
+    // Request NV12 decoded & hardware-scaled video from reader
+    Microsoft::WRL::ComPtr<IMFMediaType> decVidType;
+    MFCreateMediaType(&decVidType);
+    decVidType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+    decVidType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
+    MFSetAttributeSize(decVidType.Get(), MF_MT_FRAME_SIZE, outW, outH);
+    hr = reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, decVidType.Get());
+    if (FAILED(hr)) {
+        outW = std::max(2u, srcW & ~1u);
+        outH = std::max(2u, srcH & ~1u);
+        MFSetAttributeSize(decVidType.Get(), MF_MT_FRAME_SIZE, outW, outH);
+        hr = reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, decVidType.Get());
+        if (FAILED(hr)) {
+            res.message = L"Failed to decode video stream.";
+            return finish();
+        }
+    }
+    reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &decVidType);
 
     const std::wstring outPath = MakeDiscordOutputPath(inputPath);
 
@@ -185,19 +171,20 @@ ShrinkResult ShrinkVideoForDiscord(const std::wstring& inputPath, uint64_t targe
     Microsoft::WRL::ComPtr<IMFSinkWriter> sinkWriter;
     hr = MFCreateSinkWriterFromURL(outPath.c_str(), nullptr, writerAttrs.Get(), &sinkWriter);
     if (FAILED(hr) || !sinkWriter) {
-        res.message = L"Could not create Discord MP4 output.";
+        res.message = L"Could not create 20 MB Discord MP4.";
         return finish();
     }
 
-    // Configure compact H.264 output (universal Discord playback on web, mobile & desktop)
+    // HandBrake-grade H.264 High Profile output for maximum sharpness per MB & universal Discord playback
     Microsoft::WRL::ComPtr<IMFMediaType> outVidType;
     MFCreateMediaType(&outVidType);
     outVidType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
     outVidType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
-    outVidType->SetUINT32(MF_MT_AVG_BITRATE, videoBps);
+    outVidType->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High);
+    outVidType->SetUINT32(MF_MT_AVG_BITRATE, plan.videoBps);
     outVidType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
     MFSetAttributeSize(outVidType.Get(), MF_MT_FRAME_SIZE, outW, outH);
-    MFSetAttributeRatio(outVidType.Get(), MF_MT_FRAME_RATE, fpsNum, fpsDen);
+    MFSetAttributeRatio(outVidType.Get(), MF_MT_FRAME_RATE, plan.outFps, 1);
     MFSetAttributeRatio(outVidType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
 
     DWORD outVidIdx = 0;
@@ -206,8 +193,41 @@ ShrinkResult ShrinkVideoForDiscord(const std::wstring& inputPath, uint64_t targe
         hr = sinkWriter->SetInputMediaType(outVidIdx, decVidType.Get(), nullptr);
     }
     if (FAILED(hr)) {
-        res.message = L"Failed to configure compact video encoder.";
+        res.message = L"Failed to configure Discord H.264 encoder.";
         return finish();
+    }
+
+    // Apply HandBrake-style encoder tuning via ICodecAPI (Constrained VBR + CABAC + 2 B-frames + High Quality)
+    Microsoft::WRL::ComPtr<ICodecAPI> codecApi;
+    if (SUCCEEDED(sinkWriter->GetServiceForStream(outVidIdx, GUID_NULL, IID_PPV_ARGS(&codecApi))) && codecApi) {
+        VARIANT v{};
+        v.vt = VT_UI4;
+        v.ulVal = eAVEncCommonRateControlMode_PeakConstrainedVBR;
+        codecApi->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v);
+
+        v.vt = VT_UI4;
+        v.ulVal = plan.videoBps;
+        codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &v);
+
+        v.vt = VT_UI4;
+        v.ulVal = plan.peakVideoBps;
+        codecApi->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &v);
+
+        v.vt = VT_BOOL;
+        v.boolVal = VARIANT_TRUE;
+        codecApi->SetValue(&CODECAPI_AVEncH264CABACEnable, &v);
+
+        v.vt = VT_UI4;
+        v.ulVal = 2;
+        codecApi->SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &v);
+
+        v.vt = VT_UI4;
+        v.ulVal = plan.outFps * 3u;
+        codecApi->SetValue(&CODECAPI_AVEncMPVGOPSize, &v);
+
+        v.vt = VT_UI4;
+        v.ulVal = 85;  // Prioritize compression quality over speed
+        codecApi->SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &v);
     }
 
     DWORD outAudIdx = 0;
@@ -219,10 +239,10 @@ ShrinkResult ShrinkVideoForDiscord(const std::wstring& inputPath, uint64_t targe
         outAudType->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
         outAudType->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000);
         outAudType->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 2);
-        outAudType->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, audioBps / 8u);
+        outAudType->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, plan.audioBps / 8u);
         if (SUCCEEDED(sinkWriter->AddStream(outAudType.Get(), &outAudIdx)) &&
             SUCCEEDED(sinkWriter->SetInputMediaType(outAudIdx, decAudType.Get(), nullptr))) {
-            // Audio stream ready
+            // Audio stream configured
         } else {
             hasAudio = false;
         }
@@ -230,15 +250,18 @@ ShrinkResult ShrinkVideoForDiscord(const std::wstring& inputPath, uint64_t targe
 
     hr = sinkWriter->BeginWriting();
     if (FAILED(hr)) {
-        res.message = L"Failed to start Discord transcode.";
+        res.message = L"Failed to start 20 MB Discord shrink.";
         return finish();
     }
 
-    // Pump video & audio samples interleaved by timestamp so RAM stays low even on long recordings.
+    // Timestamp-interleaved pump with clean frame-rate decimation when downstepping FPS (e.g. 60->30fps).
+    const LONGLONG minVidStep100ns = (10'000'000LL / static_cast<LONGLONG>(std::max(1u, plan.outFps))) * 85LL / 100LL;
     bool vidDone = false;
     bool audDone = !hasAudio;
     LONGLONG lastVidTs = 0;
+    LONGLONG lastWrittenVidTs = -1;
     LONGLONG lastAudTs = 0;
+
     while (!vidDone || !audDone) {
         const bool pullVideo = !vidDone && (audDone || lastVidTs <= lastAudTs);
         DWORD flags = 0;
@@ -250,7 +273,10 @@ ShrinkResult ShrinkVideoForDiscord(const std::wstring& inputPath, uint64_t targe
                 vidDone = true;
             } else if (sample) {
                 lastVidTs = ts;
-                sinkWriter->WriteSample(outVidIdx, sample.Get());
+                if (lastWrittenVidTs < 0 || (ts - lastWrittenVidTs) >= minVidStep100ns) {
+                    lastWrittenVidTs = ts;
+                    sinkWriter->WriteSample(outVidIdx, sample.Get());
+                }
             }
         } else {
             hr = reader->ReadSample(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, nullptr, &flags, &ts, &sample);
@@ -265,7 +291,7 @@ ShrinkResult ShrinkVideoForDiscord(const std::wstring& inputPath, uint64_t targe
 
     hr = sinkWriter->Finalize();
     if (FAILED(hr)) {
-        res.message = L"Failed to finalize Discord MP4.";
+        res.message = L"Failed to finalize 20 MB Discord MP4.";
         return finish();
     }
 
@@ -273,8 +299,9 @@ ShrinkResult ShrinkVideoForDiscord(const std::wstring& inputPath, uint64_t targe
     res.outputPath = outPath;
     res.outputBytes = GetFileSizeBytes(outPath);
     wchar_t msg[256]{};
-    std::swprintf(msg, 256, L"Discord MP4 ready (%.2f MB)!",
-                  static_cast<double>(res.outputBytes) / (1024.0 * 1024.0));
+    std::swprintf(msg, 256, L"Discord 20MB ready: %.2f MB (%ux%u @ %u FPS)",
+                  static_cast<double>(res.outputBytes) / (1024.0 * 1024.0),
+                  outW, outH, plan.outFps);
     res.message = msg;
     return finish();
 }
