@@ -187,7 +187,13 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     encCfg.fpsDen = 1;
     encCfg.gopSeconds = 3u;  // 3-second closed-GOP IDR interval: smaller files + instant +faststart seeking
     encCfg.rateControl = config.rateControl;
-    encCfg.bitrateKbps = std::max(500u, config.bitrateKbps);
+    // Compute smart resolution/FPS-scaled peak bitrate cap for QVBR (caps noisy spikes without softening normal frames).
+    const double pixelScale = (static_cast<double>(encCfg.width) * static_cast<double>(encCfg.height)) / (1920.0 * 1080.0);
+    const double fpsScale = static_cast<double>(encCfg.fpsNum) / 60.0;
+    const double codecBaseKbps = (config.codec == VideoCodec::HEVC || config.codec == VideoCodec::AV1) ? 11000.0 : 15000.0;
+    const uint32_t smartCapKbps = static_cast<uint32_t>(
+        std::clamp(codecBaseKbps * std::max(0.35, pixelScale) * std::max(0.60, fpsScale), 2500.0, 35000.0));
+    encCfg.bitrateKbps = (config.rateControl == RateControlMode::QVBR) ? smartCapKbps : std::max(500u, config.bitrateKbps);
     encCfg.qp = std::clamp(config.qp, 16u, 38u);
     encCfg.codec = config.codec;
     encCfg.lowLatency = false;  // High-efficiency local recording (better compression at same sharpness)

@@ -151,44 +151,66 @@ void AsyncWriter::WriterLoop() {
     size_t audioFifoOffset = 0;
 
     if (config_.enableAudio && config_.audio.sampleRate > 0) {
-        const AVCodec* aac = avcodec_find_encoder(AV_CODEC_ID_AAC);
-        if (aac) {
-            audioCtx = avcodec_alloc_context3(aac);
-            if (audioCtx) {
+        // Use ultra-compact Opus for MKV at 48 kHz when available; always use universal AAC for MP4 or fallback.
+        const bool wantOpus = EndsWithInsensitive(config_.outputPath, ".mkv") &&
+                              config_.audio.sampleRate == 48000u &&
+                              audioChannels <= 2;
+        const AVCodec* audioCodec = wantOpus ? avcodec_find_encoder(AV_CODEC_ID_OPUS) : nullptr;
+        bool usingOpus = (audioCodec != nullptr);
+        if (!audioCodec) {
+            audioCodec = avcodec_find_encoder(AV_CODEC_ID_AAC);
+            usingOpus = false;
+        }
+        if (audioCodec) {
+            auto openAudioCodec = [&](const AVCodec* codec, bool isOpus) -> bool {
+                audioCtx = avcodec_alloc_context3(codec);
+                if (!audioCtx) return false;
                 audioCtx->sample_rate = static_cast<int>(config_.audio.sampleRate);
                 av_channel_layout_default(&audioCtx->ch_layout, audioChannels);
                 audioCtx->sample_fmt = AV_SAMPLE_FMT_FLTP;
                 const int64_t targetAudioBps =
                     static_cast<int64_t>(std::clamp(config_.audioBitrateKbps, 32u, 320u)) * 1000LL;
-                audioCtx->bit_rate = targetAudioBps;
-                audioCtx->rc_max_rate = (targetAudioBps * 115LL) / 100LL;
-                audioCtx->rc_buffer_size = static_cast<int>(targetAudioBps);
+                audioCtx->bit_rate = isOpus ? std::min<int64_t>(targetAudioBps, 128000LL) : targetAudioBps;
+                if (!isOpus) {
+                    audioCtx->rc_max_rate = (targetAudioBps * 115LL) / 100LL;
+                    audioCtx->rc_buffer_size = static_cast<int>(targetAudioBps);
+                }
                 audioCtx->time_base = AVRational{1, audioCtx->sample_rate};
                 if (fmtCtx->oformat->flags & AVFMT_GLOBALHEADER) {
                     audioCtx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
                 }
-                ret = avcodec_open2(audioCtx, aac, nullptr);
-                if (ret >= 0) {
-                    audioStream = avformat_new_stream(fmtCtx, nullptr);
-                    if (audioStream &&
-                        avcodec_parameters_from_context(audioStream->codecpar, audioCtx) >= 0) {
-                        audioStream->time_base = audioCtx->time_base;
-                        audioFrame = av_frame_alloc();
-                        audioFrame->nb_samples = audioCtx->frame_size > 0 ? audioCtx->frame_size : 1024;
-                        audioFrame->format = audioCtx->sample_fmt;
-                        av_channel_layout_copy(&audioFrame->ch_layout, &audioCtx->ch_layout);
-                        audioFrame->sample_rate = audioCtx->sample_rate;
-                        av_frame_get_buffer(audioFrame, 0);
-                        audioFifo.resize(static_cast<size_t>(audioChannels));
-                        LogLine("INFO", "AsyncWriter: AAC audio ready (%d Hz, %d ch, %u kbps).",
-                                audioCtx->sample_rate, audioChannels, config_.audioBitrateKbps);
-                    } else {
-                        avcodec_free_context(&audioCtx);
-                        audioStream = nullptr;
-                    }
-                } else {
-                    LogLine("WARN", "AsyncWriter: avcodec_open2(AAC) failed (%s).", FfmpegErrStr(ret).c_str());
+                if (avcodec_open2(audioCtx, codec, nullptr) < 0) {
                     avcodec_free_context(&audioCtx);
+                    return false;
+                }
+                return true;
+            };
+
+            bool opened = openAudioCodec(audioCodec, usingOpus);
+            if (!opened && usingOpus) {
+                usingOpus = false;
+                audioCodec = avcodec_find_encoder(AV_CODEC_ID_AAC);
+                if (audioCodec) opened = openAudioCodec(audioCodec, false);
+            }
+
+            if (opened && audioCtx) {
+                audioStream = avformat_new_stream(fmtCtx, nullptr);
+                if (audioStream &&
+                    avcodec_parameters_from_context(audioStream->codecpar, audioCtx) >= 0) {
+                    audioStream->time_base = audioCtx->time_base;
+                    audioFrame = av_frame_alloc();
+                    audioFrame->nb_samples = audioCtx->frame_size > 0 ? audioCtx->frame_size : (usingOpus ? 960 : 1024);
+                    audioFrame->format = audioCtx->sample_fmt;
+                    av_channel_layout_copy(&audioFrame->ch_layout, &audioCtx->ch_layout);
+                    audioFrame->sample_rate = audioCtx->sample_rate;
+                    av_frame_get_buffer(audioFrame, 0);
+                    audioFifo.resize(static_cast<size_t>(audioChannels));
+                    LogLine("INFO", "AsyncWriter: %s audio ready (%d Hz, %d ch, %u kbps).",
+                            usingOpus ? "Opus" : "AAC",
+                            audioCtx->sample_rate, audioChannels, config_.audioBitrateKbps);
+                } else {
+                    avcodec_free_context(&audioCtx);
+                    audioStream = nullptr;
                 }
             }
         }
@@ -267,17 +289,22 @@ void AsyncWriter::WriterLoop() {
         std::memcpy(avPkt->data, pkt.data.data(), pkt.data.size());
         avPkt->stream_index = videoStream->index;
 
-        int64_t scaledPts = av_rescale_q(relPts, AVRational{1, 1'000'000}, videoStream->time_base);
-        if (scaledPts <= lastVideoPts) {
-            scaledPts = lastVideoPts + 1;
-        }
-        lastVideoPts = scaledPts;
-
         const int64_t nominalDur = std::max<int64_t>(
             1, av_rescale_q(1'000'000LL / static_cast<int64_t>(std::max(1u, config_.video.fpsNum)),
                             AVRational{1, 1'000'000}, videoStream->time_base));
+        int64_t scaledPts = av_rescale_q(relPts, AVRational{1, 1'000'000}, videoStream->time_base);
+        // Handle out-of-order B-frame PTS cleanly while keeping strictly monotonic DTS (pts >= dts).
+        int64_t scaledDts = scaledPts;
+        if (lastVideoPts >= 0 && scaledDts <= lastVideoPts) {
+            scaledDts = lastVideoPts + 1;
+        }
+        if (scaledPts < scaledDts) {
+            scaledPts = scaledDts;
+        }
+        lastVideoPts = scaledDts;
+
         avPkt->pts = scaledPts;
-        avPkt->dts = scaledPts;
+        avPkt->dts = scaledDts;
         avPkt->duration = nominalDur;
         if (isTrueKey) {
             avPkt->flags |= AV_PKT_FLAG_KEY;

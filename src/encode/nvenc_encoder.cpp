@@ -110,9 +110,15 @@ bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) 
     }
 
     NV_ENC_CONFIG encCfg = presetCfg.presetCfg;
-    if (config_.rateControl == RateControlMode::CQP) {
+    const uint32_t qp = std::clamp(config_.qp, 16u, 38u);
+    if (config_.rateControl == RateControlMode::QVBR) {
+        encCfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_VBR;
+        encCfg.rcParams.targetQuality = static_cast<uint8_t>(
+            (config_.codec == VideoCodec::HEVC) ? std::min(40u, qp + 1u) : qp);
+        encCfg.rcParams.averageBitRate = 0;
+        encCfg.rcParams.maxBitRate = (config_.bitrateKbps * 1250u);
+    } else if (config_.rateControl == RateControlMode::CQP) {
         encCfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CONSTQP;
-        const uint32_t qp = std::clamp(config_.qp, 16u, 38u);
         if (config_.codec == VideoCodec::HEVC) {
             encCfg.rcParams.constQP.qpIntra = std::max(15u, qp - 1u);
             encCfg.rcParams.constQP.qpInterP = std::min(40u, qp + 2u);
@@ -131,7 +137,7 @@ bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) 
     encCfg.rcParams.enableAQ = 1;
     encCfg.rcParams.aqStrength = 8;
     encCfg.rcParams.enableTemporalAQ = 1;
-    encCfg.frameIntervalP = 1;
+    encCfg.frameIntervalP = 3;  // 2 B-frames on supported NVIDIA GPUs (fallback to 1 if unsupported)
 
     NV_ENC_INITIALIZE_PARAMS initParams{};
     initParams.version = NV_ENC_INITIALIZE_PARAMS_VER;
@@ -148,7 +154,10 @@ bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) 
     initParams.encodeConfig = &encCfg;
 
     if (api.fn.nvEncInitializeEncoder(encoder_, &initParams) != NV_ENC_SUCCESS) {
-        return false;
+        encCfg.frameIntervalP = 1;
+        if (api.fn.nvEncInitializeEncoder(encoder_, &initParams) != NV_ENC_SUCCESS) {
+            return false;
+        }
     }
 
     NV_ENC_CREATE_BITSTREAM_BUFFER bsParams{};

@@ -115,7 +115,7 @@ bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     Microsoft::WRL::ComPtr<ICodecAPI> codecApi;
     if (SUCCEEDED(encoder_.As(&codecApi))) {
         VARIANT var{};
-        if (config_.rateControl == RateControlMode::CQP) {
+        if (config_.rateControl == RateControlMode::CQP || config_.rateControl == RateControlMode::QVBR) {
             var.vt = VT_UI4;
             var.ulVal = eAVEncCommonRateControlMode_Quality;
             codecApi->SetValue(&CODECAPI_AVEncCommonRateControlMode, &var);

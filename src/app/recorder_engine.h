@@ -36,7 +36,7 @@ struct RecorderConfig {
     uint32_t outWidth = 0;
     uint32_t outHeight = 0;
     uint32_t fps = 60;
-    RateControlMode rateControl = RateControlMode::CQP;
+    RateControlMode rateControl = RateControlMode::QVBR;
     uint32_t bitrateKbps = 15000;
     uint32_t qp = 21;
     VideoCodec codec = VideoCodec::HEVC;

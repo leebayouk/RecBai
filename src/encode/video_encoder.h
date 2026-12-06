@@ -22,6 +22,7 @@ enum class VideoCodec {
 enum class RateControlMode {
     VBR,
     CQP,
+    QVBR,
 };
 
 struct EncodeConfig {
@@ -30,7 +31,7 @@ struct EncodeConfig {
     uint32_t fpsNum = 60;
     uint32_t fpsDen = 1;
     uint32_t gopSeconds = 4;  // 4s for normal recording (better quality/size), 2s for Replay Buffer
-    RateControlMode rateControl = RateControlMode::CQP;
+    RateControlMode rateControl = RateControlMode::QVBR;
     uint32_t bitrateKbps = 15000;
     uint32_t qp = 21;
     VideoCodec codec = VideoCodec::HEVC;

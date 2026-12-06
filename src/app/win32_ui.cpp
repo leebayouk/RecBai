@@ -3,6 +3,7 @@
 #include "app/settings.h"
 #include "app/updater.h"
 #include "app/version.h"
+#include "mux/discord_shrink.h"
 #include "util/window_finder.h"
 
 #include <commctrl.h>
@@ -28,6 +29,7 @@ namespace {
 constexpr UINT kWmTrayIcon = WM_APP + 1;
 constexpr UINT kWmUpdateStatus = WM_APP + 2;
 constexpr UINT kWmApplyUpdateExit = WM_APP + 3;
+constexpr UINT kWmShrinkDone = WM_APP + 4;
 constexpr UINT_PTR kStatsTimerId = 1;
 
 constexpr int kHotkeyIdRecord = 1001;
@@ -77,6 +79,7 @@ enum ControlId : int {
     kIdRecordBtn = 114,
     kIdPauseBtn = 115,
     kIdOpenDirBtn = 116,
+    kIdShrinkBtn = 140,
     kIdToggleAdvBtn = 117,
     kIdStatusLabel = 118,
     // Advanced panel
@@ -142,6 +145,7 @@ struct UiState {
     HWND recordBtn = nullptr;
     HWND pauseBtn = nullptr;
     HWND openDirBtn = nullptr;
+    HWND shrinkBtn = nullptr;
     HWND toggleAdvBtn = nullptr;
     HWND statusLabel = nullptr;
 
@@ -179,6 +183,12 @@ struct UiState {
     std::string pendingUpdateVersion;
     std::wstring updateBanner;
     std::mutex updateMutex;
+
+    std::wstring lastRecordedFile;
+    std::atomic<bool> shrinkBusy{false};
+    std::thread shrinkThread;
+    std::wstring shrinkBanner;
+    std::mutex shrinkMutex;
 };
 
 // Bandicam-style 10%..100% quality curve mapped to hardware CQP (lower QP = sharper, higher = smaller).
@@ -645,15 +655,15 @@ void ApplyVideoQualityPresetToUi(UiState& st, int preset) {
     if (preset < 0 || preset > 3) return;
     st.updatingControls = true;
 
-    int resIdx = 0, fpsIdx = 1, pct = 80;
+    int resIdx = 0, fpsIdx = 2, pct = 80;
     if (preset == 0) {         // Low (Tiny File: 720p, 30 FPS, 45%)
-        resIdx = 2; fpsIdx = 0; pct = 45;
-    } else if (preset == 1) {  // Medium (Balanced: 1080p, 60 FPS, 65%)
-        resIdx = 1; fpsIdx = 1; pct = 65;
+        resIdx = 3; fpsIdx = 0; pct = 45;
+    } else if (preset == 1) {  // Medium (Balanced: 900p Tiny, 60 FPS, 65%)
+        resIdx = 2; fpsIdx = 2; pct = 65;
     } else if (preset == 2) {  // High (Sharp & Small: Native, 60 FPS, 80%)
-        resIdx = 0; fpsIdx = 1; pct = 80;
+        resIdx = 0; fpsIdx = 2; pct = 80;
     } else if (preset == 3) {  // Ultra (Near-Lossless: Native, 60 FPS, 100%)
-        resIdx = 0; fpsIdx = 1; pct = 100;
+        resIdx = 0; fpsIdx = 2; pct = 100;
     }
 
     SendMessageW(st.resCombo, CB_SETCURSEL, resIdx, 0);
@@ -783,6 +793,7 @@ void UpdateControlEnabledState(UiState& st, bool recording) {
     EnableWindow(st.browseBtn, !recording);
 
     EnableWindow(st.pauseBtn, recording);
+    EnableWindow(st.shrinkBtn, !recording && !st.lastRecordedFile.empty() && !st.shrinkBusy.load(std::memory_order_acquire));
 
     RefreshButtonLabels(st, recording, st.engine.IsPaused());
 }
@@ -933,13 +944,17 @@ void ToggleRecording(UiState& st) {
     if (st.settings.resolution == 1) {
         cfg.outWidth = 1920; cfg.outHeight = 1080;
     } else if (st.settings.resolution == 2) {
-        cfg.outWidth = 1280; cfg.outHeight = 720;
+        cfg.outWidth = 1600; cfg.outHeight = 900;
     } else if (st.settings.resolution == 3) {
+        cfg.outWidth = 1280; cfg.outHeight = 720;
+    } else if (st.settings.resolution == 4) {
         cfg.outWidth = 854;  cfg.outHeight = 480;
     }
 
-    cfg.fps = (st.settings.fpsIndex == 0) ? 30u : (st.settings.fpsIndex == 2) ? 120u : 60u;
-    cfg.rateControl = RateControlMode::CQP;
+    cfg.fps = (st.settings.fpsIndex == 0) ? 30u
+            : (st.settings.fpsIndex == 1) ? 48u
+            : (st.settings.fpsIndex == 3) ? 120u : 60u;
+    cfg.rateControl = RateControlMode::QVBR;
     cfg.qp = QualityPercentToQp(st.settings.qualityPercent);
     cfg.bitrateKbps = 15000;
 
@@ -959,9 +974,10 @@ void ToggleRecording(UiState& st) {
         case 3: cfg.autoStopSeconds = 90u; break;
         case 4: cfg.autoStopSeconds = 120u; break;
         case 5: cfg.autoStopBytes = 20ULL * 1024ULL * 1024ULL; break;
-        case 6: cfg.autoStopBytes = 50ULL * 1024ULL * 1024ULL; break;
-        case 7: cfg.autoStopBytes = 100ULL * 1024ULL * 1024ULL; break;
-        case 8: cfg.autoStopBytes = 1024ULL * 1024ULL * 1024ULL; break;
+        case 6: cfg.autoStopBytes = 25ULL * 1024ULL * 1024ULL; break;
+        case 7: cfg.autoStopBytes = 50ULL * 1024ULL * 1024ULL; break;
+        case 8: cfg.autoStopBytes = 100ULL * 1024ULL * 1024ULL; break;
+        case 9: cfg.autoStopBytes = 1024ULL * 1024ULL * 1024ULL; break;
         default: break;
     }
 
@@ -978,6 +994,7 @@ void ToggleRecording(UiState& st) {
     PlayCueBeepSync(st.settings.audioCue, 880, 75);
 
     if (st.engine.Start(cfg)) {
+        st.lastRecordedFile = outW;
         st.wasRecording = true;
         SetTimer(st.hwnd, kStatsTimerId, 100, nullptr);
         UpdateControlEnabledState(st, true);
@@ -1383,10 +1400,11 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     UpdateVolumeLabels(st);
 
     // ===== PRIMARY ACTION BAR =====
-    st.recordBtn = makeOwnerButton(L"● Start Recording (F9)", 16, 334, 194, 38, kIdRecordBtn);
-    st.pauseBtn = makeOwnerButton(L"Pause (F10)", 218, 334, 100, 38, kIdPauseBtn);
-    st.openDirBtn = makeOwnerButton(L"Videos", 326, 334, 72, 38, kIdOpenDirBtn);
-    st.toggleAdvBtn = makeOwnerButton(L"More ▾", 406, 334, 86, 38, kIdToggleAdvBtn);
+    st.recordBtn = makeOwnerButton(L"● Start Recording (F9)", 16, 334, 178, 38, kIdRecordBtn);
+    st.pauseBtn = makeOwnerButton(L"Pause (F10)", 200, 334, 86, 38, kIdPauseBtn);
+    st.shrinkBtn = makeOwnerButton(L"Shrink", 292, 334, 60, 38, kIdShrinkBtn);
+    st.openDirBtn = makeOwnerButton(L"Videos", 358, 334, 62, 38, kIdOpenDirBtn);
+    st.toggleAdvBtn = makeOwnerButton(L"More ▾", 426, 334, 66, 38, kIdToggleAdvBtn);
 
     st.statusLabel = makeLabel(L"Ready — Videos save automatically to Videos\\RecBai.", 18, 378, 474, 20, kIdStatusLabel, st.smallFont);
 
@@ -1403,13 +1421,15 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     st.resCombo = makeCombo(248, 410, 114, 120, kIdResCombo, true);
     SendMessageW(st.resCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Original"));
     SendMessageW(st.resCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"1080p HD"));
+    SendMessageW(st.resCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"900p Tiny"));
     SendMessageW(st.resCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"720p HD"));
     SendMessageW(st.resCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"480p Small"));
     SendMessageW(st.resCombo, CB_SETCURSEL, st.settings.resolution, 0);
 
     makeLabel(L"FPS:", 372, 410, 30, 24, 0, nullptr, true);
-    st.fpsCombo = makeCombo(406, 410, 72, 100, kIdFpsCombo, true);
+    st.fpsCombo = makeCombo(406, 410, 72, 120, kIdFpsCombo, true);
     SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"30"));
+    SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"48"));
     SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"60"));
     SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"120"));
     SendMessageW(st.fpsCombo, CB_SETCURSEL, st.settings.fpsIndex, 0);
@@ -1421,13 +1441,14 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     UpdateQualityLabel(st);
 
     makeLabel(L"Auto-Stop:", 274, 444, 68, 24, 0, nullptr, true);
-    st.autoStopCombo = makeCombo(346, 444, 132, 220, kIdAutoStopCombo, true);
+    st.autoStopCombo = makeCombo(346, 444, 132, 240, kIdAutoStopCombo, true);
     SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Off"));
     SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"30 sec"));
     SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"60 sec"));
     SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"90 sec"));
     SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"120 sec"));
     SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"20 MB (Discord)"));
+    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"25 MB (Discord)"));
     SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"50 MB (Discord)"));
     SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"100 MB (Discord)"));
     SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"1 GB (Discord)"));
@@ -1618,6 +1639,25 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             } else if (id == kIdToggleAdvBtn && code == BN_CLICKED) {
                 ApplyAdvancedPanelVisibility(*st, !st->settings.showAdvanced);
                 SaveAppSettings(st->settings);
+            } else if (id == kIdShrinkBtn && code == BN_CLICKED) {
+                if (!st->engine.IsRecording() && !st->lastRecordedFile.empty() &&
+                    !st->shrinkBusy.exchange(true, std::memory_order_acq_rel)) {
+                    if (st->shrinkThread.joinable()) st->shrinkThread.join();
+                    UpdateControlEnabledState(*st, false);
+                    SetWindowTextW(st->statusLabel, L"Shrinking last video for Discord (GPU)...");
+                    const std::wstring targetPath = st->lastRecordedFile;
+                    st->shrinkThread = std::thread([st, targetPath]() {
+                        const ShrinkResult sr = ShrinkVideoForDiscord(targetPath, 24ULL * 1024ULL * 1024ULL);
+                        {
+                            std::lock_guard<std::mutex> lock(st->shrinkMutex);
+                            st->shrinkBanner = sr.message;
+                        }
+                        st->shrinkBusy.store(false, std::memory_order_release);
+                        if (!st->shuttingDown.load(std::memory_order_acquire) && st->hwnd) {
+                            PostMessageW(st->hwnd, kWmShrinkDone, sr.ok ? 1 : 0, 0);
+                        }
+                    });
+                }
             } else if (id == kIdOpenDirBtn && code == BN_CLICKED) {
                 std::wstring dir = ExtractDirectory(GetControlText(st->outputEdit));
                 if (dir.empty()) dir = GetDefaultVideosDir();
@@ -1693,6 +1733,21 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         }
         case kWmApplyUpdateExit: {
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            return 0;
+        }
+        case kWmShrinkDone: {
+            if (st) {
+                std::wstring msg;
+                {
+                    std::lock_guard<std::mutex> lock(st->shrinkMutex);
+                    msg = st->shrinkBanner;
+                }
+                SetWindowTextW(st->statusLabel, msg.c_str());
+                UpdateControlEnabledState(*st, st->engine.IsRecording());
+                if (wParam == 1) {
+                    PlayCueBeepAsync(st->settings.audioCue, 940, 65, true);
+                }
+            }
             return 0;
         }
         case WM_TIMER: {
@@ -1862,6 +1917,7 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow, bool startMinimized) {
 
     state.shuttingDown.store(true, std::memory_order_release);
     JoinUpdateThread(state);
+    if (state.shrinkThread.joinable()) state.shrinkThread.join();
     return static_cast<int>(msg.wParam);
 }
 

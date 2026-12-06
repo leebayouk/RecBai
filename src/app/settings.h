@@ -14,8 +14,8 @@ struct AppSettings {
     bool showAdvanced = false;
 
     int codec = 0;               // 0 = HEVC (Default), 1 = H.264, 2 = AV1
-    int resolution = 0;          // 0 = Native, 1 = 1080p, 2 = 720p, 3 = 480p
-    int fpsIndex = 1;            // 0 = 30, 1 = 60, 2 = 120
+    int resolution = 0;          // 0 = Native, 1 = 1080p, 2 = 900p Tiny, 3 = 720p, 4 = 480p
+    int fpsIndex = 2;            // 0 = 30, 1 = 48, 2 = 60, 3 = 120
     int rateControl = 1;         // 0 = VBR, 1 = CQP (Default)
     uint32_t bitrateKbps = 15000;
     uint32_t qp = 21;
@@ -31,7 +31,7 @@ struct AppSettings {
     bool minimizeOnRecord = false;
     bool launchWithWindows = false;
 
-    int autoStopMode = 0;        // 0=Off, 1=30s, 2=60s, 3=90s, 4=120s, 5=20MB, 6=50MB, 7=100MB, 8=1GB
+    int autoStopMode = 0;        // 0=Off, 1=30s, 2=60s, 3=90s, 4=120s, 5=20MB, 6=25MB, 7=50MB, 8=100MB, 9=1GB
 
 
     UINT hotkeyRecord = VK_F9;

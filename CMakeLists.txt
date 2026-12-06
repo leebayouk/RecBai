@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(RecBai VERSION 1.0.21 LANGUAGES CXX)
+project(RecBai VERSION 1.0.22 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "RecBai targets Windows 10/11 (MSVC x64) with Direct3D 11, DXGI, and Windows.Graphics.Capture.")
@@ -56,6 +56,8 @@ add_executable(RecBai WIN32
     src/mux/nal_utils.h
     src/mux/async_writer.h
     src/mux/async_writer.cpp
+    src/mux/discord_shrink.h
+    src/mux/discord_shrink.cpp
     src/util/clock.h
     src/util/logger.h
     src/util/window_finder.h
