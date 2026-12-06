@@ -3,7 +3,6 @@
 #include "app/settings.h"
 #include "app/updater.h"
 #include "app/version.h"
-#include "mux/discord_shrink.h"
 #include "util/window_finder.h"
 
 #include <commctrl.h>
@@ -29,7 +28,6 @@ namespace {
 constexpr UINT kWmTrayIcon = WM_APP + 1;
 constexpr UINT kWmUpdateStatus = WM_APP + 2;
 constexpr UINT kWmApplyUpdateExit = WM_APP + 3;
-constexpr UINT kWmShrinkDone = WM_APP + 4;
 constexpr UINT_PTR kStatsTimerId = 1;
 
 constexpr int kHotkeyIdRecord = 1001;
@@ -79,7 +77,6 @@ enum ControlId : int {
     kIdRecordBtn = 114,
     kIdPauseBtn = 115,
     kIdOpenDirBtn = 116,
-    kIdShrinkBtn = 140,
     kIdToggleAdvBtn = 117,
     kIdStatusLabel = 118,
     // Advanced panel
@@ -93,8 +90,8 @@ enum ControlId : int {
     kIdMinOnRecCheck = 128,
     kIdStartupCheck = 129,
     kIdAutoStopCombo = 130,
-    kIdHkRecCombo = 134,
-    kIdHkPauseCombo = 135,
+    kIdHkRecBtn = 134,
+    kIdHkPauseBtn = 135,
     kIdOutputEdit = 137,
     kIdBrowseBtn = 138,
 };
@@ -117,7 +114,7 @@ struct UiState {
 
     std::wstring gpuPillText = L"Detecting GPU...";
     std::wstring timerText = L"IDLE  00:00:00";
-    std::wstring telemetryText = L"Ready  •  Press F9 to record";
+    std::wstring telemetryText = L"Ready  •  Press F11 to record";
     float sysPeak = 0.0f;
     float micPeak = 0.0f;
 
@@ -145,7 +142,6 @@ struct UiState {
     HWND recordBtn = nullptr;
     HWND pauseBtn = nullptr;
     HWND openDirBtn = nullptr;
-    HWND shrinkBtn = nullptr;
     HWND toggleAdvBtn = nullptr;
     HWND statusLabel = nullptr;
 
@@ -161,8 +157,9 @@ struct UiState {
     HWND minOnRecCheck = nullptr;
     HWND startupCheck = nullptr;
     HWND autoStopCombo = nullptr;
-    HWND hkRecCombo = nullptr;
-    HWND hkPauseCombo = nullptr;
+    HWND hkRecBtn = nullptr;
+    HWND hkPauseBtn = nullptr;
+    int listeningHotkey = 0;  // 0 = none, 1 = capturing Rec Key, 2 = capturing Pause Key
     HWND outputEdit = nullptr;
     HWND browseBtn = nullptr;
 
@@ -183,12 +180,6 @@ struct UiState {
     std::string pendingUpdateVersion;
     std::wstring updateBanner;
     std::mutex updateMutex;
-
-    std::wstring lastRecordedFile;
-    std::atomic<bool> shrinkBusy{false};
-    std::thread shrinkThread;
-    std::wstring shrinkBanner;
-    std::mutex shrinkMutex;
 };
 
 // Bandicam-style 10%..100% quality curve mapped to hardware CQP (lower QP = sharper, higher = smaller).
@@ -550,32 +541,58 @@ void PlayCueBeepAsync(bool enabled, DWORD freqHz, DWORD durationMs, bool doubleB
     }).detach();
 }
 
-const wchar_t* HotkeyName(UINT vk) noexcept {
-    switch (vk) {
-        case VK_F6:  return L"F6";
-        case VK_F7:  return L"F7";
-        case VK_F8:  return L"F8";
-        case VK_F9:  return L"F9";
-        case VK_F10: return L"F10";
-        case VK_F11: return L"F11";
-        case VK_F12: return L"F12";
-        default:     return L"F9";
+bool IsModifierVk(UINT vk) noexcept {
+    return vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT ||
+           vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL ||
+           vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU ||
+           vk == VK_LWIN || vk == VK_RWIN;
+}
+
+std::wstring FormatHotkey(UINT mod, UINT vk) {
+    std::wstring out;
+    if (mod & MOD_CONTROL) out += L"Ctrl+";
+    if (mod & MOD_ALT) out += L"Alt+";
+    if (mod & MOD_SHIFT) out += L"Shift+";
+
+    if (vk >= VK_F1 && vk <= VK_F24) {
+        out += L"F" + std::to_wstring(vk - VK_F1 + 1);
+        return out;
     }
-}
-
-UINT IndexToVk(LRESULT idx) noexcept {
-    return static_cast<UINT>(VK_F6 + std::clamp(static_cast<int>(idx), 0, 6));
-}
-
-int VkToIndex(UINT vk) noexcept {
-    return std::clamp(static_cast<int>(vk) - static_cast<int>(VK_F6), 0, 6);
+    if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) {
+        out.push_back(static_cast<wchar_t>(vk));
+        return out;
+    }
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) {
+        out += L"Num" + std::to_wstring(vk - VK_NUMPAD0);
+        return out;
+    }
+    switch (vk) {
+        case VK_SPACE:  out += L"Space"; return out;
+        case VK_TAB:    out += L"Tab"; return out;
+        case VK_INSERT: out += L"Ins"; return out;
+        case VK_DELETE: out += L"Del"; return out;
+        case VK_HOME:   out += L"Home"; return out;
+        case VK_END:    out += L"End"; return out;
+        case VK_PRIOR:  out += L"PgUp"; return out;
+        case VK_NEXT:   out += L"PgDn"; return out;
+        case VK_PAUSE:  out += L"Pause"; return out;
+        default: break;
+    }
+    const UINT sc = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+    wchar_t nameBuf[32]{};
+    if (sc != 0 && GetKeyNameTextW(static_cast<LONG>(sc << 16), nameBuf, 32) > 0) {
+        out += nameBuf;
+        return out;
+    }
+    out += L"Key " + std::to_wstring(vk);
+    return out;
 }
 
 uint32_t AudioPresetToBitrate(int preset) noexcept {
     switch (preset) {
         case 0:  return 96;   // Mic-only compact voice bitrate when Game Audio is Off
         case 1:  return 64;   // Low (64k • Small)
-        case 2:  return 128;  // Medium (128k • Balanced)
+        case 2:  return 96;   // Medium (96k • Compact Default)
         case 3:  return 192;  // High (192k • Crisp)
         case 4:  return 256;  // Ultra (256k • Studio)
         default: return 128;
@@ -710,8 +727,7 @@ AppSettings ReadSettingsFromUi(const UiState& st) {
     s.launchWithWindows = (SendMessageW(st.startupCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
     s.autoStopMode = static_cast<int>(SendMessageW(st.autoStopCombo, CB_GETCURSEL, 0, 0));
 
-    s.hotkeyRecord = IndexToVk(SendMessageW(st.hkRecCombo, CB_GETCURSEL, 0, 0));
-    s.hotkeyPause = IndexToVk(SendMessageW(st.hkPauseCombo, CB_GETCURSEL, 0, 0));
+    // Custom hotkeys are stored directly in st.settings by key capture.
     s.outputDir = ExtractDirectory(GetControlText(st.outputEdit));
     return s;
 }
@@ -719,27 +735,44 @@ AppSettings ReadSettingsFromUi(const UiState& st) {
 void RegisterConfiguredHotkeys(UiState& st) {
     UnregisterHotKey(st.hwnd, kHotkeyIdRecord);
     UnregisterHotKey(st.hwnd, kHotkeyIdPause);
+    if (st.listeningHotkey != 0) return;
 
-    RegisterHotKey(st.hwnd, kHotkeyIdRecord, 0, st.settings.hotkeyRecord);
-    if (st.settings.hotkeyPause != st.settings.hotkeyRecord) {
-        RegisterHotKey(st.hwnd, kHotkeyIdPause, 0, st.settings.hotkeyPause);
+    RegisterHotKey(st.hwnd, kHotkeyIdRecord, st.settings.hotkeyRecordMod, st.settings.hotkeyRecord);
+    if (st.settings.hotkeyPause != st.settings.hotkeyRecord ||
+        st.settings.hotkeyPauseMod != st.settings.hotkeyRecordMod) {
+        RegisterHotKey(st.hwnd, kHotkeyIdPause, st.settings.hotkeyPauseMod, st.settings.hotkeyPause);
     }
 }
 
 void RefreshButtonLabels(UiState& st, bool recording, bool paused) {
-    wchar_t buf[64]{};
-    std::swprintf(buf, 64, L"%ls (%ls)",
+    const std::wstring recKey = FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord);
+    const std::wstring pauseKey = FormatHotkey(st.settings.hotkeyPauseMod, st.settings.hotkeyPause);
+
+    wchar_t buf[80]{};
+    std::swprintf(buf, 80, L"%ls (%ls)",
                   recording ? L"■ Stop Recording" : L"● Start Recording",
-                  HotkeyName(st.settings.hotkeyRecord));
+                  recKey.c_str());
     SetWindowTextW(st.recordBtn, buf);
     InvalidateRect(st.recordBtn, nullptr, TRUE);
 
-    std::swprintf(buf, 64, L"%ls (%ls)",
+    std::swprintf(buf, 80, L"%ls (%ls)",
                   paused ? L"Resume" : L"Pause",
-                  HotkeyName(st.settings.hotkeyPause));
+                  pauseKey.c_str());
     SetWindowTextW(st.pauseBtn, buf);
     InvalidateRect(st.pauseBtn, nullptr, TRUE);
 
+    if (st.hkRecBtn) {
+        SetWindowTextW(st.hkRecBtn, (st.listeningHotkey == 1) ? L"Press key..." : recKey.c_str());
+        InvalidateRect(st.hkRecBtn, nullptr, TRUE);
+    }
+    if (st.hkPauseBtn) {
+        SetWindowTextW(st.hkPauseBtn, (st.listeningHotkey == 2) ? L"Press key..." : pauseKey.c_str());
+        InvalidateRect(st.hkPauseBtn, nullptr, TRUE);
+    }
+    if (!recording) {
+        st.telemetryText = L"Ready  •  Press " + recKey + L" to record";
+        InvalidateLiveRegions(st.hwnd);
+    }
 }
 
 void UpdateVolumeLabels(UiState& st) {
@@ -778,13 +811,12 @@ void UpdateControlEnabledState(UiState& st, bool recording) {
     EnableWindow(st.cueCheck, !recording);
     EnableWindow(st.minOnRecCheck, !recording);
     EnableWindow(st.startupCheck, !recording);
-    EnableWindow(st.hkRecCombo, !recording);
-    EnableWindow(st.hkPauseCombo, !recording);
+    EnableWindow(st.hkRecBtn, !recording);
+    EnableWindow(st.hkPauseBtn, !recording);
     EnableWindow(st.outputEdit, !recording);
     EnableWindow(st.browseBtn, !recording);
 
     EnableWindow(st.pauseBtn, recording);
-    EnableWindow(st.shrinkBtn, !recording && !st.shrinkBusy.load(std::memory_order_acquire));
 
     RefreshButtonLabels(st, recording, st.engine.IsPaused());
 }
@@ -987,7 +1019,6 @@ void ToggleRecording(UiState& st) {
     PlayCueBeepSync(st.settings.audioCue, 880, 75);
 
     if (st.engine.Start(cfg)) {
-        st.lastRecordedFile = outW;
         st.wasRecording = true;
         SetTimer(st.hwnd, kStatsTimerId, 100, nullptr);
         UpdateControlEnabledState(st, true);
@@ -1056,7 +1087,7 @@ void AddTrayIcon(UiState& st) {
     st.trayIcon.uCallbackMessage = kWmTrayIcon;
     st.trayIcon.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101));
     if (!st.trayIcon.hIcon) st.trayIcon.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-    wcscpy_s(st.trayIcon.szTip, L"RecBai — Zero-Copy GPU Recorder (F9)");
+    wcscpy_s(st.trayIcon.szTip, L"RecBai — Zero-Copy GPU Recorder (F11)");
     if (Shell_NotifyIconW(NIM_ADD, &st.trayIcon)) {
         st.trayAdded = true;
     }
@@ -1067,13 +1098,6 @@ void RemoveTrayIcon(UiState& st) {
         Shell_NotifyIconW(NIM_DELETE, &st.trayIcon);
         st.trayAdded = false;
     }
-}
-
-void PopulateHotkeyCombo(HWND combo, UINT selectedVk) {
-    for (UINT vk = VK_F6; vk <= VK_F12; ++vk) {
-        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(HotkeyName(vk)));
-    }
-    SendMessageW(combo, CB_SETCURSEL, VkToIndex(selectedVk), 0);
 }
 
 void PaintMainWindow(HWND hwnd, UiState& st) {
@@ -1196,11 +1220,16 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis, const UiState& st) {
     } else if (dis->CtlID == kIdMinBtn || dis->CtlID == kIdLogoBtn) {
         fill = pressed ? kColSurface : kColCard;
         border = kColCardBorder;
+    } else if ((dis->CtlID == kIdHkRecBtn && st.listeningHotkey == 1) ||
+               (dis->CtlID == kIdHkPauseBtn && st.listeningHotkey == 2)) {
+        fill = kColAccentPurple;
+        border = kColAccentPurple;
     } else if (pressed) {
         fill = kColSurface;
     }
 
-    const bool insideCard = (dis->CtlID == kIdRefreshBtn || dis->CtlID == kIdBrowseBtn);
+    const bool insideCard = (dis->CtlID == kIdRefreshBtn || dis->CtlID == kIdBrowseBtn ||
+                             dis->CtlID == kIdHkRecBtn || dis->CtlID == kIdHkPauseBtn);
     FillRect(hdc, &rc, insideCard ? st.cardBrush : st.bgBrush);
     DrawRoundedRect(hdc, rc, 8, fill, border);
 
@@ -1375,7 +1404,7 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     st.audioQualCombo = makeCombo(96, 246, 178, 140, kIdAudioQualCombo);
     SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Off (Mute Game)"));
     SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Low (64k • Small)"));
-    SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Medium (128k)"));
+    SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Medium (96k)"));
     SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"High (192k • Crisp)"));
     SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Ultra (256k)"));
     SendMessageW(st.audioQualCombo, CB_SETCURSEL, st.settings.audioQualityPreset, 0);
@@ -1393,11 +1422,10 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     UpdateVolumeLabels(st);
 
     // ===== PRIMARY ACTION BAR =====
-    st.recordBtn = makeOwnerButton(L"● Start Recording (F9)", 16, 334, 178, 38, kIdRecordBtn);
-    st.pauseBtn = makeOwnerButton(L"Pause (F10)", 200, 334, 86, 38, kIdPauseBtn);
-    st.shrinkBtn = makeOwnerButton(L"Shrink", 292, 334, 60, 38, kIdShrinkBtn);
-    st.openDirBtn = makeOwnerButton(L"Videos", 358, 334, 62, 38, kIdOpenDirBtn);
-    st.toggleAdvBtn = makeOwnerButton(L"More ▾", 426, 334, 66, 38, kIdToggleAdvBtn);
+    st.recordBtn = makeOwnerButton(L"● Start Recording (F11)", 16, 334, 194, 38, kIdRecordBtn);
+    st.pauseBtn = makeOwnerButton(L"Pause (F12)", 218, 334, 100, 38, kIdPauseBtn);
+    st.openDirBtn = makeOwnerButton(L"Videos", 326, 334, 72, 38, kIdOpenDirBtn);
+    st.toggleAdvBtn = makeOwnerButton(L"More ▾", 406, 334, 86, 38, kIdToggleAdvBtn);
 
     st.statusLabel = makeLabel(L"Ready — Videos save automatically to Videos\\RecBai.", 18, 378, 474, 20, kIdStatusLabel, st.smallFont);
 
@@ -1455,12 +1483,10 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     st.startupCheck = makeCheck(L"Start with Windows", 304, 478, 174, 22, kIdStartupCheck, st.settings.launchWithWindows, true);
 
     makeLabel(L"Rec Key:", 28, 510, 60, 24, 0, nullptr, true);
-    st.hkRecCombo = makeCombo(92, 510, 74, 140, kIdHkRecCombo, true);
-    PopulateHotkeyCombo(st.hkRecCombo, st.settings.hotkeyRecord);
+    st.hkRecBtn = makeOwnerButton(L"F11", 92, 509, 114, 26, kIdHkRecBtn, true);
 
-    makeLabel(L"Pause Key:", 186, 510, 72, 24, 0, nullptr, true);
-    st.hkPauseCombo = makeCombo(262, 510, 74, 140, kIdHkPauseCombo, true);
-    PopulateHotkeyCombo(st.hkPauseCombo, st.settings.hotkeyPause);
+    makeLabel(L"Pause Key:", 226, 510, 72, 24, 0, nullptr, true);
+    st.hkPauseBtn = makeOwnerButton(L"F12", 302, 509, 114, 26, kIdHkPauseBtn, true);
 
     makeLabel(L"Save To:", 28, 542, 56, 24, 0, nullptr, true);
     const std::wstring defaultOut = MakeTimestampedPath(
@@ -1634,41 +1660,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             } else if (id == kIdToggleAdvBtn && code == BN_CLICKED) {
                 ApplyAdvancedPanelVisibility(*st, !st->settings.showAdvanced);
                 SaveAppSettings(st->settings);
-            } else if (id == kIdShrinkBtn && code == BN_CLICKED) {
-                if (!st->engine.IsRecording() && !st->shrinkBusy.load(std::memory_order_acquire)) {
-                    std::wstring targetPath = st->lastRecordedFile;
-                    if (targetPath.empty()) {
-                        wchar_t pickBuf[MAX_PATH]{};
-                        OPENFILENAMEW ofn{};
-                        ofn.lStructSize = sizeof(ofn);
-                        ofn.hwndOwner = st->hwnd;
-                        ofn.lpstrFilter = L"Video Files (*.mp4;*.mkv)\0*.mp4;*.mkv\0All Files (*.*)\0*.*\0";
-                        ofn.lpstrFile = pickBuf;
-                        ofn.nMaxFile = MAX_PATH;
-                        ofn.lpstrInitialDir = st->settings.outputDir.c_str();
-                        ofn.lpstrTitle = L"Select a video to shrink to 20 MB for Discord";
-                        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-                        if (GetOpenFileNameW(&ofn)) {
-                            targetPath = pickBuf;
-                        }
-                    }
-                    if (!targetPath.empty() && !st->shrinkBusy.exchange(true, std::memory_order_acq_rel)) {
-                        if (st->shrinkThread.joinable()) st->shrinkThread.join();
-                        UpdateControlEnabledState(*st, false);
-                        SetWindowTextW(st->statusLabel, L"Shrinking to 20 MB for Discord (HandBrake-grade GPU)...");
-                        st->shrinkThread = std::thread([st, targetPath]() {
-                            const ShrinkResult sr = ShrinkVideoForDiscord20Mb(targetPath);
-                            {
-                                std::lock_guard<std::mutex> lock(st->shrinkMutex);
-                                st->shrinkBanner = sr.message;
-                            }
-                            st->shrinkBusy.store(false, std::memory_order_release);
-                            if (!st->shuttingDown.load(std::memory_order_acquire) && st->hwnd) {
-                                PostMessageW(st->hwnd, kWmShrinkDone, sr.ok ? 1 : 0, 0);
-                            }
-                        });
-                    }
-                }
             } else if (id == kIdOpenDirBtn && code == BN_CLICKED) {
                 std::wstring dir = ExtractDirectory(GetControlText(st->outputEdit));
                 if (dir.empty()) dir = GetDefaultVideosDir();
@@ -1703,12 +1694,17 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             } else if ((id == kIdResCombo || id == kIdFpsCombo) && code == CBN_SELCHANGE) {
                 st->settings = ReadSettingsFromUi(*st);
                 SaveAppSettings(st->settings);
-            } else if ((id == kIdHkRecCombo || id == kIdHkPauseCombo) &&
-                       code == CBN_SELCHANGE) {
-                st->settings = ReadSettingsFromUi(*st);
+            } else if ((id == kIdHkRecBtn || id == kIdHkPauseBtn) && code == BN_CLICKED) {
+                const int target = (id == kIdHkRecBtn) ? 1 : 2;
+                st->listeningHotkey = (st->listeningHotkey == target) ? 0 : target;
                 RegisterConfiguredHotkeys(*st);
                 RefreshButtonLabels(*st, st->engine.IsRecording(), st->engine.IsPaused());
-                SaveAppSettings(st->settings);
+                if (st->listeningHotkey != 0) {
+                    SetWindowTextW(st->statusLabel, L"Press any key (or Ctrl/Alt/Shift + key)... Esc to cancel.");
+                    SetFocus(hwnd);
+                } else {
+                    SetWindowTextW(st->statusLabel, L"Hotkey unchanged.");
+                }
             } else if ((id == kIdModeCombo || id == kIdAutoStopCombo) && code == CBN_SELCHANGE) {
                 st->settings = ReadSettingsFromUi(*st);
                 UpdateControlEnabledState(*st, st->engine.IsRecording());
@@ -1741,21 +1737,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         }
         case kWmApplyUpdateExit: {
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
-            return 0;
-        }
-        case kWmShrinkDone: {
-            if (st) {
-                std::wstring shrinkMsg;
-                {
-                    std::lock_guard<std::mutex> lock(st->shrinkMutex);
-                    shrinkMsg = st->shrinkBanner;
-                }
-                SetWindowTextW(st->statusLabel, shrinkMsg.c_str());
-                UpdateControlEnabledState(*st, st->engine.IsRecording());
-                if (wParam == 1) {
-                    PlayCueBeepAsync(st->settings.audioCue, 940, 65, true);
-                }
-            }
             return 0;
         }
         case WM_TIMER: {
@@ -1917,6 +1898,36 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow, bool startMinimized) {
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (state.listeningHotkey != 0 && (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)) {
+            const UINT vk = static_cast<UINT>(msg.wParam);
+            if (vk == VK_ESCAPE) {
+                state.listeningHotkey = 0;
+                RegisterConfiguredHotkeys(state);
+                RefreshButtonLabels(state, state.engine.IsRecording(), state.engine.IsPaused());
+                SetWindowTextW(state.statusLabel, L"Hotkey capture cancelled.");
+                continue;
+            }
+            if (!IsModifierVk(vk) && vk >= 0x08u && vk <= 0xFEu) {
+                UINT mod = 0;
+                if (GetKeyState(VK_CONTROL) & 0x8000) mod |= MOD_CONTROL;
+                if (GetKeyState(VK_MENU) & 0x8000) mod |= MOD_ALT;
+                if (GetKeyState(VK_SHIFT) & 0x8000) mod |= MOD_SHIFT;
+
+                if (state.listeningHotkey == 1) {
+                    state.settings.hotkeyRecord = vk;
+                    state.settings.hotkeyRecordMod = mod;
+                } else {
+                    state.settings.hotkeyPause = vk;
+                    state.settings.hotkeyPauseMod = mod;
+                }
+                state.listeningHotkey = 0;
+                SaveAppSettings(state.settings);
+                RegisterConfiguredHotkeys(state);
+                RefreshButtonLabels(state, state.engine.IsRecording(), state.engine.IsPaused());
+                SetWindowTextW(state.statusLabel, (L"Hotkey set to " + FormatHotkey(mod, vk) + L".").c_str());
+                continue;
+            }
+        }
         if (!IsDialogMessageW(hwnd, &msg)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -1925,7 +1936,6 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow, bool startMinimized) {
 
     state.shuttingDown.store(true, std::memory_order_release);
     JoinUpdateThread(state);
-    if (state.shrinkThread.joinable()) state.shrinkThread.join();
     return static_cast<int>(msg.wParam);
 }
 

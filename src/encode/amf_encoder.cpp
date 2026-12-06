@@ -173,7 +173,8 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         comp->SetProperty(AMF_VIDEO_ENCODER_FRAMERATE, AMFConstructRate(static_cast<amf_uint32>(fpsNum), static_cast<amf_uint32>(fpsDen)));
         comp->SetProperty(AMF_VIDEO_ENCODER_IDR_PERIOD, gop);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEADER_INSERTION_SPACING, gop);
-        // Enable 2 B-frames for 15-20% smaller H.264 files on supported GPUs (auto-fallback to 0 on Init).
+        // Enable 4 reference frames + 2 B-frames for max compression (auto-fallback on Init if unsupported).
+        comp->SetProperty(AMF_VIDEO_ENCODER_MAX_NUM_REFRAMES, static_cast<amf_int64>(4));
         comp->SetProperty(AMF_VIDEO_ENCODER_B_PIC_PATTERN, static_cast<amf_int64>(2));
         comp->SetProperty(AMF_VIDEO_ENCODER_B_REFERENCE_ENABLE, true);
         comp->SetProperty(AMF_VIDEO_ENCODER_CABAC_ENABLE, AMF_VIDEO_ENCODER_CABAC);
@@ -219,9 +220,10 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         if (config_.rateControl == RateControlMode::QVBR) {
             comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD,
                               AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_QUALITY_VBR);
-            comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_QVBR_QUALITY_LEVEL, std::min<amf_int64>(40, qp + 1));
+            comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_MAX_NUM_REFRAMES, static_cast<amf_int64>(4));
+            comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_QVBR_QUALITY_LEVEL, std::min<amf_int64>(40, qp + 2));
             comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE, targetBps);
-            comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_PEAK_BITRATE, (targetBps * 3) / 2);
+            comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_PEAK_BITRATE, (targetBps * 27) / 20);
         } else if (config_.rateControl == RateControlMode::CQP) {
             comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD,
                               AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_CONSTANT_QP);
@@ -250,12 +252,14 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         LogLine("WARN", "AmfEncoder: Initial Init failed (%d); retrying with CQP + 0 B-frames.", static_cast<int>(res));
         const amf_int64 qp = static_cast<amf_int64>(std::clamp(config_.qp, 16u, 38u));
         if (config_.codec == VideoCodec::H264) {
+            comp->SetProperty(AMF_VIDEO_ENCODER_MAX_NUM_REFRAMES, static_cast<amf_int64>(1));
             comp->SetProperty(AMF_VIDEO_ENCODER_B_PIC_PATTERN, static_cast<amf_int64>(0));
             comp->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD,
                               AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CONSTANT_QP);
             comp->SetProperty(AMF_VIDEO_ENCODER_QP_I, std::max<amf_int64>(14, qp - 2));
             comp->SetProperty(AMF_VIDEO_ENCODER_QP_P, qp);
         } else if (config_.codec == VideoCodec::HEVC) {
+            comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_MAX_NUM_REFRAMES, static_cast<amf_int64>(1));
             comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD,
                               AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_CONSTANT_QP);
             comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_QP_I, std::max<amf_int64>(15, qp - 1));

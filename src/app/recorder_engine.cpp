@@ -186,14 +186,14 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     encCfg.height = converter.OutputHeight();
     encCfg.fpsNum = std::max(1u, config.fps);
     encCfg.fpsDen = 1;
-    encCfg.gopSeconds = 3u;  // 3-second closed-GOP IDR interval: smaller files + instant +faststart seeking
+    encCfg.gopSeconds = 4u;  // 4-second closed-GOP IDR interval: max compression + clean +faststart seeking
     encCfg.rateControl = config.rateControl;
     // Scale QVBR bitrate cap dynamically with BOTH Quality % (qp) AND resolution/FPS
     // so sliding Quality from 10% -> 100% visibly changes sharpness and file size at any resolution!
     const double pixelScale = (static_cast<double>(encCfg.width) * static_cast<double>(encCfg.height)) / (1920.0 * 1080.0);
     const double fpsScale = static_cast<double>(encCfg.fpsNum) / 60.0;
     const double qualScale = std::pow(2.0, (21.0 - static_cast<double>(encCfg.qp)) / 6.0);
-    const double codecBaseKbps = (config.codec == VideoCodec::HEVC || config.codec == VideoCodec::AV1) ? 11000.0 : 15000.0;
+    const double codecBaseKbps = (config.codec == VideoCodec::HEVC || config.codec == VideoCodec::AV1) ? 7500.0 : 11000.0;
     const uint32_t smartCapKbps = static_cast<uint32_t>(
         std::clamp(codecBaseKbps * std::max(0.25, pixelScale) * std::max(0.55, fpsScale) * qualScale, 800.0, 60000.0));
     encCfg.bitrateKbps = (config.rateControl == RateControlMode::QVBR) ? smartCapKbps : std::max(500u, config.bitrateKbps);

@@ -119,8 +119,17 @@ AppSettings LoadAppSettings() {
     s.autoStopMode = std::clamp<int>(GetPrivateProfileIntW(kSec, L"AutoStopMode", 0, ini.c_str()), 0, 9);
 
 
-    s.hotkeyRecord = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyRecord", VK_F9, ini.c_str()), VK_F6, VK_F12);
-    s.hotkeyPause = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyPause", VK_F10, ini.c_str()), VK_F6, VK_F12);
+    s.hotkeyRecord = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyRecord", VK_F11, ini.c_str()), 0x08u, 0xFEu);
+    s.hotkeyRecordMod = static_cast<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyRecordMod", 0, ini.c_str())) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT);
+    s.hotkeyPause = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyPause", VK_F12, ini.c_str()), 0x08u, 0xFEu);
+    s.hotkeyPauseMod = static_cast<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyPauseMod", 0, ini.c_str())) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT);
+    if (settingsVer > 0 && settingsVer < 6) {
+        // Migrate pre-v1.0.27 default hotkeys to F11 (Record) and F12 (Pause) once.
+        s.hotkeyRecord = VK_F11;
+        s.hotkeyRecordMod = 0;
+        s.hotkeyPause = VK_F12;
+        s.hotkeyPauseMod = 0;
+    }
 
     wchar_t dirBuf[MAX_PATH]{};
     GetPrivateProfileStringW(kSec, L"OutputDir", L"", dirBuf, MAX_PATH, ini.c_str());
@@ -135,7 +144,7 @@ void SaveAppSettings(const AppSettings& s) {
     const std::wstring ini = GetIniPath();
     constexpr wchar_t kSec[] = L"RecBai";
 
-    WriteInt(kSec, L"SettingsVersion", 5, ini);
+    WriteInt(kSec, L"SettingsVersion", 6, ini);
     WriteInt(kSec, L"CaptureMode", s.captureMode, ini);
     WriteInt(kSec, L"OutputFormat", s.outputFormat, ini);
     WriteInt(kSec, L"VideoQualityPreset", s.videoQualityPreset, ini);
@@ -164,7 +173,9 @@ void SaveAppSettings(const AppSettings& s) {
 
 
     WriteInt(kSec, L"HotkeyRecord", static_cast<int>(s.hotkeyRecord), ini);
+    WriteInt(kSec, L"HotkeyRecordMod", static_cast<int>(s.hotkeyRecordMod), ini);
     WriteInt(kSec, L"HotkeyPause", static_cast<int>(s.hotkeyPause), ini);
+    WriteInt(kSec, L"HotkeyPauseMod", static_cast<int>(s.hotkeyPauseMod), ini);
 
     WritePrivateProfileStringW(kSec, L"OutputDir", s.outputDir.c_str(), ini.c_str());
 }
