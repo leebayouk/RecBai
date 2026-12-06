@@ -52,6 +52,7 @@ bool DxgiCapture::CreateDuplication() {
     lastCursor_ = nullptr;
     cachedHotX_ = 0;
     cachedHotY_ = 0;
+    lastMouseOnlyUs_ = 0;
 
     if (!gpu_ || !gpu_->Adapter()) {
         return false;

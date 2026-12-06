@@ -20,7 +20,7 @@
 
 </div>
 
-> **Latest Release — [v1.0.29](../../releases/latest):**
+> **Latest Release — [v1.0.30](../../releases/latest):**
 > Restores ultra-small **Constant QP (CQP) + True VFR Idle Saving** (tiny files while browsing/idle, full sharpness in games), plus **pre-allocated AMF surface pooling**, **pure-GPU D3D11 shader cursor compositing**, **cached GPU input views**, **10-Bit HEVC (`P010`)**, **Split Audio (MKV)**, **Audio Output & Mic device pickers**, **one-click Copy Clip** for Discord, **red/amber tray status badges**, and **custom click-to-bind hotkeys** (`F11` / `F12` defaults).
 
 ---
@@ -68,7 +68,7 @@ Most screen recorders are bloated, confusing to configure, or drop your game FPS
 
 ## Building from Source
 
-- **GitHub Actions (Recommended):** Push a version tag (e.g. `v1.0.29`) and `.github/workflows/release.yml` automatically compiles `RecBai.exe` with FFmpeg + AMD AMF and publishes `RecBai-win64.zip`.
+- **GitHub Actions (Recommended):** Push a version tag (e.g. `v1.0.30`) and `.github/workflows/release.yml` automatically compiles `RecBai.exe` with FFmpeg + AMD AMF and publishes `RecBai-win64.zip`.
 - **Local Build (Windows 10/11 x64 + Visual Studio + CMake + vcpkg):** Run **`build.bat`** or configure with `-DFR_USE_FFMPEG=ON`.
 
 ---

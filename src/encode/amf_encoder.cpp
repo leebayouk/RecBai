@@ -283,9 +283,9 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     }
 
     res = comp->Init(initFmt, config_.width, config_.height);
-    if (res != AMF_OK) {
+    if (res != AMF_OK && config_.rateControl == RateControlMode::QVBR) {
         // Stage 1 fallback: disable Pre-Analysis (unsupported on Polaris/older drivers) while keeping QVBR + 4-Ref.
-        LogLine("WARN", "AmfEncoder: Init with PA/10-bit failed (%d); retrying without Pre-Analysis.", static_cast<int>(res));
+        LogLine("WARN", "AmfEncoder: Init with PA failed (%d); retrying without Pre-Analysis.", static_cast<int>(res));
         if (config_.codec == VideoCodec::H264) {
             comp->SetProperty(AMF_VIDEO_ENCODER_PRE_ANALYSIS_ENABLE, false);
         } else if (config_.codec == VideoCodec::HEVC) {
@@ -351,19 +351,22 @@ bool AmfEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     auto* comp = static_cast<amf::AMFComponent*>(component_);
 
     // Acquire a free pre-allocated surface from the ring pool (refcount == 1 means GPU is done with it).
+    // Skip the pool on Frame 0 so FORCE_PICTURE_TYPE_IDR / INSERT_HEADER never lingers on a reused pool surface!
     amf::AMFSurface* surface = nullptr;
     bool fromPool = false;
-    for (size_t i = 0; i < surfacePool_.size(); ++i) {
-        const size_t idx = (surfacePoolIdx_ + i) % surfacePool_.size();
-        auto* cand = static_cast<amf::AMFSurface*>(surfacePool_[idx]);
-        if (cand) {
-            cand->Acquire();
-            const amf_long rc = cand->Release();
-            if (rc == 1) {
-                surface = cand;
-                surfacePoolIdx_ = (idx + 1) % surfacePool_.size();
-                fromPool = true;
-                break;
+    if (!firstFrame_) {
+        for (size_t i = 0; i < surfacePool_.size(); ++i) {
+            const size_t idx = (surfacePoolIdx_ + i) % surfacePool_.size();
+            auto* cand = static_cast<amf::AMFSurface*>(surfacePool_[idx]);
+            if (cand) {
+                cand->Acquire();
+                const amf_long rc = cand->Release();
+                if (rc == 1) {
+                    surface = cand;
+                    surfacePoolIdx_ = (idx + 1) % surfacePool_.size();
+                    fromPool = true;
+                    break;
+                }
             }
         }
     }
@@ -386,8 +389,9 @@ bool AmfEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
         return false;
     }
 
-    // Pure VRAM GPU-to-GPU copy with no forced Flush() stall.
+    // Pure VRAM GPU-to-GPU copy + non-blocking Flush() so VCE/VCN sees the surface immediately.
     deviceContext_->CopyResource(dstTex, nv12Texture);
+    deviceContext_->Flush();
 
     surface->SetPts(ptsUs * 10LL);
     if (firstFrame_) {

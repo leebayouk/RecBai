@@ -230,7 +230,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     AudioFormat activeAudioFmt{};
     AudioFormat micAudioFmt{};
     bool sysRunning = false;
-    bool micRunning = false;
+    std::atomic<bool> micRunning{false};
 
     const bool wantSplitTracks = config.splitAudioTracks && config.enableSystemAudio && config.enableMic;
 
@@ -240,10 +240,11 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                 0, chunk.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
             const float sg = systemGain_.load(std::memory_order_relaxed);
             sysPeak_.store(AudioMixer::ComputePeak(chunk.samples.data(), chunk.samples.size(), sg), std::memory_order_relaxed);
-            if (wantSplitTracks && micRunning) {
+            const bool micActive = micRunning.load(std::memory_order_acquire);
+            if (wantSplitTracks && micActive) {
                 AudioMixer::ApplyGainInPlace(chunk.samples, sg);
             } else {
-                mixer.MixIntoSystem(chunk.samples, sg, micRunning ? micGain_.load(std::memory_order_relaxed) : 0.0f);
+                mixer.MixIntoSystem(chunk.samples, sg, micActive ? micGain_.load(std::memory_order_relaxed) : 0.0f);
             }
             if (!writer.PushAudio(std::move(chunk))) {
                 audioDrops_.fetch_add(1, std::memory_order_relaxed);
@@ -257,7 +258,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     }
 
     if (config.enableMic) {
-        micRunning = micAudio.Start(false, [&](AudioChunk&& chunk) {
+        const bool micOk = micAudio.Start(false, [&](AudioChunk&& chunk) {
             const AudioFormat mf = micAudio.Format();
             if (config.cleanMic && mf.sampleRate > 0) {
                 mixer.ProcessCleanMic(chunk.samples, mf.sampleRate, mf.channels);
@@ -278,7 +279,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                 }
             }
         }, config.micAudioDeviceId);
-        if (micRunning) {
+        if (micOk) {
             micAudioFmt = micAudio.Format();
             if (sysRunning && !wantSplitTracks) {
                 mixer.Configure(activeAudioFmt.sampleRate, activeAudioFmt.channels,
@@ -286,6 +287,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             } else if (!sysRunning) {
                 activeAudioFmt = micAudioFmt;
             }
+            micRunning.store(true, std::memory_order_release);
             LogLine("INFO", "WASAPI Microphone started (%u Hz, %u ch, cleanMic=%d, split=%d).",
                     micAudioFmt.sampleRate, micAudioFmt.channels, config.cleanMic ? 1 : 0, wantSplitTracks ? 1 : 0);
         } else {
@@ -293,8 +295,9 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         }
     }
 
-    const bool anyAudio = sysRunning || micRunning;
-    const bool activeSplitTracks = wantSplitTracks && sysRunning && micRunning;
+    const bool micStarted = micRunning.load(std::memory_order_acquire);
+    const bool anyAudio = sysRunning || micStarted;
+    const bool activeSplitTracks = wantSplitTracks && sysRunning && micStarted;
 
     WriterConfig wCfg{};
     wCfg.outputPath = config.outputPath;
