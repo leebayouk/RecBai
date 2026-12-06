@@ -357,7 +357,7 @@ bool AmfEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
         const size_t idx = (surfacePoolIdx_ + i) % surfacePool_.size();
         auto* cand = static_cast<amf::AMFSurface*>(surfacePool_[idx]);
         if (cand) {
-            cand->AddRef();
+            cand->Acquire();
             const amf_long rc = cand->Release();
             if (rc == 1) {
                 surface = cand;
