@@ -28,7 +28,8 @@ inline DiscordShrinkPlan ComputeDiscord20MbPlan(uint32_t srcW,
     // Reserve 5% container/muxing safety margin so the final MP4 is strictly < 20.0 MB.
     const double totalBps = (static_cast<double>(maxBytes) * 8.0 * 0.95) / dur;
 
-    const uint32_t preliminaryAudio = !hasAudio ? 0u : (totalBps < 900'000.0 ? 64'000u : 96'000u);
+    // Windows MF AAC encoder requires >= 96 kbps (12000 B/s) for 48 kHz stereo; never drop audio on long clips.
+    const uint32_t preliminaryAudio = hasAudio ? 96'000u : 0u;
     const double availVideoBps = std::max(220'000.0, totalBps - static_cast<double>(preliminaryAudio));
 
     uint32_t maxH = 1080u;

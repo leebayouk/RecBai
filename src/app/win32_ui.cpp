@@ -1757,12 +1757,12 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         }
         case kWmShrinkDone: {
             if (st) {
-                std::wstring msg;
+                std::wstring shrinkMsg;
                 {
                     std::lock_guard<std::mutex> lock(st->shrinkMutex);
-                    msg = st->shrinkBanner;
+                    shrinkMsg = st->shrinkBanner;
                 }
-                SetWindowTextW(st->statusLabel, msg.c_str());
+                SetWindowTextW(st->statusLabel, shrinkMsg.c_str());
                 UpdateControlEnabledState(*st, st->engine.IsRecording());
                 if (wParam == 1) {
                     PlayCueBeepAsync(st->settings.audioCue, 940, 65, true);
