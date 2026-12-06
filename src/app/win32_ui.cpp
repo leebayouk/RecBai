@@ -259,8 +259,8 @@ std::wstring Utf8ToWide(const std::string& s) {
     return out;
 }
 
-constexpr int kAboutWidth = 480;
-constexpr int kAboutHeight = 440;
+constexpr int kAboutWidth = 500;
+constexpr int kAboutHeight = 504;
 constexpr int kIdAboutCloseBtn = 201;
 
 LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -391,17 +391,19 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             SelectObject(hdc, st->boldFont ? st->boldFont : st->font);
             SetTextColor(hdc, kColAccentBlue);
             RECT hHead{32, 166, cw - 32, 186};
-            DrawTextW(hdc, L"HOW WE MADE RECBAI", -1, &hHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            DrawTextW(hdc, L"HOW RECBAI WORKS", -1, &hHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
             SelectObject(hdc, st->smallFont);
             SetTextColor(hdc, kColText);
             RECT hBody{32, 190, cw - 32, ch - 66};
             DrawTextW(
                 hdc,
-                L"• Pure C++20 & Native Win32 — zero Electron/Qt bloat for ultra-low RAM & CPU.\n"
-                L"• Zero-Copy Direct3D 11 — DXGI + WGC capture stays in VRAM end-to-end.\n"
-                L"• Direct GPU Encoders — AMD AMF, NVIDIA NVENC & HW MFT tuned for crisp 80% HEVC/MP4 quality with tiny file sizes.\n"
-                L"• Clean Mic DSP & Auto-Stop — built-in noise gate, gentle auto-leveler, time/size limits, fast-seek MP4/MKV & silent auto-updates.",
+                L"• Pure C++20 & Native Win32 — zero Electron/WebView bloat, 0% idle CPU, and cached Dark Mica rendering.\n"
+                L"• Zero-Copy Direct3D 11 Pipeline — DXGI Desktop Duplication & WGC keep frames in GPU VRAM with hardware BGRA→NV12 scaling.\n"
+                L"• Direct GPU Encoding — AMD AMF (VBAQ + CQP), NVIDIA NVENC (Spatial & Temporal AQ), and HW MFT with smart HEVC I/P compression.\n"
+                L"• Smooth 60 FPS Pacing & Cursor — 1 ms recording timer, VSync-aware frame pacing, and cached hardware cursor compositing.\n"
+                L"• Real-Time Audio & Clean Mic — WASAPI game loopback + mic mixer with noise gate, auto-leveler, soft-limiter, and live VU meters.\n"
+                L"• Fast-Seek MP4/MKV & Auto-Stop — 3s closed-GOP keyframes with +faststart MP4, time/size limits, and silent GitHub auto-updates.",
                 -1, &hBody, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
 
             // Footer note aligned dead-center with the Close button
@@ -952,13 +954,14 @@ void ToggleRecording(UiState& st) {
     cfg.autoStopSeconds = 0;
     cfg.autoStopBytes = 0;
     switch (st.settings.autoStopMode) {
-        case 1: cfg.autoStopSeconds = 5u * 60u; break;
-        case 2: cfg.autoStopSeconds = 15u * 60u; break;
-        case 3: cfg.autoStopSeconds = 30u * 60u; break;
-        case 4: cfg.autoStopSeconds = 60u * 60u; break;
-        case 5: cfg.autoStopBytes = 10ULL * 1024ULL * 1024ULL; break;
-        case 6: cfg.autoStopBytes = 25ULL * 1024ULL * 1024ULL; break;
+        case 1: cfg.autoStopSeconds = 30u; break;
+        case 2: cfg.autoStopSeconds = 60u; break;
+        case 3: cfg.autoStopSeconds = 90u; break;
+        case 4: cfg.autoStopSeconds = 120u; break;
+        case 5: cfg.autoStopBytes = 20ULL * 1024ULL * 1024ULL; break;
+        case 6: cfg.autoStopBytes = 50ULL * 1024ULL * 1024ULL; break;
         case 7: cfg.autoStopBytes = 100ULL * 1024ULL * 1024ULL; break;
+        case 8: cfg.autoStopBytes = 1024ULL * 1024ULL * 1024ULL; break;
         default: break;
     }
 
@@ -1418,15 +1421,16 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     UpdateQualityLabel(st);
 
     makeLabel(L"Auto-Stop:", 274, 444, 68, 24, 0, nullptr, true);
-    st.autoStopCombo = makeCombo(346, 444, 132, 180, kIdAutoStopCombo, true);
+    st.autoStopCombo = makeCombo(346, 444, 132, 220, kIdAutoStopCombo, true);
     SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Off"));
-    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"5 min"));
-    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"15 min"));
-    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"30 min"));
-    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"60 min"));
-    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"10 MB (Discord)"));
-    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"25 MB (Discord)"));
-    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"100 MB"));
+    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"30 sec"));
+    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"60 sec"));
+    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"90 sec"));
+    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"120 sec"));
+    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"20 MB (Discord)"));
+    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"50 MB (Discord)"));
+    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"100 MB (Discord)"));
+    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"1 GB (Discord)"));
     SendMessageW(st.autoStopCombo, CB_SETCURSEL, st.settings.autoStopMode, 0);
 
     st.cursorCheck = makeCheck(L"Cursor", 28, 478, 68, 22, kIdCursorCheck, st.settings.captureCursor, true);

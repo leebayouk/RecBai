@@ -107,7 +107,7 @@ AppSettings LoadAppSettings() {
     s.minimizeOnRecord = GetPrivateProfileIntW(kSec, L"MinimizeOnRecord", 0, ini.c_str()) != 0;
     s.launchWithWindows = GetPrivateProfileIntW(kSec, L"LaunchWithWindows", 0, ini.c_str()) != 0;
 
-    s.autoStopMode = std::clamp<int>(GetPrivateProfileIntW(kSec, L"AutoStopMode", 0, ini.c_str()), 0, 7);
+    s.autoStopMode = std::clamp<int>(GetPrivateProfileIntW(kSec, L"AutoStopMode", 0, ini.c_str()), 0, 8);
 
 
     s.hotkeyRecord = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyRecord", VK_F9, ini.c_str()), VK_F6, VK_F12);

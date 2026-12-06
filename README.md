@@ -20,8 +20,8 @@
 
 </div>
 
-> **Latest Release — [v1.0.20](../../releases/latest):**
-> Features locked **60 FPS** GPU encoding, silent-to-recording start/stop chimes, built-in **Clean Mic** (noise gate + auto-leveler), **Auto-Stop** time & Discord file-size limits (`10 MB` / `25 MB`), default **80% Quality • HEVC • MP4** with instant `+faststart` seeking, full DXGI cursor capture, and a clickable **About RecBai** logo.
+> **Latest Release — [v1.0.21](../../releases/latest):**
+> Features locked **60 FPS** GPU encoding, silent-to-recording start/stop chimes, built-in **Clean Mic** (noise gate + auto-leveler), **Auto-Stop** timers (`30–120 sec`) & Discord file-size limits (`20 MB` / `50 MB` / `100 MB` / `1 GB`), default **80% Quality • HEVC • MP4** with instant `+faststart` seeking, and full DXGI cursor capture.
 
 ---
 
@@ -43,7 +43,7 @@ Most screen recorders are bloated, confusing to configure, or drop your game FPS
 | **3 Capture Modes** | **Entire Screen**, **Active Game (Auto)** (no game injection), and **Specific Window**—with smooth hardware cursor capture. |
 | **Direct GPU Encoding** | Hardware **AMD AMF** (High Motion Quality Boost + VBAQ), **NVIDIA NVENC** (Spatial + Temporal AQ), and Windows Hardware MFT supporting **HEVC**, **H.264**, and **AV1**. |
 | **Clean Mic & Audio Mixer** | Record Game Audio + Microphone together with live **0–150%** volume sliders, real-time VU meters, and built-in **Clean Mic** (noise gate + auto-leveler to cut fan hum and keyboard clicks). |
-| **Auto-Stop Limits** | Automatically stop recording by time (**5 / 15 / 30 / 60 min**) or file size (**10 MB / 25 MB Discord / 100 MB**). |
+| **Auto-Stop Limits** | Automatically stop recording by time (**30 / 60 / 90 / 120 sec**) or Discord file size (**20 MB / 50 MB / 100 MB / 1 GB**). |
 | **Modern Dark Mica UI** | Sleek rounded dark window on Windows 10 & 11, audible start/stop chimes, **Hide on Record**, **Start with Windows** tray mode, and silent background GitHub auto-updates. |
 
 ---
@@ -66,12 +66,11 @@ Most screen recorders are bloated, confusing to configure, or drop your game FPS
 
 ## Building from Source
 
-- **GitHub Actions (Recommended):** Push a version tag (e.g. `v1.0.20`) and `.github/workflows/release.yml` automatically compiles `RecBai.exe` with FFmpeg + AMD AMF and publishes `RecBai-win64.zip`.
+- **GitHub Actions (Recommended):** Push a version tag (e.g. `v1.0.21`) and `.github/workflows/release.yml` automatically compiles `RecBai.exe` with FFmpeg + AMD AMF and publishes `RecBai-win64.zip`.
 - **Local Build (Windows 10/11 x64 + Visual Studio + CMake + vcpkg):** Run **`build.bat`** or configure with `-DFR_USE_FFMPEG=ON`.
 
 ---
 
-## License & Credits
+## License
 
-Released under the **[MIT License](LICENSE)**.  
-Created together by **leebayouk** *(Creator, Vision & Hardware Testing)* and **Gemini** *(Co-Developer & Systems Architecture)*.
+Released under the **[MIT License](LICENSE)**.

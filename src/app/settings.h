@@ -31,7 +31,7 @@ struct AppSettings {
     bool minimizeOnRecord = false;
     bool launchWithWindows = false;
 
-    int autoStopMode = 0;        // 0=Off, 1=5m, 2=15m, 3=30m, 4=60m, 5=10MB, 6=25MB, 7=100MB
+    int autoStopMode = 0;        // 0=Off, 1=30s, 2=60s, 3=90s, 4=120s, 5=20MB, 6=50MB, 7=100MB, 8=1GB
 
 
     UINT hotkeyRecord = VK_F9;
