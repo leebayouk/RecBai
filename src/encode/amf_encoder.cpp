@@ -185,7 +185,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
                               AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_QUALITY_VBR);
             comp->SetProperty(AMF_VIDEO_ENCODER_QVBR_QUALITY_LEVEL, qp);
             comp->SetProperty(AMF_VIDEO_ENCODER_TARGET_BITRATE, targetBps);
-            comp->SetProperty(AMF_VIDEO_ENCODER_PEAK_BITRATE, (targetBps * 5) / 4);
+            comp->SetProperty(AMF_VIDEO_ENCODER_PEAK_BITRATE, (targetBps * 3) / 2);
         } else if (config_.rateControl == RateControlMode::CQP) {
             comp->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD,
                               AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CONSTANT_QP);
@@ -221,7 +221,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
                               AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_QUALITY_VBR);
             comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_QVBR_QUALITY_LEVEL, std::min<amf_int64>(40, qp + 1));
             comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE, targetBps);
-            comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_PEAK_BITRATE, (targetBps * 5) / 4);
+            comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_PEAK_BITRATE, (targetBps * 3) / 2);
         } else if (config_.rateControl == RateControlMode::CQP) {
             comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD,
                               AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_CONSTANT_QP);

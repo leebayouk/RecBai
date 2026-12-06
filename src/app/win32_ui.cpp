@@ -655,28 +655,19 @@ void ApplyVideoQualityPresetToUi(UiState& st, int preset) {
     if (preset < 0 || preset > 3) return;
     st.updatingControls = true;
 
-    int resIdx = 0, fpsIdx = 2, pct = 80;
-    if (preset == 0) {         // Low (Tiny File: 720p, 30 FPS, 45%)
-        resIdx = 3; fpsIdx = 0; pct = 45;
-    } else if (preset == 1) {  // Medium (Balanced: 900p Tiny, 60 FPS, 65%)
-        resIdx = 2; fpsIdx = 2; pct = 65;
-    } else if (preset == 2) {  // High (Sharp & Small: Native, 60 FPS, 80%)
-        resIdx = 0; fpsIdx = 2; pct = 80;
-    } else if (preset == 3) {  // Ultra (Near-Lossless: Native, 60 FPS, 100%)
-        resIdx = 0; fpsIdx = 2; pct = 100;
-    }
+    // Presets adjust ONLY Quality % (never overwrite the user's chosen Size or FPS!).
+    int pct = 80;
+    if (preset == 0) pct = 45;
+    else if (preset == 1) pct = 65;
+    else if (preset == 2) pct = 80;
+    else if (preset == 3) pct = 100;
 
-    SendMessageW(st.resCombo, CB_SETCURSEL, resIdx, 0);
-    SendMessageW(st.fpsCombo, CB_SETCURSEL, fpsIdx, 0);
     SendMessageW(st.qualitySlider, TBM_SETPOS, TRUE, pct);
     InvalidateRect(st.qualitySlider, nullptr, FALSE);
     UpdateQualityLabel(st);
 
     st.settings.videoQualityPreset = preset;
-    st.settings.resolution = resIdx;
-    st.settings.fpsIndex = fpsIdx;
     st.settings.qualityPercent = pct;
-    st.settings.rateControl = 1;  // Always clean CQP driven by Quality %
     st.settings.qp = QualityPercentToQp(pct);
     st.updatingControls = false;
 }
@@ -1710,9 +1701,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 SetWindowTextW(st->outputEdit, defName.c_str());
                 SaveAppSettings(st->settings);
             } else if ((id == kIdResCombo || id == kIdFpsCombo) && code == CBN_SELCHANGE) {
-                st->updatingControls = true;
-                SendMessageW(st->videoQualCombo, CB_SETCURSEL, 4, 0);
-                st->updatingControls = false;
                 st->settings = ReadSettingsFromUi(*st);
                 SaveAppSettings(st->settings);
             } else if ((id == kIdHkRecCombo || id == kIdHkPauseCombo) &&
