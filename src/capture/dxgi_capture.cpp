@@ -385,6 +385,17 @@ CaptureResult DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFr
         ReleaseFrame();
         return CaptureResult::Timeout;
     }
+    const int64_t nowUs = NowMicroseconds();
+    if (noDesktopChange && !noMouseChange) {
+        // Static desktop/browser where only the cursor moved: cap cursor-only frames to ~24 FPS to keep files tiny.
+        if (lastMouseOnlyUs_ > 0 && (nowUs - lastMouseOnlyUs_) < 41'667LL) {
+            ReleaseFrame();
+            return CaptureResult::Timeout;
+        }
+        lastMouseOnlyUs_ = nowUs;
+    } else {
+        lastMouseOnlyUs_ = nowUs;
+    }
 
     const HRESULT qiHr = desktopResource.As(&currentTexture_);
     if (FAILED(qiHr) || !currentTexture_) {
@@ -406,7 +417,7 @@ CaptureResult DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFr
     }
 
     outFrame.texture = outputTex;
-    outFrame.timestampUs = NowMicroseconds();
+    outFrame.timestampUs = nowUs;
     outFrame.width = width_;
     outFrame.height = height_;
     return CaptureResult::Frame;

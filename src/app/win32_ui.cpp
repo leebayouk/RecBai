@@ -420,7 +420,7 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 hdc,
                 L"• Pure C++20 & Native Win32 — zero Electron/WebView bloat, 0% idle CPU, and cached Dark Mica rendering.\n"
                 L"• Zero-Copy Direct3D 11 Pipeline — DXGI Desktop Duplication & WGC keep frames in GPU VRAM with hardware BGRA→NV12 scaling.\n"
-                L"• Direct GPU Encoding — AMD AMF (QVBR + VBAQ + 4-Ref), NVIDIA NVENC (Spatial & Temporal AQ), and HW MFT for HEVC/H.264/AV1.\n"
+                L"• Direct GPU Encoding — AMD AMF (CQP + VBAQ + 4-Ref), NVIDIA NVENC (Spatial & Temporal AQ), and HW MFT for HEVC/H.264/AV1.\n"
                 L"• Smooth 60 FPS Pacing & Cursor — 1 ms recording timer, VSync-aware frame pacing, and cached hardware cursor compositing.\n"
                 L"• Real-Time Audio & Clean Mic — WASAPI game loopback + mic mixer with noise gate, auto-leveler, soft-limiter, and live VU meters.\n"
                 L"• Fast-Seek MP4/MKV & Custom Hotkeys — 4s closed-GOP +faststart MP4, Opus MKV, Auto-Stop limits, and click-to-bind hotkeys.",
@@ -1068,7 +1068,7 @@ void ToggleRecording(UiState& st) {
             : (st.settings.fpsIndex == 3) ? 75u
             : (st.settings.fpsIndex == 4) ? 90u
             : (st.settings.fpsIndex == 5) ? 120u : 60u;
-    cfg.rateControl = RateControlMode::QVBR;
+    cfg.rateControl = RateControlMode::CQP;
     cfg.qp = QualityPercentToQp(st.settings.qualityPercent);
     cfg.bitrateKbps = 15000;
 

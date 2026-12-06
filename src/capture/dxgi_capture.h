@@ -59,6 +59,7 @@ private:
     HCURSOR lastCursor_ = nullptr;
     int cachedHotX_ = 0;
     int cachedHotY_ = 0;
+    int64_t lastMouseOnlyUs_ = 0;
     bool frameAcquired_ = false;
 };
 

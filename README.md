@@ -20,8 +20,8 @@
 
 </div>
 
-> **Latest Release — [v1.0.28](../../releases/latest):**
-> Adds **pre-allocated AMF surface pooling**, **pure-GPU D3D11 shader cursor compositing** (zero GDI stalls), **cached GPU input views**, **AMF Pre-Analysis lookahead** + **10-Bit HEVC (`P010`)** option, **separate Game + Mic audio tracks in MKV**, **Audio Output & Mic device pickers**, **one-click Copy Clip** for instant Discord `Ctrl+V`, **red/amber tray status badges**, and **custom click-to-bind hotkeys** (`F11` Record / `F12` Pause defaults).
+> **Latest Release — [v1.0.29](../../releases/latest):**
+> Restores ultra-small **Constant QP (CQP) + True VFR Idle Saving** (tiny files while browsing/idle, full sharpness in games), plus **pre-allocated AMF surface pooling**, **pure-GPU D3D11 shader cursor compositing**, **cached GPU input views**, **10-Bit HEVC (`P010`)**, **Split Audio (MKV)**, **Audio Output & Mic device pickers**, **one-click Copy Clip** for Discord, **red/amber tray status badges**, and **custom click-to-bind hotkeys** (`F11` / `F12` defaults).
 
 ---
 
@@ -29,7 +29,7 @@
 
 Most screen recorders are bloated, confusing to configure, or drop your game FPS. **RecBai** is built from scratch in pure **C++20 & Native Win32** (no Electron, no WebView, no heavy frameworks) so you can open it, click **Start Recording**, and get crisp, tiny videos with practically zero performance impact.
 
-- **Crisp Quality, Tiny File Sizes** — Defaults to **80% Quality • HEVC • MP4** with hardware **QVBR**, **Pre-Analysis lookahead**, **4 reference frames**, **full quarter-pixel motion search**, and **VBAQ** (plus optional **10-Bit HEVC**).
+- **Crisp Quality, Tiny File Sizes** — Defaults to **80% Quality • HEVC • MP4** with **Constant QP (CQP)**, **True VFR idle skipping**, **4 reference frames**, **full quarter-pixel motion search**, and **VBAQ**—so static/browsing screens take almost zero space while games stay razor sharp.
 - **0% Idle CPU & Zero-Copy GPU Pipeline** — Frames stay in GPU VRAM with pre-allocated AMF surface pools, cached video processor views, and pure-GPU cursor blending so games stay rock-solid.
 - **Beginner-Friendly by Default** — Clean one-click layout with an intuitive **10%–100% Quality** slider (independently decoupled from Size & FPS), one-click **Copy** for Discord, and an expandable **More ▾** panel.
 - **Instant, Glitch-Free Seeking** — Standard `+faststart` MP4 files with 4-second closed-GOP IDR keyframes play and scrub smoothly in Windows Media Player, VLC, Discord, CapCut, and Premiere.
@@ -41,7 +41,7 @@ Most screen recorders are bloated, confusing to configure, or drop your game FPS
 | Feature | What It Does |
 | :--- | :--- |
 | **3 Capture Modes** | **Entire Screen**, **Active Game (Auto)** (no game injection), and **Specific Window**—with pure-GPU shader cursor compositing. |
-| **Direct GPU Encoding** | Hardware **AMD AMF** (QVBR + Pre-Analysis + VBAQ + 4 Reference Frames + Auto B-Frames + optional 10-Bit HEVC), **NVIDIA NVENC** (Spatial + Temporal AQ + 10-Bit HEVC), and Windows Hardware MFT supporting **HEVC**, **H.264**, and **AV1**. |
+| **Direct GPU Encoding** | Hardware **AMD AMF** (CQP + VBAQ + 4 Reference Frames + Auto B-Frames + optional 10-Bit HEVC), **NVIDIA NVENC** (Spatial + Temporal AQ + 10-Bit HEVC), and Windows Hardware MFT supporting **HEVC**, **H.264**, and **AV1**. |
 | **Flexible Resolution & FPS** | Capture at **Native**, **1080p**, **900p Tiny**, **720p**, or **480p** across **30 / 48 / 60 / 75 / 90 / 120 FPS**. |
 | **Audio Mixer, Device Pickers & Split MKV** | Choose any Windows **Output** & **Mic** device, record `96k` AAC (MP4) or compact **Opus** (MKV) with optional **Split Audio (MKV)** (Game Track 1 + Mic Track 2), live **0–150%** volume sliders, real-time VU meters, and **Clean Mic** DSP. |
 | **Custom Hotkeys & One-Click Copy** | Click **Rec Key** or **Pause Key** in **More ▾** to bind any key or `Ctrl`/`Alt`/`Shift` combo (defaults: **`F11`** / **`F12`**), and click **Copy** after recording to paste straight into Discord (`Ctrl+V`). |
@@ -68,7 +68,7 @@ Most screen recorders are bloated, confusing to configure, or drop your game FPS
 
 ## Building from Source
 
-- **GitHub Actions (Recommended):** Push a version tag (e.g. `v1.0.28`) and `.github/workflows/release.yml` automatically compiles `RecBai.exe` with FFmpeg + AMD AMF and publishes `RecBai-win64.zip`.
+- **GitHub Actions (Recommended):** Push a version tag (e.g. `v1.0.29`) and `.github/workflows/release.yml` automatically compiles `RecBai.exe` with FFmpeg + AMD AMF and publishes `RecBai-win64.zip`.
 - **Local Build (Windows 10/11 x64 + Visual Studio + CMake + vcpkg):** Run **`build.bat`** or configure with `-DFR_USE_FFMPEG=ON`.
 
 ---
