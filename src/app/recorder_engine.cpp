@@ -185,7 +185,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     encCfg.height = converter.OutputHeight();
     encCfg.fpsNum = std::max(1u, config.fps);
     encCfg.fpsDen = 1;
-    encCfg.gopSeconds = 2u;  // 2-second closed-GOP IDR interval for instant, glitch-free seeking
+    encCfg.gopSeconds = 3u;  // 3-second closed-GOP IDR interval: smaller files + instant +faststart seeking
     encCfg.rateControl = config.rateControl;
     encCfg.bitrateKbps = std::max(500u, config.bitrateKbps);
     encCfg.qp = std::clamp(config.qp, 16u, 38u);

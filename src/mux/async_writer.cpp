@@ -158,7 +158,11 @@ void AsyncWriter::WriterLoop() {
                 audioCtx->sample_rate = static_cast<int>(config_.audio.sampleRate);
                 av_channel_layout_default(&audioCtx->ch_layout, audioChannels);
                 audioCtx->sample_fmt = AV_SAMPLE_FMT_FLTP;
-                audioCtx->bit_rate = static_cast<int64_t>(std::clamp(config_.audioBitrateKbps, 32u, 320u)) * 1000LL;
+                const int64_t targetAudioBps =
+                    static_cast<int64_t>(std::clamp(config_.audioBitrateKbps, 32u, 320u)) * 1000LL;
+                audioCtx->bit_rate = targetAudioBps;
+                audioCtx->rc_max_rate = (targetAudioBps * 115LL) / 100LL;
+                audioCtx->rc_buffer_size = static_cast<int>(targetAudioBps);
                 audioCtx->time_base = AVRational{1, audioCtx->sample_rate};
                 if (fmtCtx->oformat->flags & AVFMT_GLOBALHEADER) {
                     audioCtx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;

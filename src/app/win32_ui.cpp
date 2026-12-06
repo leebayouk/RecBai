@@ -524,9 +524,10 @@ void PlayCueBeepSync(bool enabled, DWORD freqHz, DWORD durationMs) {
     Sleep(30);  // Let audio output buffer finish draining before WASAPI loopback opens
 }
 
-void PlayCueBeepAsync(bool enabled, DWORD freqHz, DWORD durationMs, bool doubleBeep = false) {
+void PlayCueBeepAsync(bool enabled, DWORD freqHz, DWORD durationMs, bool doubleBeep = false, DWORD delayMs = 0) {
     if (!enabled) return;
-    std::thread([freqHz, durationMs, doubleBeep]() {
+    std::thread([freqHz, durationMs, doubleBeep, delayMs]() {
+        if (delayMs > 0) Sleep(delayMs);
         const auto wav1 = BuildSineChimeWav(freqHz, durationMs);
         PlaySoundW(reinterpret_cast<LPCWSTR>(wav1.data()), nullptr, SND_MEMORY | SND_SYNC | SND_NODEFAULT);
         if (doubleBeep) {
@@ -560,11 +561,12 @@ int VkToIndex(UINT vk) noexcept {
 
 uint32_t AudioPresetToBitrate(int preset) noexcept {
     switch (preset) {
-        case 1:  return 64;
-        case 2:  return 128;
-        case 4:  return 256;
-        case 3:
-        default: return 192;
+        case 0:  return 96;   // Mic-only compact voice bitrate when Game Audio is Off
+        case 1:  return 64;   // Low (64k • Small)
+        case 2:  return 128;  // Medium (128k • Balanced)
+        case 3:  return 192;  // High (192k • Crisp)
+        case 4:  return 256;  // Ultra (256k • Studio)
+        default: return 128;
     }
 }
 
@@ -998,7 +1000,7 @@ void HandlePauseToggle(UiState& st) {
     } else {
         // Pausing: pause audio FIRST, then play chime.
         const bool nowPaused = st.engine.TogglePause();
-        PlayCueBeepAsync(st.settings.audioCue, 620, 60);
+        PlayCueBeepAsync(st.settings.audioCue, 620, 60, false, 25);
         RefreshButtonLabels(st, true, nowPaused);
     }
     InvalidateLiveRegions(st.hwnd);
@@ -1359,10 +1361,10 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     makeLabel(L"Sound:", 28, 246, 64, 24);
     st.audioQualCombo = makeCombo(96, 246, 178, 140, kIdAudioQualCombo);
     SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Off (Mute Game)"));
-    SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Low Sound (Small)"));
-    SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Medium Sound"));
-    SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"High Sound (Crisp)"));
-    SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Ultra Sound (Studio)"));
+    SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Low (64k • Small)"));
+    SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Medium (128k)"));
+    SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"High (192k • Crisp)"));
+    SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Ultra (256k)"));
     SendMessageW(st.audioQualCombo, CB_SETCURSEL, st.settings.audioQualityPreset, 0);
 
     st.micCheck = makeCheck(L"Record Mic", 282, 247, 98, 22, kIdMicCheck, st.settings.enableMic);

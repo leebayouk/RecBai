@@ -83,7 +83,7 @@ public:
                 v += micFifo_.front() * micGain;
                 micFifo_.pop_front();
             }
-            sysSamples[i] = std::clamp(v, -1.0f, 1.0f);
+            sysSamples[i] = (std::fabs(v) > 0.92f) ? std::tanh(v) : v;
         }
     }
 

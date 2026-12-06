@@ -10,7 +10,7 @@ struct AppSettings {
     int captureMode = 1;         // 0 = Fullscreen, 1 = Game, 2 = Window
     int outputFormat = 0;        // 0 = MP4 (Default), 1 = MKV (Crash-Safe)
     int videoQualityPreset = 2;  // 0 = Low, 1 = Medium, 2 = High, 3 = Ultra, 4 = Custom
-    int audioQualityPreset = 3;  // 0 = Off, 1 = Low (64k), 2 = Med (128k), 3 = High (192k), 4 = Ultra (256k)
+    int audioQualityPreset = 2;  // 0 = Off, 1 = Low (64k), 2 = Med (128k Default), 3 = High (192k), 4 = Ultra (256k)
     bool showAdvanced = false;
 
     int codec = 0;               // 0 = HEVC (Default), 1 = H.264, 2 = AV1
