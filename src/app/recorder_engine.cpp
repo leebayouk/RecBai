@@ -169,11 +169,19 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         capture = std::move(game);
     }
 
-    // Never upscale above native source resolution (prevents scaling blur on smaller displays/windows).
-    const uint32_t srcW = capture->Width();
-    const uint32_t srcH = capture->Height();
-    const uint32_t rawOutW = (config.outWidth > 0 && config.outWidth < srcW) ? config.outWidth : srcW;
-    const uint32_t rawOutH = (config.outHeight > 0 && config.outHeight < srcH) ? config.outHeight : srcH;
+    // Scale proportionally inside target bounds without upscaling or distorting non-16:9 windows/ultrawides.
+    const uint32_t srcW = std::max(2u, capture->Width());
+    const uint32_t srcH = std::max(2u, capture->Height());
+    uint32_t rawOutW = srcW;
+    uint32_t rawOutH = srcH;
+    if (config.outWidth > 0 && config.outHeight > 0 &&
+        (srcW > config.outWidth || srcH > config.outHeight)) {
+        const double scaleW = static_cast<double>(config.outWidth) / static_cast<double>(srcW);
+        const double scaleH = static_cast<double>(config.outHeight) / static_cast<double>(srcH);
+        const double scale = std::min(1.0, std::min(scaleW, scaleH));
+        rawOutW = static_cast<uint32_t>(std::lround(static_cast<double>(srcW) * scale));
+        rawOutH = static_cast<uint32_t>(std::lround(static_cast<double>(srcH) * scale));
+    }
     const uint32_t outW = std::max(2u, rawOutW & ~1u);
     const uint32_t outH = std::max(2u, rawOutH & ~1u);
 
@@ -208,7 +216,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         return;
     }
     if (encoder->UsingTenBit() && !converter.IsTenBit()) {
-        // GPU video processor lacked P010 support: re-create encoder in 8-bit NV12 so textures always match.
+        // Release 10-bit session first so GPUs with strict concurrent encoder limits never fail fallback.
+        encoder.reset();
         encCfg.tenBit = false;
         encoder = CreateHardwareEncoder(gpu, encCfg);
         if (!encoder) {
@@ -222,11 +231,12 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     const int64_t sessionStartUs = NowMicroseconds();
     startTimeUs_.store(sessionStartUs, std::memory_order_relaxed);
 
+    // Declare mixer & writer before audio capture threads so destruction order is strictly reverse-safe.
+    AudioMixer mixer;
+    mixer.ResetCleanMic();
     AsyncWriter writer;
     WasapiCapture sysAudio;
     WasapiCapture micAudio;
-    AudioMixer mixer;
-    mixer.ResetCleanMic();
     AudioFormat activeAudioFmt{};
     AudioFormat micAudioFmt{};
     bool sysRunning = false;
@@ -252,8 +262,12 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         }, config.sysAudioDeviceId);
         if (sysRunning) {
             activeAudioFmt = sysAudio.Format();
+            // Pre-configure target format before micAudio starts so early mic chunks never resample with stale rates.
+            mixer.Configure(activeAudioFmt.sampleRate, activeAudioFmt.channels, 48000u, 1);
             LogLine("INFO", "WASAPI System Audio started (%u Hz, %u ch).",
                     activeAudioFmt.sampleRate, activeAudioFmt.channels);
+        } else {
+            LogLine("WARN", "WASAPI System Audio failed to start.");
         }
     }
 

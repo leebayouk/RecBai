@@ -14,8 +14,7 @@
 namespace fr {
 
 // Zero-copy Direct3D 11 hardware encoder backed by Windows Media Foundation hardware MFTs.
-// Automatically uses NVIDIA NVENC MFT on NVIDIA GPUs and AMD AMF MFT on AMD GPUs
-// with zero external SDK downloads required.
+// Supports both synchronous and asynchronous (IMFMediaEventGenerator) hardware MFTs.
 class MfHwEncoder final : public IVideoEncoder {
 public:
     ~MfHwEncoder() override;
@@ -28,14 +27,19 @@ public:
     const char* Name() const noexcept override { return "Media Foundation Hardware MFT (D3D11)"; }
 
 private:
-    bool DrainOutputs(std::vector<EncodedPacket>& outPackets);
+    bool ProcessAsyncEvents(std::vector<EncodedPacket>& outPackets, bool waitForNeedInput, bool waitForDrain);
+    bool PullSingleOutput(std::vector<EncodedPacket>& outPackets);
+    bool DrainSyncOutputs(std::vector<EncodedPacket>& outPackets);
 
     EncodeConfig config_{};
     bool mfStarted_ = false;
+    bool isAsyncMft_ = false;
+    uint32_t pendingNeedInput_ = 0;
     UINT resetToken_ = 0;
 
     Microsoft::WRL::ComPtr<IMFDXGIDeviceManager> dxgiManager_;
     Microsoft::WRL::ComPtr<IMFTransform> encoder_;
+    Microsoft::WRL::ComPtr<IMFMediaEventGenerator> eventGen_;
     DWORD inputStreamId_ = 0;
     DWORD outputStreamId_ = 0;
     bool outputProvidesSamples_ = false;

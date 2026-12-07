@@ -26,22 +26,23 @@ void WgcCapture::Stop() {
     ReleaseFrame();
 
     if (framePool_ && frameArrivedToken_) {
-        framePool_.FrameArrived(frameArrivedToken_);
+        try { framePool_.FrameArrived(frameArrivedToken_); } catch (...) {}
         frameArrivedToken_ = {};
     }
     if (item_ && closedToken_) {
-        item_.Closed(closedToken_);
+        try { item_.Closed(closedToken_); } catch (...) {}
         closedToken_ = {};
     }
     if (session_) {
-        session_.Close();
+        try { session_.Close(); } catch (...) {}
         session_ = nullptr;
     }
     if (framePool_) {
-        framePool_.Close();
+        try { framePool_.Close(); } catch (...) {}
         framePool_ = nullptr;
     }
     item_ = nullptr;
+    cbState_.reset();
 }
 
 bool WgcCapture::InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCursor) {
@@ -50,7 +51,7 @@ bool WgcCapture::InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCur
     gpu_ = &gpu;
     hwnd_ = hwnd;
     captureCursor_ = captureCursor;
-    closed_.store(false, std::memory_order_release);
+    cbState_ = std::make_shared<CallbackState>();
 
     if (!gpu_ || !hwnd_ || !IsWindow(hwnd_)) {
         std::fprintf(stderr, "[WgcCapture] Invalid GPU context or HWND.\n");
@@ -87,26 +88,32 @@ bool WgcCapture::InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCur
 
         session_ = framePool_.CreateCaptureSession(item_);
 
-        if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
-                L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsCursorCaptureEnabled")) {
-            session_.IsCursorCaptureEnabled(captureCursor_);
-        }
-        if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
-                L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsBorderRequired")) {
-            session_.IsBorderRequired(false);
-        }
+        try {
+            if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
+                    L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsCursorCaptureEnabled")) {
+                session_.IsCursorCaptureEnabled(captureCursor_);
+            }
+        } catch (...) {}
 
-        closedToken_ = item_.Closed([this](auto&&, auto&&) {
-            closed_.store(true, std::memory_order_release);
-            cv_.notify_all();
+        try {
+            if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
+                    L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsBorderRequired")) {
+                session_.IsBorderRequired(false);
+            }
+        } catch (...) {}
+
+        auto state = cbState_;
+        closedToken_ = item_.Closed([state](auto&&, auto&&) {
+            state->closed.store(true, std::memory_order_release);
+            state->cv.notify_all();
         });
 
-        frameArrivedToken_ = framePool_.FrameArrived([this](auto&&, auto&&) {
+        frameArrivedToken_ = framePool_.FrameArrived([state](auto&&, auto&&) {
             {
-                std::lock_guard<std::mutex> lock(mutex_);
-                hasPendingFrame_ = true;
+                std::lock_guard<std::mutex> lock(state->mutex);
+                state->hasPendingFrame = true;
             }
-            cv_.notify_one();
+            state->cv.notify_one();
         });
 
         session_.StartCapture();
@@ -127,30 +134,30 @@ bool WgcCapture::Recreate() {
 }
 
 CaptureResult WgcCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFrame) {
-    if (!framePool_) {
+    if (!framePool_ || !cbState_) {
         return CaptureResult::Error;
     }
-    if (closed_.load(std::memory_order_acquire)) {
+    if (cbState_->closed.load(std::memory_order_acquire)) {
         return CaptureResult::Closed;
     }
 
     ReleaseFrame();
 
     {
-        std::unique_lock<std::mutex> lock(mutex_);
-        if (!hasPendingFrame_) {
-            const bool signaled = cv_.wait_for(
+        std::unique_lock<std::mutex> lock(cbState_->mutex);
+        if (!cbState_->hasPendingFrame) {
+            const bool signaled = cbState_->cv.wait_for(
                 lock, std::chrono::milliseconds(timeoutMs), [this]() {
-                    return hasPendingFrame_ || closed_.load(std::memory_order_acquire);
+                    return cbState_->hasPendingFrame || cbState_->closed.load(std::memory_order_acquire);
                 });
-            if (closed_.load(std::memory_order_acquire)) {
+            if (cbState_->closed.load(std::memory_order_acquire)) {
                 return CaptureResult::Closed;
             }
             if (!signaled) {
                 return CaptureResult::Timeout;
             }
         }
-        hasPendingFrame_ = false;
+        cbState_->hasPendingFrame = false;
     }
 
     try {
@@ -210,8 +217,9 @@ CaptureResult WgcCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFra
         std::fprintf(stderr, "[WgcCapture] AcquireFrame WinRT error 0x%08X: %ls\n",
                      static_cast<unsigned>(err.code().value), err.message().c_str());
         ReleaseFrame();
-        return closed_.load(std::memory_order_acquire) ? CaptureResult::Closed
-                                                       : CaptureResult::AccessLost;
+        return (cbState_ && cbState_->closed.load(std::memory_order_acquire))
+                   ? CaptureResult::Closed
+                   : CaptureResult::AccessLost;
     }
 }
 

@@ -137,7 +137,14 @@ bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) 
     encCfg.rcParams.enableAQ = 1;
     encCfg.rcParams.aqStrength = 8;
     encCfg.rcParams.enableTemporalAQ = 1;
-    encCfg.frameIntervalP = 3;  // 2 B-frames on supported NVIDIA GPUs (fallback to 1 if unsupported)
+    encCfg.frameIntervalP = 1;  // Synchronous 1-in 1-out (matches single bitstream buffer + VFR DTS)
+    if (config_.codec == VideoCodec::H264) {
+        encCfg.encodeCodecConfig.h264Config.repeatSPSPPS = 1;
+        encCfg.encodeCodecConfig.h264Config.idrPeriod = encCfg.gopLength;
+    } else if (config_.codec == VideoCodec::HEVC) {
+        encCfg.encodeCodecConfig.hevcConfig.repeatSPSPPS = 1;
+        encCfg.encodeCodecConfig.hevcConfig.idrPeriod = encCfg.gopLength;
+    }
     usingTenBit_ = false;
     if (config_.codec == VideoCodec::HEVC && config_.tenBit) {
         encCfg.profileGUID = NV_ENC_HEVC_PROFILE_MAIN10_GUID;
@@ -160,13 +167,14 @@ bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) 
     initParams.encodeConfig = &encCfg;
 
     if (api.fn.nvEncInitializeEncoder(encoder_, &initParams) != NV_ENC_SUCCESS) {
-        encCfg.frameIntervalP = 1;
         if (usingTenBit_) {
             usingTenBit_ = false;
             encCfg.profileGUID = NV_ENC_HEVC_PROFILE_MAIN_GUID;
             encCfg.encodeCodecConfig.hevcConfig.pixelBitDepthMinus8 = 0;
-        }
-        if (api.fn.nvEncInitializeEncoder(encoder_, &initParams) != NV_ENC_SUCCESS) {
+            if (api.fn.nvEncInitializeEncoder(encoder_, &initParams) != NV_ENC_SUCCESS) {
+                return false;
+            }
+        } else {
             return false;
         }
     }
@@ -249,14 +257,32 @@ bool NvencEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     return true;
 }
 
-bool NvencEncoder::Flush(std::vector<EncodedPacket>&) {
+bool NvencEncoder::Flush(std::vector<EncodedPacket>& outPackets) {
     if (!encoder_) {
         return true;
     }
+    auto& api = GetApi().fn;
     NV_ENC_PIC_PARAMS eos{};
     eos.version = NV_ENC_PIC_PARAMS_VER;
     eos.encodePicFlags = NV_ENC_PIC_FLAG_EOS;
-    GetApi().fn.nvEncEncodePicture(encoder_, &eos);
+    eos.outputBitstream = bitstreamBuffer_;
+    if (api.nvEncEncodePicture(encoder_, &eos) == NV_ENC_SUCCESS && bitstreamBuffer_) {
+        NV_ENC_LOCK_BITSTREAM lock{};
+        lock.version = NV_ENC_LOCK_BITSTREAM_VER;
+        lock.outputBitstream = bitstreamBuffer_;
+        if (api.nvEncLockBitstream(encoder_, &lock) == NV_ENC_SUCCESS) {
+            if (lock.bitstreamSizeInBytes > 0 && lock.bitstreamBufferPtr) {
+                EncodedPacket pkt{};
+                pkt.data.resize(lock.bitstreamSizeInBytes);
+                std::memcpy(pkt.data.data(), lock.bitstreamBufferPtr, lock.bitstreamSizeInBytes);
+                pkt.ptsUs = static_cast<int64_t>(lock.outputTimeStamp);
+                pkt.dtsUs = pkt.ptsUs;
+                pkt.keyframe = (lock.pictureType == NV_ENC_PIC_TYPE_IDR);
+                outPackets.push_back(std::move(pkt));
+            }
+            api.nvEncUnlockBitstream(encoder_, bitstreamBuffer_);
+        }
+    }
     return true;
 }
 

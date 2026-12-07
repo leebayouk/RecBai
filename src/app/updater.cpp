@@ -21,6 +21,16 @@ std::wstring Utf8ToWide(const std::string& s) {
     return out;
 }
 
+std::string WideToUtf8(const std::wstring& w) {
+    if (w.empty()) return {};
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
+                                           nullptr, 0, nullptr, nullptr);
+    std::string out(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
+                        out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
 std::string StripLeadingV(std::string v) {
     if (!v.empty() && (v[0] == 'v' || v[0] == 'V')) {
         v.erase(0, 1);
@@ -132,9 +142,29 @@ bool HttpGetToBuffer(const std::wstring& url, std::vector<uint8_t>& outData, std
         return false;
     }
 
+    DWORD contentLen = 0;
+    DWORD contentLenSize = sizeof(contentLen);
+    const bool hasContentLen = (WinHttpQueryHeaders(request,
+                                                    WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                                                    WINHTTP_HEADER_NAME_BY_INDEX,
+                                                    &contentLen,
+                                                    &contentLenSize,
+                                                    WINHTTP_NO_HEADER_INDEX) != FALSE);
+
     outData.clear();
-    DWORD available = 0;
-    while (WinHttpQueryDataAvailable(request, &available) && available > 0) {
+    if (hasContentLen && contentLen > 0) {
+        outData.reserve(contentLen);
+    }
+
+    while (true) {
+        DWORD available = 0;
+        if (!WinHttpQueryDataAvailable(request, &available)) {
+            outError = "Connection dropped while downloading update.";
+            return false;
+        }
+        if (available == 0) {
+            break;
+        }
         const size_t offset = outData.size();
         outData.resize(offset + available);
         DWORD bytesRead = 0;
@@ -143,11 +173,18 @@ bool HttpGetToBuffer(const std::wstring& url, std::vector<uint8_t>& outData, std
             return false;
         }
         outData.resize(offset + bytesRead);
+        if (bytesRead == 0) {
+            break;
+        }
+    }
+
+    if (hasContentLen && contentLen > 0 && outData.size() != static_cast<size_t>(contentLen)) {
+        outError = "Incomplete update download.";
+        return false;
     }
     return true;
 }
 
-// Extracts the JSON string value for a given key (handles simple GitHub API JSON fields).
 std::string ExtractJsonStringField(const std::string& json, const std::string& key, size_t startPos = 0) {
     const std::string pattern = "\"" + key + "\"";
     size_t pos = json.find(pattern, startPos);
@@ -229,8 +266,8 @@ bool DownloadAndInstallUpdate(const std::string& downloadUrl, std::string& outEr
         return false;
     }
 
-    // Verify ZIP local file header magic ("PK\x03\x04") so a corrupt response never overwrites the app.
-    if (zipBytes.size() < 4 || zipBytes[0] != 0x50 || zipBytes[1] != 0x4B ||
+    // Verify ZIP local file header magic ("PK\x03\x04") and minimum End-of-Central-Directory size.
+    if (zipBytes.size() < 26 || zipBytes[0] != 0x50 || zipBytes[1] != 0x4B ||
         zipBytes[2] != 0x03 || zipBytes[3] != 0x04) {
         outError = "Downloaded update is not a valid ZIP archive.";
         return false;
@@ -263,11 +300,12 @@ bool DownloadAndInstallUpdate(const std::string& downloadUrl, std::string& outEr
     const std::wstring installDir = (slash != std::wstring::npos) ? exePath.substr(0, slash) : L".";
 
     const DWORD pid = GetCurrentProcessId();
-    const std::wstring scriptPath = stageDir + L"\\apply_update.cmd";
+    const std::wstring psScriptPath = stageDir + L"\\apply_update.ps1";
     {
-        std::wofstream bat(scriptPath, std::ios::trunc);
-        if (!bat.is_open()) {
-            outError = "Failed to create updater script.";
+        // Write UTF-8 with BOM so PowerShell 5.1 reads non-ASCII Windows usernames/paths cleanly.
+        std::ofstream ps(psScriptPath, std::ios::binary | std::ios::trunc);
+        if (!ps.is_open()) {
+            outError = "Failed to create updater PowerShell script.";
             return false;
         }
         auto escapePsSingle = [](const std::wstring& s) {
@@ -279,22 +317,26 @@ bool DownloadAndInstallUpdate(const std::string& downloadUrl, std::string& outEr
             }
             return out;
         };
-        bat << L"@echo off\r\n"
-            << L"setlocal\r\n"
-            << L":waitloop\r\n"
-            << L"tasklist /FI \"PID eq " << pid << L"\" 2>nul | find \"" << pid << L"\" >nul\r\n"
-            << L"if not errorlevel 1 (\r\n"
-            << L"  timeout /t 1 /nobreak >nul\r\n"
-            << L"  goto waitloop\r\n"
-            << L")\r\n"
-            << L"timeout /t 1 /nobreak >nul\r\n"
-            << L"powershell -NoProfile -ExecutionPolicy Bypass -Command \"Expand-Archive -LiteralPath '"
-            << escapePsSingle(zipPath) << L"' -DestinationPath '" << escapePsSingle(installDir) << L"' -Force\"\r\n"
-            << L"start \"\" \"" << exePath << L"\"\r\n"
-            << L"rd /s /q \"" << stageDir << L"\" 2>nul\r\n";
+        const std::wstring scriptW =
+            L"$ErrorActionPreference = 'Stop'\r\n"
+            L"try {\r\n"
+            L"  $p = Get-Process -Id " + std::to_wstring(pid) + L" -ErrorAction SilentlyContinue\r\n"
+            L"  if ($p) { $p.WaitForExit(30000) | Out-Null }\r\n"
+            L"} catch {}\r\n"
+            L"Start-Sleep -Milliseconds 400\r\n"
+            L"Expand-Archive -LiteralPath '" + escapePsSingle(zipPath) +
+            L"' -DestinationPath '" + escapePsSingle(installDir) + L"' -Force\r\n"
+            L"Start-Process -FilePath '" + escapePsSingle(exePath) + L"'\r\n"
+            L"Start-Sleep -Milliseconds 300\r\n"
+            L"Remove-Item -LiteralPath '" + escapePsSingle(stageDir) + L"' -Recurse -Force -ErrorAction SilentlyContinue\r\n";
+
+        const unsigned char bom[3] = {0xEF, 0xBB, 0xBF};
+        ps.write(reinterpret_cast<const char*>(bom), 3);
+        const std::string utf8Script = WideToUtf8(scriptW);
+        ps.write(utf8Script.data(), static_cast<std::streamsize>(utf8Script.size()));
     }
 
-    std::wstring cmdLine = L"cmd.exe /C \"" + scriptPath + L"\"";
+    std::wstring cmdLine = L"powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + psScriptPath + L"\"";
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW;

@@ -7,12 +7,12 @@
 
 #include <array>
 #include <cstdint>
-#include <unordered_map>
 
 namespace fr {
 
 // Zero-copy hardware BGRA -> NV12/P010 converter & GPU scaler using ID3D11VideoProcessor.
-// Pre-allocates a fixed ring of textures and caches input views so there are zero allocations per frame.
+// Pre-allocates a fixed ring of textures so output buffers never allocate per frame,
+// without pinning external DXGI/WGC capture textures across frames.
 class ColorConverter {
 public:
     static constexpr size_t kPoolSize = 4;
@@ -49,7 +49,6 @@ private:
 
     std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, kPoolSize> nv12Pool_;
     std::array<Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView>, kPoolSize> outputViews_;
-    std::unordered_map<ID3D11Texture2D*, Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView>> inputViewCache_;
     size_t poolIndex_ = 0;
 };
 

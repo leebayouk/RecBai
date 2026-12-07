@@ -14,6 +14,8 @@ namespace fr {
 // Uses pure-GPU D3D11 shader alpha-blending for hardware cursor compositing (zero GDI GetDC stalls).
 class DxgiCapture final : public ICaptureSource {
 public:
+    ~DxgiCapture() override { ReleaseFrame(); }
+
     bool Initialize(D3DContext& gpu, uint32_t outputIndex = 0, bool captureCursor = true);
 
     CaptureResult AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFrame) override;

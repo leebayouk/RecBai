@@ -130,9 +130,10 @@ bool DxgiCapture::EnsureCursorPipeline() {
         return false;
     }
 
+    // DrawIconEx outputs premultiplied BGRA into the DIB, so blend with SrcBlend = ONE.
     D3D11_BLEND_DESC blendDesc{};
     blendDesc.RenderTarget[0].BlendEnable = TRUE;
-    blendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+    blendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
     blendDesc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
     blendDesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
     blendDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
@@ -255,9 +256,9 @@ bool DxgiCapture::UploadCursorTexture(HCURSOR hCursor) {
         SelectObject(memDc, oldBmp);
         for (size_t i = 0; i < pixelCount; ++i) {
             const bool opaque = (px[i * 4] == 0) || (colorCopy[i * 4] | colorCopy[i * 4 + 1] | colorCopy[i * 4 + 2]) != 0;
-            px[i * 4 + 0] = colorCopy[i * 4 + 0];
-            px[i * 4 + 1] = colorCopy[i * 4 + 1];
-            px[i * 4 + 2] = colorCopy[i * 4 + 2];
+            px[i * 4 + 0] = opaque ? colorCopy[i * 4 + 0] : 0;
+            px[i * 4 + 1] = opaque ? colorCopy[i * 4 + 1] : 0;
+            px[i * 4 + 2] = opaque ? colorCopy[i * 4 + 2] : 0;
             px[i * 4 + 3] = opaque ? 255 : 0;
         }
     }
@@ -319,6 +320,8 @@ void DxgiCapture::DrawCursorOnCanvas() {
     ID3D11DeviceContext* ctx = gpu_->ImmediateContext();
     ID3D11RenderTargetView* rtv = cursorRtv_.Get();
     ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    ctx->OMSetDepthStencilState(nullptr, 0);
+    ctx->RSSetState(nullptr);
 
     const float blendFactor[4] = {0.f, 0.f, 0.f, 0.f};
     ctx->OMSetBlendState(cursorBlend_.Get(), blendFactor, 0xFFFFFFFFu);
@@ -369,7 +372,10 @@ CaptureResult DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFr
     if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
         return CaptureResult::Timeout;
     }
-    if (hr == DXGI_ERROR_ACCESS_LOST) {
+    if (hr == DXGI_ERROR_ACCESS_LOST ||
+        hr == DXGI_ERROR_SESSION_DISCONNECTED ||
+        hr == DXGI_ERROR_INVALID_CALL ||
+        hr == E_ACCESSDENIED) {
         return CaptureResult::AccessLost;
     }
     if (FAILED(hr)) {

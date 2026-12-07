@@ -31,6 +31,7 @@ MfHwEncoder::~MfHwEncoder() {
     if (encoder_) {
         encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
         encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+        eventGen_.Reset();
         encoder_.Reset();
     }
     dxgiManager_.Reset();
@@ -45,6 +46,8 @@ bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         return false;
     }
     config_ = config;
+    isAsyncMft_ = false;
+    pendingNeedInput_ = 0;
 
     HRESULT hr = MFStartup(MF_VERSION, MFSTARTUP_LITE);
     if (FAILED(hr)) {
@@ -95,6 +98,9 @@ bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         UINT32 isAsync = 0;
         if (SUCCEEDED(mftAttrs->GetUINT32(MF_TRANSFORM_ASYNC, &isAsync)) && isAsync) {
             mftAttrs->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE);
+            if (SUCCEEDED(encoder_.As(&eventGen_)) && eventGen_) {
+                isAsyncMft_ = true;
+            }
         }
     }
 
@@ -111,7 +117,6 @@ bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         }
     }
 
-    // Configure VBR or CQP (Quality) mode via ICodecAPI.
     Microsoft::WRL::ComPtr<ICodecAPI> codecApi;
     if (SUCCEEDED(encoder_.As(&codecApi))) {
         VARIANT var{};
@@ -145,7 +150,6 @@ bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
             codecApi->SetValue(&CODECAPI_AVLowLatencyMode, &var);
         }
 
-        // Force an immediate IDR keyframe on frame 0 for clean playback and replay slicing.
         var.vt = VT_UI4;
         var.ulVal = 1;
         codecApi->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &var);
@@ -193,6 +197,43 @@ bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     return true;
 }
 
+bool MfHwEncoder::ProcessAsyncEvents(std::vector<EncodedPacket>& outPackets,
+                                     bool waitForNeedInput,
+                                     bool waitForDrain) {
+    if (!eventGen_) return false;
+    int spin = 0;
+    while (true) {
+        if (waitForNeedInput && pendingNeedInput_ > 0) {
+            return true;
+        }
+        const bool blocking = (waitForNeedInput && pendingNeedInput_ == 0) || waitForDrain;
+        const DWORD flags = blocking ? 0 : MF_EVENT_FLAG_NO_WAIT;
+        Microsoft::WRL::ComPtr<IMFMediaEvent> ev;
+        const HRESULT hr = eventGen_->GetEvent(flags, &ev);
+        if (hr == MF_E_NO_EVENTS_AVAILABLE) {
+            return !blocking;
+        }
+        if (FAILED(hr) || !ev) {
+            return false;
+        }
+        MediaEventType met = MEUnknown;
+        ev->GetType(&met);
+        if (met == METransformNeedInput) {
+            ++pendingNeedInput_;
+        } else if (met == METransformHaveOutput) {
+            PullSingleOutput(outPackets);
+        } else if (met == METransformDrainComplete) {
+            if (waitForDrain) return true;
+        } else if (met == MEError) {
+            return false;
+        }
+        if (++spin > 256) {
+            break;
+        }
+    }
+    return true;
+}
+
 bool MfHwEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
                               int64_t ptsUs,
                               std::vector<EncodedPacket>& outPackets) {
@@ -222,16 +263,28 @@ bool MfHwEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
         static_cast<LONGLONG>(std::max(1u, config_.fpsNum));
     sample->SetSampleDuration(frameDur100ns);
 
+    if (isAsyncMft_) {
+        if (!ProcessAsyncEvents(outPackets, true, false) || pendingNeedInput_ == 0) {
+            return false;
+        }
+        --pendingNeedInput_;
+        hr = encoder_->ProcessInput(inputStreamId_, sample.Get(), 0);
+        if (FAILED(hr)) {
+            return false;
+        }
+        return ProcessAsyncEvents(outPackets, false, false);
+    }
+
     hr = encoder_->ProcessInput(inputStreamId_, sample.Get(), 0);
     if (hr == MF_E_NOTACCEPTING) {
-        DrainOutputs(outPackets);
+        DrainSyncOutputs(outPackets);
         hr = encoder_->ProcessInput(inputStreamId_, sample.Get(), 0);
     }
     if (FAILED(hr)) {
         return false;
     }
 
-    return DrainOutputs(outPackets);
+    return DrainSyncOutputs(outPackets);
 }
 
 bool MfHwEncoder::Flush(std::vector<EncodedPacket>& outPackets) {
@@ -239,10 +292,13 @@ bool MfHwEncoder::Flush(std::vector<EncodedPacket>& outPackets) {
         return true;
     }
     encoder_->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
-    return DrainOutputs(outPackets);
+    if (isAsyncMft_) {
+        return ProcessAsyncEvents(outPackets, false, true);
+    }
+    return DrainSyncOutputs(outPackets);
 }
 
-bool MfHwEncoder::DrainOutputs(std::vector<EncodedPacket>& outPackets) {
+bool MfHwEncoder::PullSingleOutput(std::vector<EncodedPacket>& outPackets) {
     int streamChanges = 0;
     while (true) {
         MFT_OUTPUT_DATA_BUFFER outBuf{};
@@ -268,7 +324,7 @@ bool MfHwEncoder::DrainOutputs(std::vector<EncodedPacket>& outPackets) {
         }
 
         if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) {
-            break;
+            return false;
         }
         if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
             if (++streamChanges > 4) {
@@ -325,6 +381,12 @@ bool MfHwEncoder::DrainOutputs(std::vector<EncodedPacket>& outPackets) {
                 produced->Release();
             }
         }
+        return true;
+    }
+}
+
+bool MfHwEncoder::DrainSyncOutputs(std::vector<EncodedPacket>& outPackets) {
+    while (PullSingleOutput(outPackets)) {
     }
     return true;
 }

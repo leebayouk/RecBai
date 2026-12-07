@@ -33,6 +33,7 @@ const wchar_t* CodecToAmfComponent(VideoCodec codec) noexcept {
 void PullAmfOutputs(amf::AMFComponent* comp,
                     VideoCodec codec,
                     bool bFramesActive,
+                    int64_t frameDurUs,
                     std::deque<int64_t>& dtsQueue,
                     std::vector<EncodedPacket>& outPackets,
                     bool drainUntilEof) {
@@ -62,8 +63,10 @@ void PullAmfOutputs(amf::AMFComponent* comp,
             std::memcpy(pkt.data.data(), buffer->GetNative(), buffer->GetSize());
             pkt.ptsUs = data->GetPts() / 10LL;  // 100-ns -> us
             if (bFramesActive && !dtsQueue.empty()) {
-                pkt.dtsUs = std::min(dtsQueue.front(), pkt.ptsUs);
+                const int64_t rawDts = std::min(dtsQueue.front(), pkt.ptsUs);
                 dtsQueue.pop_front();
+                // Clamp PTS-DTS spread on VFR idle gaps so MP4 players never see multi-second negative CTS.
+                pkt.dtsUs = std::max(rawDts, pkt.ptsUs - 2 * frameDurUs);
             } else {
                 pkt.dtsUs = pkt.ptsUs;
                 if (!dtsQueue.empty()) dtsQueue.pop_front();
@@ -279,10 +282,26 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         comp->SetProperty(AMF_VIDEO_ENCODER_AV1_FRAMESIZE,
                           AMFConstructSize(config_.width, config_.height));
         comp->SetProperty(AMF_VIDEO_ENCODER_AV1_FRAMERATE, AMFConstructRate(static_cast<amf_uint32>(fpsNum), static_cast<amf_uint32>(fpsDen)));
-        comp->SetProperty(AMF_VIDEO_ENCODER_AV1_TARGET_BITRATE, targetBps);
+        comp->SetProperty(AMF_VIDEO_ENCODER_AV1_GOP_SIZE, gop);
+        if (config_.rateControl == RateControlMode::CQP) {
+            comp->SetProperty(AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD,
+                              AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD_CONSTANT_QP);
+            comp->SetProperty(AMF_VIDEO_ENCODER_AV1_Q_INDEX_INTRA, std::max<amf_int64>(15, qp * 4));
+            comp->SetProperty(AMF_VIDEO_ENCODER_AV1_Q_INDEX_INTER, std::min<amf_int64>(240, qp * 4 + 8));
+        } else {
+            comp->SetProperty(AMF_VIDEO_ENCODER_AV1_TARGET_BITRATE, targetBps);
+        }
     }
 
     res = comp->Init(initFmt, config_.width, config_.height);
+    if (res != AMF_OK && usingTenBit_ && config_.codec == VideoCodec::HEVC) {
+        // Retry 8-bit HEVC with 4 ref frames intact before degrading settings (e.g., Polaris RX 580).
+        usingTenBit_ = false;
+        initFmt = amf::AMF_SURFACE_NV12;
+        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_PROFILE, AMF_VIDEO_ENCODER_HEVC_PROFILE_MAIN);
+        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_COLOR_BIT_DEPTH, static_cast<amf_int64>(AMF_COLOR_BIT_DEPTH_8));
+        res = comp->Init(initFmt, config_.width, config_.height);
+    }
     if (res != AMF_OK && config_.rateControl == RateControlMode::QVBR) {
         // Stage 1 fallback: disable Pre-Analysis (unsupported on Polaris/older drivers) while keeping QVBR + 4-Ref.
         LogLine("WARN", "AmfEncoder: Init with PA failed (%d); retrying without Pre-Analysis.", static_cast<int>(res));
@@ -323,6 +342,13 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         }
     }
 
+    if (config_.codec == VideoCodec::H264 && bFramesActive_) {
+        amf_int64 actualB = 0;
+        if (comp->GetProperty(AMF_VIDEO_ENCODER_B_PIC_PATTERN, &actualB) != AMF_OK || actualB <= 0) {
+            bFramesActive_ = false;
+        }
+    }
+
     // Pre-allocate a 6-surface DX11 ring pool to eliminate per-frame AllocSurface() overhead.
     constexpr size_t kAmfPoolSize = 6;
     surfacePool_.reserve(kAmfPoolSize);
@@ -349,6 +375,7 @@ bool AmfEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     }
     auto* ctx = static_cast<amf::AMFContext*>(context_);
     auto* comp = static_cast<amf::AMFComponent*>(component_);
+    const int64_t frameDurUs = 1'000'000LL / static_cast<int64_t>(std::max(1u, config_.fpsNum));
 
     // Acquire a free pre-allocated surface from the ring pool (refcount == 1 means GPU is done with it).
     // Skip the pool on Frame 0 so FORCE_PICTURE_TYPE_IDR / INSERT_HEADER never lingers on a reused pool surface!
@@ -395,7 +422,6 @@ bool AmfEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
 
     surface->SetPts(ptsUs * 10LL);
     if (firstFrame_) {
-        firstFrame_ = false;
         if (config_.codec == VideoCodec::H264) {
             surface->SetProperty(AMF_VIDEO_ENCODER_INSERT_SPS, true);
             surface->SetProperty(AMF_VIDEO_ENCODER_INSERT_PPS, true);
@@ -415,7 +441,7 @@ bool AmfEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
             break;
         }
         if (res == AMF_INPUT_FULL || res == AMF_NEED_MORE_INPUT) {
-            PullAmfOutputs(comp, config_.codec, bFramesActive_, dtsQueue_, outPackets, false);
+            PullAmfOutputs(comp, config_.codec, bFramesActive_, frameDurUs, dtsQueue_, outPackets, false);
             Sleep(1);
             continue;
         }
@@ -426,17 +452,19 @@ bool AmfEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     if (!fromPool) {
         surface->Release();
     }
-
-    if (submitted) {
-        if (bFramesActive_ && dtsQueue_.empty()) {
-            const int64_t frameDurUs = 1'000'000LL / static_cast<int64_t>(std::max(1u, config_.fpsNum));
-            dtsQueue_.push_back(ptsUs - 2 * frameDurUs);
-            dtsQueue_.push_back(ptsUs - frameDurUs);
-        }
-        dtsQueue_.push_back(ptsUs);
+    if (!submitted) {
+        LogLine("WARN", "AmfEncoder: Input queue stayed full; dropping frame.");
+        return false;
     }
 
-    PullAmfOutputs(comp, config_.codec, bFramesActive_, dtsQueue_, outPackets, false);
+    firstFrame_ = false;
+    if (bFramesActive_ && dtsQueue_.empty()) {
+        dtsQueue_.push_back(ptsUs - 2 * frameDurUs);
+        dtsQueue_.push_back(ptsUs - frameDurUs);
+    }
+    dtsQueue_.push_back(ptsUs);
+
+    PullAmfOutputs(comp, config_.codec, bFramesActive_, frameDurUs, dtsQueue_, outPackets, false);
     return true;
 }
 
@@ -445,8 +473,9 @@ bool AmfEncoder::Flush(std::vector<EncodedPacket>& outPackets) {
         return true;
     }
     auto* comp = static_cast<amf::AMFComponent*>(component_);
+    const int64_t frameDurUs = 1'000'000LL / static_cast<int64_t>(std::max(1u, config_.fpsNum));
     comp->Drain();
-    PullAmfOutputs(comp, config_.codec, bFramesActive_, dtsQueue_, outPackets, true);
+    PullAmfOutputs(comp, config_.codec, bFramesActive_, frameDurUs, dtsQueue_, outPackets, true);
     return true;
 }
 

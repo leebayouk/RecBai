@@ -11,6 +11,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 
 namespace fr {
@@ -18,6 +19,13 @@ namespace fr {
 // Window and borderless-game capture via Windows.Graphics.Capture (free-threaded frame pool).
 class WgcCapture final : public ICaptureSource {
 public:
+    struct CallbackState {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool hasPendingFrame = false;
+        std::atomic<bool> closed{false};
+    };
+
     ~WgcCapture() override;
 
     bool InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCursor = true);
@@ -39,7 +47,7 @@ private:
 
     std::atomic<uint32_t> width_{0};
     std::atomic<uint32_t> height_{0};
-    std::atomic<bool> closed_{false};
+    std::shared_ptr<CallbackState> cbState_;
 
     winrt::Windows::Graphics::Capture::GraphicsCaptureItem item_{nullptr};
     winrt::Windows::Graphics::Capture::Direct3D11CaptureFramePool framePool_{nullptr};
@@ -48,10 +56,6 @@ private:
 
     winrt::event_token frameArrivedToken_{};
     winrt::event_token closedToken_{};
-
-    std::mutex mutex_;
-    std::condition_variable cv_;
-    bool hasPendingFrame_ = false;
 
     winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame currentFrame_{nullptr};
     Microsoft::WRL::ComPtr<ID3D11Texture2D> currentTexture_;

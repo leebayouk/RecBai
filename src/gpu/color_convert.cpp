@@ -23,7 +23,6 @@ bool ColorConverter::Initialize(D3DContext& gpu, uint32_t outputWidth, uint32_t 
     lastCropH_ = 0;
     poolIndex_ = 0;
     isTenBit_ = tenBit;
-    inputViewCache_.clear();
 
     auto createPool = [&](DXGI_FORMAT fmt) -> bool {
         D3D11_TEXTURE2D_DESC texDesc{};
@@ -71,7 +70,6 @@ bool ColorConverter::EnsureProcessor(uint32_t inWidth, uint32_t inHeight) {
 
     enumerator_.Reset();
     processor_.Reset();
-    inputViewCache_.clear();
     lastCropW_ = 0;
     lastCropH_ = 0;
 
@@ -164,40 +162,29 @@ ID3D11Texture2D* ColorConverter::Convert(ID3D11Texture2D* bgraInput,
         lastCropH_ = cropH;
     }
 
-    ID3D11VideoProcessorInputView* cachedView = nullptr;
-    auto it = inputViewCache_.find(bgraInput);
-    if (it != inputViewCache_.end()) {
-        cachedView = it->second.Get();
-    } else {
-        if (inputViewCache_.size() >= 16) {
-            inputViewCache_.clear();
-        }
-        D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC inViewDesc{};
-        inViewDesc.FourCC = 0;
-        inViewDesc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
-        inViewDesc.Texture2D.MipSlice = 0;
-        inViewDesc.Texture2D.ArraySlice = 0;
+    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC inViewDesc{};
+    inViewDesc.FourCC = 0;
+    inViewDesc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+    inViewDesc.Texture2D.MipSlice = 0;
+    inViewDesc.Texture2D.ArraySlice = 0;
 
-        Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView> inputView;
-        const HRESULT hr = gpu_->VideoDevice()->CreateVideoProcessorInputView(
-            bgraInput, enumerator_.Get(), &inViewDesc, &inputView);
-        if (FAILED(hr)) {
-            std::fprintf(stderr, "[ColorConverter] CreateVideoProcessorInputView failed: 0x%08X\n",
-                         static_cast<unsigned>(hr));
-            return nullptr;
-        }
-        cachedView = inputView.Get();
-        inputViewCache_.emplace(bgraInput, std::move(inputView));
+    Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView> inputView;
+    HRESULT hr = gpu_->VideoDevice()->CreateVideoProcessorInputView(
+        bgraInput, enumerator_.Get(), &inViewDesc, &inputView);
+    if (FAILED(hr) || !inputView) {
+        std::fprintf(stderr, "[ColorConverter] CreateVideoProcessorInputView failed: 0x%08X\n",
+                     static_cast<unsigned>(hr));
+        return nullptr;
     }
 
     D3D11_VIDEO_PROCESSOR_STREAM stream{};
     stream.Enable = TRUE;
-    stream.pInputSurface = cachedView;
+    stream.pInputSurface = inputView.Get();
 
     const size_t slot = poolIndex_;
     poolIndex_ = (poolIndex_ + 1) % kPoolSize;
 
-    const HRESULT hr = gpu_->VideoContext()->VideoProcessorBlt(
+    hr = gpu_->VideoContext()->VideoProcessorBlt(
         processor_.Get(), outputViews_[slot].Get(), 0, 1, &stream);
     if (FAILED(hr)) {
         std::fprintf(stderr, "[ColorConverter] VideoProcessorBlt failed: 0x%08X\n",

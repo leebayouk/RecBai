@@ -15,8 +15,8 @@
 #include <uxtheme.h>
 
 #include <algorithm>
-#include <cmath>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <ctime>
 #include <mutex>
@@ -121,7 +121,7 @@ struct UiState {
 
     std::wstring gpuPillText = L"Detecting GPU...";
     std::wstring timerText = L"IDLE  00:00:00";
-    std::wstring telemetryText = L"Ready  •  Press F11 to record";
+    std::wstring telemetryText = L"Ready  \u2022  Press F11 to record";
     float sysPeak = 0.0f;
     float micPeak = 0.0f;
 
@@ -260,7 +260,6 @@ void DrawVuMeterBar(HDC hdc, const RECT& rc, float level) {
     DeleteObject(br);
 }
 
-
 std::string WideToUtf8(const std::wstring& w) {
     if (w.empty()) return {};
     const int needed = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
@@ -277,6 +276,12 @@ std::wstring Utf8ToWide(const std::string& s) {
     std::wstring out(static_cast<size_t>(needed), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), needed);
     return out;
+}
+
+bool EndsWithInsensitiveW(const std::wstring& s, const wchar_t* suffix) {
+    const size_t len = std::wcslen(suffix);
+    if (s.size() < len) return false;
+    return _wcsicmp(s.c_str() + (s.size() - len), suffix) == 0;
 }
 
 constexpr int kAboutWidth = 500;
@@ -400,11 +405,11 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             RECT cBody{32, 96, cw - 32, 140};
             DrawTextW(
                 hdc,
-                L"leebayouk  —  Creator, Vision & Hardware Testing\n"
-                L"Gemini  —  Co-Developer & Systems Architecture",
+                L"leebayouk  \u2014  Creator, Vision & Hardware Testing\n"
+                L"Gemini  \u2014  Co-Developer & Systems Architecture",
                 -1, &cBody, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
 
-            // Card 2: How We Made RecBai (generous padding so all 4 bullets wrap cleanly)
+            // Card 2: How We Made RecBai
             RECT howCard{18, 156, cw - 18, ch - 58};
             DrawRoundedRect(hdc, howCard, 12, kColCard, kColCardBorder);
 
@@ -418,12 +423,12 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             RECT hBody{32, 190, cw - 32, ch - 66};
             DrawTextW(
                 hdc,
-                L"• Pure C++20 & Native Win32 — zero Electron/WebView bloat, 0% idle CPU, and cached Dark Mica rendering.\n"
-                L"• Zero-Copy Direct3D 11 Pipeline — DXGI Desktop Duplication & WGC keep frames in GPU VRAM with hardware BGRA→NV12 scaling.\n"
-                L"• Direct GPU Encoding — AMD AMF (CQP + VBAQ + 4-Ref), NVIDIA NVENC (Spatial & Temporal AQ), and HW MFT for HEVC/H.264/AV1.\n"
-                L"• Smooth 60 FPS Pacing & Cursor — 1 ms recording timer, VSync-aware frame pacing, and cached hardware cursor compositing.\n"
-                L"• Real-Time Audio & Clean Mic — WASAPI game loopback + mic mixer with noise gate, auto-leveler, soft-limiter, and live VU meters.\n"
-                L"• Fast-Seek MP4/MKV & Custom Hotkeys — 4s closed-GOP +faststart MP4, Opus MKV, Auto-Stop limits, and click-to-bind hotkeys.",
+                L"\u2022 Pure C++20 & Native Win32 \u2014 zero Electron/WebView bloat, 0% idle CPU, and cached Dark Mica rendering.\n"
+                L"\u2022 Zero-Copy Direct3D 11 Pipeline \u2014 DXGI Desktop Duplication & WGC keep frames in GPU VRAM with hardware BGRA\u2192NV12 scaling.\n"
+                L"\u2022 Direct GPU Encoding \u2014 AMD AMF (CQP + VBAQ + 4-Ref), NVIDIA NVENC (Spatial & Temporal AQ), and HW MFT for HEVC/H.264/AV1.\n"
+                L"\u2022 Smooth 60 FPS Pacing & Cursor \u2014 1 ms recording timer, VSync-aware frame pacing, and cached hardware cursor compositing.\n"
+                L"\u2022 Real-Time Audio & Clean Mic \u2014 WASAPI game loopback + mic mixer with noise gate, auto-leveler, soft-limiter, and live VU meters.\n"
+                L"\u2022 Fast-Seek MP4/MKV & Custom Hotkeys \u2014 4s closed-GOP +faststart MP4, Opus MKV, Auto-Stop limits, and click-to-bind hotkeys.",
                 -1, &hBody, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
 
             // Footer note aligned dead-center with the Close button
@@ -487,7 +492,6 @@ void ShowAboutWindow(UiState& st) {
         SetForegroundWindow(st.aboutHwnd);
     }
 }
-
 
 std::vector<uint8_t> BuildSineChimeWav(DWORD freqHz, DWORD durationMs) {
     constexpr uint32_t kSampleRate = 44100;
@@ -722,7 +726,7 @@ void ApplyAdvancedPanelVisibility(UiState& st, bool show) {
     for (HWND h : st.advControls) {
         ShowWindow(h, cmd);
     }
-    SetWindowTextW(st.toggleAdvBtn, show ? L"Simple ▴" : L"More ▾");
+    SetWindowTextW(st.toggleAdvBtn, show ? L"Simple \u25B4" : L"More \u25BE");
 
     const int targetH = show ? kAdvancedHeight : kSimpleHeight;
     SetWindowPos(st.hwnd, nullptr, 0, 0, kClientWidth, targetH, SWP_NOMOVE | SWP_NOZORDER);
@@ -763,7 +767,6 @@ AppSettings ReadSettingsFromUi(const UiState& st) {
     s.launchWithWindows = (SendMessageW(st.startupCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
     s.autoStopMode = static_cast<int>(SendMessageW(st.autoStopCombo, CB_GETCURSEL, 0, 0));
 
-    // Custom hotkeys are stored directly in st.settings by key capture.
     s.outputDir = ExtractDirectory(GetControlText(st.outputEdit));
     return s;
 }
@@ -787,7 +790,7 @@ void RefreshButtonLabels(UiState& st, bool recording, bool paused) {
 
     wchar_t buf[80]{};
     std::swprintf(buf, 80, L"%ls (%ls)",
-                  recording ? L"■ Stop Recording" : L"● Start Recording",
+                  recording ? L"\u25A0 Stop Recording" : L"\u25CF Start Recording",
                   recKey.c_str());
     SetWindowTextW(st.recordBtn, buf);
     InvalidateRect(st.recordBtn, nullptr, TRUE);
@@ -807,7 +810,7 @@ void RefreshButtonLabels(UiState& st, bool recording, bool paused) {
         InvalidateRect(st.hkPauseBtn, nullptr, TRUE);
     }
     if (!recording) {
-        st.telemetryText = L"Ready  •  Press " + recKey + L" to record";
+        st.telemetryText = L"Ready  \u2022  Press " + recKey + L" to record";
         InvalidateLiveRegions(st.hwnd);
     }
 }
@@ -902,16 +905,26 @@ void StartSilentAutoUpdateCheck(UiState& st) {
                     st.pendingUpdateUrl = info.downloadUrl;
                     st.pendingUpdateVersion = info.latestVersion;
                 }
-                PostUpdateStatus(st, L"Update v" + verW + L" ready — installs after recording stops.");
+                PostUpdateStatus(st, L"Update v" + verW + L" ready \u2014 installs after recording stops.");
                 st.updateBusy.store(false, std::memory_order_release);
                 return;
             }
             PostUpdateStatus(st, L"Downloading RecBai v" + verW + L"...");
             std::string err;
             if (DownloadAndInstallUpdate(info.downloadUrl, err)) {
-                PostUpdateStatus(st, L"Installing RecBai v" + verW + L" and restarting...");
-                if (!st.shuttingDown.load(std::memory_order_acquire)) {
-                    PostMessageW(st.hwnd, kWmApplyUpdateExit, 0, 0);
+                if (st.engine.IsRecording()) {
+                    // User started recording while update was downloading; defer install until stop.
+                    {
+                        std::lock_guard<std::mutex> lock(st.updateMutex);
+                        st.pendingUpdateUrl = info.downloadUrl;
+                        st.pendingUpdateVersion = info.latestVersion;
+                    }
+                    PostUpdateStatus(st, L"Update v" + verW + L" ready \u2014 installs after recording stops.");
+                } else {
+                    PostUpdateStatus(st, L"Installing RecBai v" + verW + L" and restarting...");
+                    if (!st.shuttingDown.load(std::memory_order_acquire)) {
+                        PostMessageW(st.hwnd, kWmApplyUpdateExit, 0, 0);
+                    }
                 }
             }
         }
@@ -935,7 +948,7 @@ void ApplyPendingUpdateIfAny(UiState& st) {
         PostUpdateStatus(st, L"Installing RecBai v" + Utf8ToWide(ver) + L" and restarting...");
         std::string err;
         if (DownloadAndInstallUpdate(url, err)) {
-            if (!st.shuttingDown.load(std::memory_order_acquire)) {
+            if (!st.shuttingDown.load(std::memory_order_acquire) && !st.engine.IsRecording()) {
                 PostMessageW(st.hwnd, kWmApplyUpdateExit, 0, 0);
             }
         }
@@ -948,7 +961,10 @@ void PopulateWindowList(UiState& st) {
     st.windows = ListCapturableWindows();
     for (const auto& w : st.windows) {
         if (w.hwnd == st.hwnd) continue;
-        SendMessageW(st.windowCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(w.title.c_str()));
+        const LRESULT idx = SendMessageW(st.windowCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(w.title.c_str()));
+        if (idx >= 0) {
+            SendMessageW(st.windowCombo, CB_SETITEMDATA, static_cast<WPARAM>(idx), reinterpret_cast<LPARAM>(w.hwnd));
+        }
     }
     if (SendMessageW(st.windowCombo, CB_GETCOUNT, 0, 0) > 0) {
         SendMessageW(st.windowCombo, CB_SETCURSEL, 0, 0);
@@ -999,20 +1015,22 @@ void ToggleRecording(UiState& st) {
     if (st.engine.IsRecording()) {
         KillTimer(st.hwnd, kStatsTimerId);
         st.engine.Stop();
+        const auto stats = st.engine.GetStats();
         PlayCueBeepAsync(st.settings.audioCue, 520, 90);
         if (!st.activeRecordingPath.empty()) {
-            st.lastSavedPath = st.activeRecordingPath;
+            if (stats.bytesWritten > 0) {
+                st.lastSavedPath = st.activeRecordingPath;
+            }
             st.activeRecordingPath.clear();
         }
         UpdateTrayIconState(st, false, false);
         UpdateControlEnabledState(st, false);
-        const auto stats = st.engine.GetStats();
         st.timerText = L"IDLE  00:00:00";
         st.sysPeak = 0.0f;
         st.micPeak = 0.0f;
 
         wchar_t msg[256]{};
-        std::swprintf(msg, 256, L"%ls  •  %.2f MB  •  Drops: %llu",
+        std::swprintf(msg, 256, L"%ls  \u2022  %.2f MB  \u2022  Drops: %llu",
                       stats.statusText.c_str(),
                       static_cast<double>(stats.bytesWritten) / (1024.0 * 1024.0),
                       static_cast<unsigned long long>(stats.videoDrops));
@@ -1041,11 +1059,18 @@ void ToggleRecording(UiState& st) {
         cfg.mode = CaptureMode::Game;
     } else if (st.settings.captureMode == 2) {
         cfg.mode = CaptureMode::Window;
-        if (SendMessageW(st.windowCombo, CB_GETCURSEL, 0, 0) >= 0) {
-            cfg.targetWindow = FindWindowByTitleSubstring(GetControlText(st.windowCombo));
+        const LRESULT sel = SendMessageW(st.windowCombo, CB_GETCURSEL, 0, 0);
+        if (sel >= 0) {
+            HWND itemHwnd = reinterpret_cast<HWND>(
+                SendMessageW(st.windowCombo, CB_GETITEMDATA, static_cast<WPARAM>(sel), 0));
+            if (itemHwnd && IsWindow(itemHwnd) && IsWindowVisible(itemHwnd) && !IsIconic(itemHwnd)) {
+                cfg.targetWindow = itemHwnd;
+            } else {
+                cfg.targetWindow = FindWindowByTitleSubstring(GetControlText(st.windowCombo));
+            }
         }
         if (!cfg.targetWindow) {
-            SetWindowTextW(st.statusLabel, L"Pick a window first (click Refresh).");
+            SetWindowTextW(st.statusLabel, L"Selected window closed \u2014 click Refresh.");
             return;
         }
     } else {
@@ -1072,11 +1097,18 @@ void ToggleRecording(UiState& st) {
     cfg.qp = QualityPercentToQp(st.settings.qualityPercent);
     cfg.bitrateKbps = 15000;
 
+    std::wstring outW = GetControlText(st.outputEdit);
+    if (outW.empty()) {
+        outW = MakeTimestampedPath(st.settings.outputDir, L"RecBai", st.settings.outputFormat, cfg.codec);
+        SetWindowTextW(st.outputEdit, outW.c_str());
+    }
+    const bool isMkvOutput = EndsWithInsensitiveW(outW, L".mkv") || (SelectedFormat(st) == 1);
+
     cfg.tenBitHevc = (st.settings.tenBitHevc && cfg.codec == VideoCodec::HEVC);
     cfg.enableSystemAudio = (st.settings.audioQualityPreset > 0);
     cfg.enableMic = st.settings.enableMic;
     cfg.cleanMic = st.settings.cleanMic;
-    cfg.splitAudioTracks = (SelectedFormat(st) == 1 && st.settings.splitAudioTracks &&
+    cfg.splitAudioTracks = (isMkvOutput && st.settings.splitAudioTracks &&
                             cfg.enableSystemAudio && cfg.enableMic);
     cfg.sysAudioDeviceId = st.settings.sysAudioDeviceId;
     cfg.micAudioDeviceId = st.settings.micAudioDeviceId;
@@ -1100,11 +1132,6 @@ void ToggleRecording(UiState& st) {
         default: break;
     }
 
-    std::wstring outW = GetControlText(st.outputEdit);
-    if (outW.empty()) {
-        outW = MakeTimestampedPath(st.settings.outputDir, L"RecBai", st.settings.outputFormat, cfg.codec);
-        SetWindowTextW(st.outputEdit, outW.c_str());
-    }
     const std::wstring outDir = ExtractDirectory(outW);
     if (!outDir.empty()) CreateDirectoryW(outDir.c_str(), nullptr);
     cfg.outputPath = WideToUtf8(outW);
@@ -1118,7 +1145,7 @@ void ToggleRecording(UiState& st) {
         UpdateTrayIconState(st, true, false);
         SetTimer(st.hwnd, kStatsTimerId, 100, nullptr);
         UpdateControlEnabledState(st, true);
-        st.timerText = L"● REC  00:00:00";
+        st.timerText = L"\u25CF REC  00:00:00";
         st.telemetryText = L"Starting capture...";
         SetWindowTextW(st.statusLabel, L"Recording in progress...");
         InvalidateLiveRegions(st.hwnd);
@@ -1172,6 +1199,15 @@ void BrowseOutputFile(UiState& st) {
     if (GetSaveFileNameW(&ofn)) {
         SetWindowTextW(st.outputEdit, fileBuf);
         st.settings.outputDir = ExtractDirectory(fileBuf);
+        if (EndsWithInsensitiveW(fileBuf, L".mkv")) {
+            SendMessageW(st.formatCombo, CB_SETCURSEL, 1, 0);
+            st.settings.outputFormat = 1;
+            UpdateControlEnabledState(st, st.engine.IsRecording());
+        } else if (EndsWithInsensitiveW(fileBuf, L".mp4")) {
+            SendMessageW(st.formatCombo, CB_SETCURSEL, 0, 0);
+            st.settings.outputFormat = 0;
+            UpdateControlEnabledState(st, st.engine.IsRecording());
+        }
         SaveAppSettings(st.settings);
     }
 }
@@ -1252,7 +1288,7 @@ void AddTrayIcon(UiState& st) {
     st.trayIcon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     st.trayIcon.uCallbackMessage = kWmTrayIcon;
     st.trayIcon.hIcon = st.trayIconIdle;
-    const std::wstring tip = L"RecBai — GPU Recorder (" +
+    const std::wstring tip = L"RecBai \u2014 GPU Recorder (" +
         FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord) + L")";
     wcsncpy_s(st.trayIcon.szTip, tip.c_str(), _TRUNCATE);
     if (Shell_NotifyIconW(NIM_ADD, &st.trayIcon)) {
@@ -1266,13 +1302,13 @@ void UpdateTrayIconState(UiState& st, bool recording, bool paused) {
     std::wstring tip;
     if (!recording) {
         st.trayIcon.hIcon = st.trayIconIdle;
-        tip = L"RecBai — GPU Recorder (" + key + L")";
+        tip = L"RecBai \u2014 GPU Recorder (" + key + L")";
     } else if (paused) {
         st.trayIcon.hIcon = st.trayIconPause ? st.trayIconPause : st.trayIconIdle;
-        tip = L"RecBai — PAUSED";
+        tip = L"RecBai \u2014 PAUSED";
     } else {
         st.trayIcon.hIcon = st.trayIconRec ? st.trayIconRec : st.trayIconIdle;
-        tip = L"RecBai — RECORDING (" + key + L" to stop)";
+        tip = L"RecBai \u2014 RECORDING (" + key + L" to stop)";
     }
     wcsncpy_s(st.trayIcon.szTip, tip.c_str(), _TRUNCATE);
     st.trayIcon.uFlags = NIF_ICON | NIF_TIP;
@@ -1451,7 +1487,6 @@ LRESULT HandleSliderCustomDraw(LPNMCUSTOMDRAW cd, HWND slider, COLORREF accent) 
             RECT track{r.left, mid - 3, r.right, mid + 3};
             DrawRoundedRect(cd->hdc, track, 4, kColMeterBg, kColCardBorder);
 
-            // Query exact thumb pixel rect so the colored fill always stops dead-center under the thumb.
             RECT thumbRc{};
             SendMessageW(slider, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&thumbRc));
             const int thumbCenterX = std::clamp(
@@ -1553,14 +1588,12 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
         return sl;
     };
 
-    // Load app icons (20px for header logo button, 32px for About window)
     st.logoIcon = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON, 20, 20, LR_DEFAULTCOLOR));
     st.logoIconLarge = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR));
 
-    // Custom Borderless Header Clickable Logo + Min/Close Buttons
     st.logoBtn = makeOwnerButton(L"", 16, 10, 28, 28, kIdLogoBtn);
-    st.minBtn = makeOwnerButton(L"—", kClientWidth - 74, 11, 28, 26, kIdMinBtn);
-    st.closeBtn = makeOwnerButton(L"✕", kClientWidth - 42, 11, 28, 26, kIdCloseBtn);
+    st.minBtn = makeOwnerButton(L"\u2014", kClientWidth - 74, 11, 28, 26, kIdMinBtn);
+    st.closeBtn = makeOwnerButton(L"\u2715", kClientWidth - 42, 11, 28, 26, kIdCloseBtn);
 
     // ===== CARD 2: RECORDING SOURCE & VIDEO QUALITY =====
     makeLabel(L"Record:", 28, 122, 64, 24);
@@ -1576,10 +1609,10 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
 
     makeLabel(L"Quality:", 28, 188, 64, 24);
     st.videoQualCombo = makeCombo(96, 188, 214, 140, kIdVideoQualCombo);
-    SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Low (45% • Tiny File)"));
-    SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Medium (65% • Balanced)"));
-    SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"High (80% • Sharp & Small)"));
-    SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Ultra (100% • Best)"));
+    SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Low (45% \u2022 Tiny File)"));
+    SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Medium (65% \u2022 Balanced)"));
+    SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"High (80% \u2022 Sharp & Small)"));
+    SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Ultra (100% \u2022 Best)"));
     SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Custom % (More)"));
     SendMessageW(st.videoQualCombo, CB_SETCURSEL, st.settings.videoQualityPreset, 0);
 
@@ -1593,9 +1626,9 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     makeLabel(L"Sound:", 28, 246, 64, 24);
     st.audioQualCombo = makeCombo(96, 246, 178, 140, kIdAudioQualCombo);
     SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Off (Mute Game)"));
-    SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Low (64k • Small)"));
+    SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Low (64k \u2022 Small)"));
     SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Medium (96k)"));
-    SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"High (192k • Crisp)"));
+    SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"High (192k \u2022 Crisp)"));
     SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Ultra (256k)"));
     SendMessageW(st.audioQualCombo, CB_SETCURSEL, st.settings.audioQualityPreset, 0);
 
@@ -1612,13 +1645,13 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     UpdateVolumeLabels(st);
 
     // ===== PRIMARY ACTION BAR =====
-    st.recordBtn = makeOwnerButton(L"● Start Recording (F11)", 16, 334, 164, 38, kIdRecordBtn);
+    st.recordBtn = makeOwnerButton(L"\u25CF Start Recording (F11)", 16, 334, 164, 38, kIdRecordBtn);
     st.pauseBtn = makeOwnerButton(L"Pause (F12)", 186, 334, 92, 38, kIdPauseBtn);
     st.copyClipBtn = makeOwnerButton(L"Copy", 284, 334, 62, 38, kIdCopyClipBtn);
     st.openDirBtn = makeOwnerButton(L"Videos", 352, 334, 64, 38, kIdOpenDirBtn);
-    st.toggleAdvBtn = makeOwnerButton(L"More ▾", 422, 334, 70, 38, kIdToggleAdvBtn);
+    st.toggleAdvBtn = makeOwnerButton(L"More \u25BE", 422, 334, 70, 38, kIdToggleAdvBtn);
 
-    st.statusLabel = makeLabel(L"Ready — Videos save automatically to Videos\\RecBai.", 18, 378, 474, 20, kIdStatusLabel, st.smallFont);
+    st.statusLabel = makeLabel(L"Ready \u2014 Videos save automatically to Videos\\RecBai.", 18, 378, 474, 20, kIdStatusLabel, st.smallFont);
 
     // ===== CARD 4: MORE / ADVANCED PANEL =====
     makeLabel(L"Encoder:", 28, 410, 56, 24, 0, nullptr, true);
@@ -1626,7 +1659,6 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     SendMessageW(st.codecCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"HEVC (Sharp)"));
     SendMessageW(st.codecCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"H.264 (Classic)"));
     SendMessageW(st.codecCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"AV1 (Newest)"));
-    // 0 = HEVC (Default), 1 = H.264, 2 = AV1
     SendMessageW(st.codecCombo, CB_SETCURSEL, st.settings.codec, 0);
 
     makeLabel(L"Size:", 212, 410, 34, 24, 0, nullptr, true);
@@ -1648,7 +1680,6 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"120"));
     SendMessageW(st.fpsCombo, CB_SETCURSEL, st.settings.fpsIndex, 0);
 
-    // Intuitive Video Quality % Slider (10% .. 100%) + Auto-Stop Limit
     makeLabel(L"Quality:", 28, 444, 56, 24, 0, nullptr, true);
     st.qualitySlider = makeSlider(86, 443, 134, 24, kIdQualitySlider, 10, 100, st.settings.qualityPercent, true);
     st.qualityValLabel = makeLabel(L"80%", 224, 444, 38, 24, kIdQualityValLabel, st.boldFont, true);
@@ -1725,7 +1756,7 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
                            : (gpuInfo.vendor == GpuVendor::Amd)    ? L"AMF"
                                                                    : L"HW MFT";
         wchar_t gpuText[256]{};
-        std::swprintf(gpuText, 256, L"%ls  •  %ls", gpuInfo.name.c_str(), tag);
+        std::swprintf(gpuText, 256, L"%ls  \u2022  %ls", gpuInfo.name.c_str(), tag);
         st.gpuPillText = gpuText;
     } else {
         st.gpuPillText = L"D3D11 Probe Failed";
@@ -1872,7 +1903,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 ToggleRecording(*st);
             } else if (id == kIdPauseBtn && code == BN_CLICKED) {
                 HandlePauseToggle(*st);
-
             } else if (id == kIdRefreshBtn && code == BN_CLICKED) {
                 PopulateWindowList(*st);
             } else if (id == kIdBrowseBtn && code == BN_CLICKED) {
@@ -1967,7 +1997,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
         case kWmApplyUpdateExit: {
-            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            if (st && !st->engine.IsRecording()) {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
             return 0;
         }
         case WM_TIMER: {
@@ -1981,11 +2013,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 
                     wchar_t timerBuf[64]{};
                     std::swprintf(timerBuf, 64, L"%ls  %02d:%02d:%02d",
-                                  stats.paused ? L"PAUSED" : L"● REC", hrs, mins, secs);
+                                  stats.paused ? L"PAUSED" : L"\u25CF REC", hrs, mins, secs);
                     st->timerText = timerBuf;
 
                     wchar_t telBuf[128]{};
-                    std::swprintf(telBuf, 128, L"%.1f FPS  •  %.2f MB  •  Drops %llu",
+                    std::swprintf(telBuf, 128, L"%.1f FPS  \u2022  %.2f MB  \u2022  Drops %llu",
                                   stats.avgFps,
                                   static_cast<double>(stats.bytesWritten) / (1024.0 * 1024.0),
                                   static_cast<unsigned long long>(stats.videoDrops));
@@ -1998,16 +2030,20 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     KillTimer(hwnd, kStatsTimerId);
                     st->wasRecording = false;
                     if (!st->activeRecordingPath.empty()) {
-                        st->lastSavedPath = st->activeRecordingPath;
+                        if (stats.bytesWritten > 0) {
+                            st->lastSavedPath = st->activeRecordingPath;
+                        }
                         st->activeRecordingPath.clear();
                     }
                     UpdateTrayIconState(*st, false, false);
-                    PlayCueBeepAsync(st->settings.audioCue, 520, 90);
+                    if (stats.bytesWritten > 0) {
+                        PlayCueBeepAsync(st->settings.audioCue, 520, 90);
+                    }
                     st->sysPeak = 0.0f;
                     st->micPeak = 0.0f;
                     st->timerText = L"IDLE  00:00:00";
                     wchar_t stopMsg[256]{};
-                    std::swprintf(stopMsg, 256, L"%ls  •  %.2f MB  •  Drops: %llu",
+                    std::swprintf(stopMsg, 256, L"%ls  \u2022  %.2f MB  \u2022  Drops: %llu",
                                   stats.statusText.c_str(),
                                   static_cast<double>(stats.bytesWritten) / (1024.0 * 1024.0),
                                   static_cast<unsigned long long>(stats.videoDrops));
@@ -2044,12 +2080,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case WM_CLOSE: {
             if (st) {
                 st->shuttingDown.store(true, std::memory_order_release);
-                if (!st->engine.IsRecording()) {
-                    st->settings = ReadSettingsFromUi(*st);
-                    SaveAppSettings(st->settings);
-                } else {
+                if (st->engine.IsRecording()) {
                     st->engine.Stop();
                 }
+                st->settings = ReadSettingsFromUi(*st);
+                SaveAppSettings(st->settings);
             }
             DestroyWindow(hwnd);
             return 0;
@@ -2169,7 +2204,7 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow, bool startMinimized) {
                 const std::wstring keyName = FormatHotkey(mod, vk);
                 if (state.settings.hotkeyRecord == state.settings.hotkeyPause &&
                     state.settings.hotkeyRecordMod == state.settings.hotkeyPauseMod) {
-                    SetWindowTextW(state.statusLabel, (L"Hotkey set to " + keyName + L" (matches other key — pick a unique key).").c_str());
+                    SetWindowTextW(state.statusLabel, (L"Hotkey set to " + keyName + L" (matches other key \u2014 pick a unique key).").c_str());
                 } else if (!hkOk) {
                     SetWindowTextW(state.statusLabel, (L"Hotkey " + keyName + L" may be in use by another app.").c_str());
                 } else {
