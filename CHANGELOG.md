@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.43
+- Added a live mini progress bar beside the **Update** button in the header while downloading and installing updates.
+- Updated the **What's New** popup to show only the 2 most recent updates so entries never clip at the bottom.
+- Restored the app screenshot in `README.md`.
+
 ## v1.0.42
 - Added built-in **What's New** popup window that displays automatically once after updating to a new version (and anytime via Logo -> About -> What's New).
 - Persisted `LastSeenVersion` in `recbai.ini` to track update notifications.

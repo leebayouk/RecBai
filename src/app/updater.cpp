@@ -73,7 +73,7 @@ struct WinHttpHandle {
     operator HINTERNET() const noexcept { return h; }
 };
 
-bool HttpGetToBuffer(const std::wstring& url, std::vector<uint8_t>& outData, std::string& outError) {
+bool HttpGetToBuffer(const std::wstring& url, std::vector<uint8_t>& outData, std::string& outError, const std::function<void(int)>& onProgress = nullptr) {
     URL_COMPONENTSW comps{};
     comps.dwStructSize = sizeof(comps);
     wchar_t hostBuf[256]{};
@@ -156,6 +156,11 @@ bool HttpGetToBuffer(const std::wstring& url, std::vector<uint8_t>& outData, std
     if (hasContentLen && contentLen > 0) {
         outData.reserve(contentLen);
     }
+    int lastPct = -1;
+    if (onProgress) {
+        onProgress(0);
+        lastPct = 0;
+    }
 
     while (true) {
         DWORD available = 0;
@@ -174,6 +179,18 @@ bool HttpGetToBuffer(const std::wstring& url, std::vector<uint8_t>& outData, std
             return false;
         }
         outData.resize(offset + bytesRead);
+        if (onProgress) {
+            int pct = 0;
+            if (hasContentLen && contentLen > 0) {
+                pct = std::clamp(static_cast<int>((static_cast<uint64_t>(outData.size()) * 100ULL) / contentLen), 0, 100);
+            } else {
+                pct = std::min(95, static_cast<int>(outData.size() / (128ULL * 1024ULL)));
+            }
+            if (pct != lastPct) {
+                lastPct = pct;
+                onProgress(pct);
+            }
+        }
         if (bytesRead == 0) {
             break;
         }
@@ -256,14 +273,14 @@ UpdateInfo CheckForGithubUpdate() {
     return info;
 }
 
-bool DownloadAndInstallUpdate(const std::string& downloadUrl, std::string& outError, const std::function<bool()>& shouldAbort) {
+bool DownloadAndInstallUpdate(const std::string& downloadUrl, std::string& outError, const std::function<bool()>& shouldAbort, const std::function<void(int)>& onProgress) {
     if (downloadUrl.empty()) {
         outError = "Empty download URL.";
         return false;
     }
 
     std::vector<uint8_t> zipBytes;
-    if (!HttpGetToBuffer(Utf8ToWide(downloadUrl), zipBytes, outError)) {
+    if (!HttpGetToBuffer(Utf8ToWide(downloadUrl), zipBytes, outError, onProgress)) {
         return false;
     }
 
@@ -364,6 +381,7 @@ bool DownloadAndInstallUpdate(const std::string& downloadUrl, std::string& outEr
 
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+    if (onProgress) onProgress(100);
     return true;
 }
 

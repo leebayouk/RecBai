@@ -32,6 +32,7 @@ namespace {
 constexpr UINT kWmTrayIcon = WM_APP + 1;
 constexpr UINT kWmUpdateStatus = WM_APP + 2;
 constexpr UINT kWmApplyUpdateExit = WM_APP + 3;
+constexpr UINT kWmUpdateProgress = WM_APP + 4;
 constexpr UINT_PTR kStatsTimerId = 1;
 
 constexpr int kHotkeyIdRecord = 1001;
@@ -243,6 +244,7 @@ struct UiState {
 
     std::atomic<bool> shuttingDown{false};
     std::atomic<bool> updateBusy{false};
+    int updateProgress = -1;  // -1 = hidden, 0..100 = mini progress bar beside Update button
     std::thread updateThread;
     std::string pendingUpdateUrl;
     std::string pendingUpdateVersion;
@@ -1120,7 +1122,8 @@ void LayoutControls(UiState& st, int cw, int ch) {
     move(st.minBtn, cw - d(74), d(11), d(28), d(26));
     move(st.closeBtn, cw - d(42), d(11), d(28), d(26));
     const int pillX = d(178);
-    const int pillW = std::max(d(120), (cw - d(144)) - pillX);
+    const int pillRight = (st.updateProgress >= 0) ? (cw - d(208)) : (cw - d(144));
+    const int pillW = std::max(d(96), pillRight - pillX);
     move(st.gpuPillBtn, pillX, d(11), pillW, d(26));
 
     const int innerRight = cw - d(30);
@@ -1535,11 +1538,19 @@ void StartUpdateCheck(UiState& st, bool manual) {
                 return;
             }
             PostUpdateStatus(st, L"Downloading RecBai v" + verW + L"...");
+            if (!st.shuttingDown.load(std::memory_order_acquire) && st.hwnd) {
+                PostMessageW(st.hwnd, kWmUpdateProgress, 0, 0);
+            }
             std::string err;
             auto shouldAbort = [&st]() {
                 return st.shuttingDown.load(std::memory_order_acquire) || st.engine.IsRecording();
             };
-            if (DownloadAndInstallUpdate(info.downloadUrl, err, shouldAbort)) {
+            auto onProgress = [&st](int pct) {
+                if (!st.shuttingDown.load(std::memory_order_acquire) && st.hwnd) {
+                    PostMessageW(st.hwnd, kWmUpdateProgress, static_cast<WPARAM>(pct), 0);
+                }
+            };
+            if (DownloadAndInstallUpdate(info.downloadUrl, err, shouldAbort, onProgress)) {
                 st.updateBusy.store(false, std::memory_order_release);
                 PostUpdateStatus(st, L"Installing RecBai v" + verW + L" and restarting...");
                 if (!st.shuttingDown.load(std::memory_order_acquire)) {
@@ -1547,6 +1558,7 @@ void StartUpdateCheck(UiState& st, bool manual) {
                 }
                 return;
             } else if (st.engine.IsRecording() && !st.shuttingDown.load(std::memory_order_acquire)) {
+                if (st.hwnd) PostMessageW(st.hwnd, kWmUpdateProgress, static_cast<WPARAM>(-1), 0);
                 {
                     std::lock_guard<std::mutex> lock(st.updateMutex);
                     st.pendingUpdateUrl = info.downloadUrl;
@@ -1555,10 +1567,15 @@ void StartUpdateCheck(UiState& st, bool manual) {
                 st.updateBusy.store(false, std::memory_order_release);
                 PostUpdateStatus(st, L"Update v" + verW + L" ready \u2014 installs after recording stops.");
                 return;
-            } else if (manual) {
-                st.updateBusy.store(false, std::memory_order_release);
-                PostUpdateStatus(st, L"Update download failed: " + Utf8ToWide(err));
-                return;
+            } else {
+                if (!st.shuttingDown.load(std::memory_order_acquire) && st.hwnd) {
+                    PostMessageW(st.hwnd, kWmUpdateProgress, static_cast<WPARAM>(-1), 0);
+                }
+                if (manual) {
+                    st.updateBusy.store(false, std::memory_order_release);
+                    PostUpdateStatus(st, L"Update download failed: " + Utf8ToWide(err));
+                    return;
+                }
             }
         } else if (manual) {
             st.updateBusy.store(false, std::memory_order_release);
@@ -1589,15 +1606,26 @@ void ApplyPendingUpdateIfAny(UiState& st) {
     JoinUpdateThread(st);
 
     st.updateThread = std::thread([&st, url, ver]() {
-        PostUpdateStatus(st, L"Installing RecBai v" + Utf8ToWide(ver) + L" and restarting...");
+        PostUpdateStatus(st, L"Downloading RecBai v" + Utf8ToWide(ver) + L"...");
+        if (!st.shuttingDown.load(std::memory_order_acquire) && st.hwnd) {
+            PostMessageW(st.hwnd, kWmUpdateProgress, 0, 0);
+        }
         std::string err;
         auto shouldAbort = [&st]() {
             return st.shuttingDown.load(std::memory_order_acquire) || st.engine.IsRecording();
         };
-        if (DownloadAndInstallUpdate(url, err, shouldAbort)) {
+        auto onProgress = [&st](int pct) {
+            if (!st.shuttingDown.load(std::memory_order_acquire) && st.hwnd) {
+                PostMessageW(st.hwnd, kWmUpdateProgress, static_cast<WPARAM>(pct), 0);
+            }
+        };
+        if (DownloadAndInstallUpdate(url, err, shouldAbort, onProgress)) {
+            PostUpdateStatus(st, L"Installing RecBai v" + Utf8ToWide(ver) + L" and restarting...");
             if (!st.shuttingDown.load(std::memory_order_acquire)) {
                 PostMessageW(st.hwnd, kWmApplyUpdateExit, 0, 0);
             }
+        } else if (!st.shuttingDown.load(std::memory_order_acquire) && st.hwnd) {
+            PostMessageW(st.hwnd, kWmUpdateProgress, static_cast<WPARAM>(-1), 0);
         }
         st.updateBusy.store(false, std::memory_order_release);
     });
@@ -2031,6 +2059,20 @@ void PaintMainWindow(HWND hwnd, UiState& st) {
     const std::wstring verStr = L"v" + Utf8ToWide(kAppVersion);
     RECT verRc{d(118), d(14), d(174), d(38)};
     DrawTextW(hdc, verStr.c_str(), -1, &verRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    // Mini update progress bar beside the Update button when actively downloading/installing
+    if (st.updateProgress >= 0) {
+        RECT barRc{cw - d(200), d(19), cw - d(142), d(29)};
+        DrawRoundedRect(hdc, barRc, d(5), kColMeterBg, kColCardBorder);
+        const int innerW = (barRc.right - barRc.left) - 2;
+        const int pct = std::clamp(st.updateProgress, 0, 100);
+        const int fillW = (innerW * pct) / 100;
+        if (fillW > 0) {
+            const COLORREF barCol = (pct >= 100) ? kColAccentGreen : kColAccentBlue;
+            RECT fillRc{barRc.left + 1, barRc.top + 1, barRc.left + 1 + fillW, barRc.bottom - 1};
+            DrawRoundedRect(hdc, fillRc, d(4), barCol, barCol);
+        }
+    }
 
     // 2. Unified Timer + Telemetry Card
     RECT timerCard{d(16), d(46), cw - d(16), d(100)};
@@ -2792,6 +2834,20 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     }
                     SetWindowTextW(st->statusLabel, text.c_str());
                 }
+            }
+            return 0;
+        }
+        case kWmUpdateProgress: {
+            if (st) {
+                const int rawPct = static_cast<int>(static_cast<intptr_t>(wParam));
+                const int nextPct = (rawPct < 0) ? -1 : std::clamp(rawPct, 0, 100);
+                const bool visChanged = (st->updateProgress < 0) != (nextPct < 0);
+                st->updateProgress = nextPct;
+                if (visChanged) {
+                    LayoutControls(*st, st->clientW, st->clientH);
+                }
+                RECT hdrRc{0, 0, st->clientW, S(44, st->dpi)};
+                InvalidateRect(hwnd, &hdrRc, FALSE);
             }
             return 0;
         }

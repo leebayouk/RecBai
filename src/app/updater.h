@@ -22,7 +22,8 @@ UpdateInfo CheckForGithubUpdate();
 // If `shouldAbort` returns true before launching the helper, returns false without modifying files.
 bool DownloadAndInstallUpdate(const std::string& downloadUrl,
                               std::string& outError,
-                              const std::function<bool()>& shouldAbort = nullptr);
+                              const std::function<bool()>& shouldAbort = nullptr,
+                              const std::function<void(int)>& onProgress = nullptr);
 
 // Compares dotted semantic versions like "1.2.0" vs "1.0.0" (returns >0 if lhs > rhs).
 int CompareSemVer(const std::string& lhs, const std::string& rhs);

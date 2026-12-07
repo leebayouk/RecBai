@@ -2,6 +2,10 @@
 
 Ultra-lightweight native Windows 10/11 screen and game recorder written in C++20 and Win32. Designed for zero-copy GPU capture, tiny sharp recordings, 0% idle CPU overhead, and simple one-click controls.
 
+<p align="center">
+  <img src="assets/screenshot.png" alt="RecBai Screenshot" width="540" />
+</p>
+
 ## Features
 
 - **Pure C++20 & Native Win32 UI:** No Electron or WebView bloat. Dark Mica interface with native Windows 11 DWM rounded corners, horizontal resizing, and full Per-Monitor DPI v2 scaling for dual-monitor setups.
