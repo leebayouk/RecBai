@@ -8,16 +8,20 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <unordered_map>
 #include <vector>
 
 namespace fr {
 
 // Direct NVIDIA NVENC backend (dynamically loads nvEncodeAPI64.dll at runtime).
-// Supports zero-copy D3D11 on single-GPU desktops (GTX 1050 Ti / RTX) AND
-// pipelined double-buffered cross-GPU Optimus laptops (Intel UHD -> NVIDIA NVENC).
+// Supports zero-copy D3D11 on single-GPU desktops (GTX 1050 Ti / RTX),
+// pipelined double-buffered cross-GPU Optimus laptops (Intel UHD -> NVIDIA NVENC),
+// and a 2-slot async bitstream ring with Win32 completion events for 144/165 FPS headroom.
 class NvencEncoder final : public IVideoEncoder {
 public:
+    static constexpr size_t kBitstreamSlots = 2;
+
     ~NvencEncoder() override;
 
     bool Initialize(ID3D11Device* device, const EncodeConfig& config) override;
@@ -37,9 +41,15 @@ public:
     bool UsingTenBit() const noexcept override { return usingTenBit_; }
 
 private:
+    struct PendingAsyncFrame {
+        size_t slot = 0;
+        void* mappedInput = nullptr;
+    };
+
     bool InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& config);
     bool EnsureCrossGpuSurfaces(const D3D11_TEXTURE2D_DESC& srcDesc);
-    ID3D11Texture2D* UploadStagingSlotToNv(size_t slot);
+    ID3D11Texture2D* UploadStagingSlotToNv(size_t stagingSlot, size_t uploadSlot);
+    void DrainAsyncSlot(const PendingAsyncFrame& item, std::vector<EncodedPacket>& outPackets);
     bool EncodeNativeTexture(ID3D11Texture2D* encodeTex,
                              int64_t ptsUs,
                              std::vector<EncodedPacket>& outPackets);
@@ -47,7 +57,12 @@ private:
     HMODULE dll_ = nullptr;
     void* apiTable_ = nullptr;  // Heap-allocated NV_ENCODE_API_FUNCTION_LIST owned by this instance
     void* encoder_ = nullptr;
-    void* bitstreamBuffer_ = nullptr;
+    std::array<void*, kBitstreamSlots> bitstreamBuffers_{nullptr, nullptr};
+    std::array<HANDLE, kBitstreamSlots> completionEvents_{nullptr, nullptr};
+    std::deque<PendingAsyncFrame> pendingAsyncSlots_;
+    size_t asyncWriteIdx_ = 0;
+    bool asyncMode_ = false;
+
     EncodeConfig config_{};
     bool usingTenBit_ = false;
     bool crossGpu_ = false;
@@ -66,7 +81,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Device> ownedNvDevice_;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> ownedNvContext_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> nvStagingTex_;
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> nvUploadTex_;
+    std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, kBitstreamSlots> nvUploadTex_;
 
     std::unordered_map<ID3D11Texture2D*, void*> registeredResources_;
 };

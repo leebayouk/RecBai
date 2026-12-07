@@ -51,23 +51,53 @@ int QueryNvencCap(const NV_ENCODE_API_FUNCTION_LIST& fn,
 NvencEncoder::~NvencEncoder() {
     auto* api = static_cast<NV_ENCODE_API_FUNCTION_LIST*>(apiTable_);
     if (encoder_ && api) {
+        while (!pendingAsyncSlots_.empty()) {
+            const PendingAsyncFrame item = pendingAsyncSlots_.front();
+            pendingAsyncSlots_.pop_front();
+            if (asyncMode_ && item.slot < kBitstreamSlots && completionEvents_[item.slot]) {
+                WaitForSingleObject(completionEvents_[item.slot], 500);
+            }
+            if (item.mappedInput) {
+                api->nvEncUnmapInputResource(encoder_, item.mappedInput);
+            }
+        }
         for (auto& [tex, reg] : registeredResources_) {
             if (reg) {
                 api->nvEncUnregisterResource(encoder_, reg);
             }
         }
         registeredResources_.clear();
-        if (bitstreamBuffer_) {
-            api->nvEncDestroyBitstreamBuffer(encoder_, bitstreamBuffer_);
-            bitstreamBuffer_ = nullptr;
+        for (size_t i = 0; i < kBitstreamSlots; ++i) {
+            if (completionEvents_[i]) {
+                if (asyncMode_) {
+                    NV_ENC_EVENT_PARAMS evParams{};
+                    evParams.version = NV_ENC_EVENT_PARAMS_VER;
+                    evParams.completionEvent = completionEvents_[i];
+                    api->nvEncUnregisterAsyncEvent(encoder_, &evParams);
+                }
+                CloseHandle(completionEvents_[i]);
+                completionEvents_[i] = nullptr;
+            }
+            if (bitstreamBuffers_[i]) {
+                api->nvEncDestroyBitstreamBuffer(encoder_, bitstreamBuffers_[i]);
+                bitstreamBuffers_[i] = nullptr;
+            }
         }
         api->nvEncDestroyEncoder(encoder_);
         encoder_ = nullptr;
+    } else {
+        for (size_t i = 0; i < kBitstreamSlots; ++i) {
+            if (completionEvents_[i]) {
+                CloseHandle(completionEvents_[i]);
+                completionEvents_[i] = nullptr;
+            }
+        }
     }
+    pendingAsyncSlots_.clear();
     delete api;
     apiTable_ = nullptr;
 
-    nvUploadTex_.Reset();
+    for (auto& u : nvUploadTex_) u.Reset();
     nvStagingTex_.Reset();
     ownedNvContext_.Reset();
     ownedNvDevice_.Reset();
@@ -146,6 +176,9 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
     config_ = config;
     framesSubmitted_ = 0;
     errorLogCount_ = 0;
+    asyncMode_ = false;
+    asyncWriteIdx_ = 0;
+    pendingAsyncSlots_.clear();
 
     dll_ = LoadLibraryW(L"nvEncodeAPI64.dll");
     if (!dll_) {
@@ -225,6 +258,7 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
 
     const bool supports10Bit = QueryNvencCap(*api, encoder_, codecGuid, NV_ENC_CAPS_SUPPORT_10BIT_ENCODE) > 0;
     const bool supportsTempAq = QueryNvencCap(*api, encoder_, codecGuid, NV_ENC_CAPS_SUPPORT_TEMPORAL_AQ) > 0;
+    const bool supportsAsync = QueryNvencCap(*api, encoder_, codecGuid, NV_ENC_CAPS_ASYNC_ENCODE_SUPPORT) > 0;
 
     NV_ENC_CONFIG encCfg = presetCfg.presetCfg;
     const uint32_t qp = std::clamp(config_.qp, 16u, 38u);
@@ -262,7 +296,7 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
     }
 
     encCfg.gopLength = (config_.fpsNum / std::max(1u, config_.fpsDen)) * std::max(1u, config_.gopSeconds);
-    encCfg.frameIntervalP = 1;  // Synchronous 1-in 1-out (VFR-safe monotonic DTS + zero B-frame buffer collision)
+    encCfg.frameIntervalP = 1;  // 1-in 1-out (VFR-safe monotonic DTS + zero B-frame buffer collision)
 
     // Never allocate CUDA lookahead shaders that steal 3D rendering cores from the game.
     encCfg.rcParams.enableLookahead = 0;
@@ -343,11 +377,16 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
     initParams.frameRateNum = config_.fpsNum;
     initParams.frameRateDen = config_.fpsDen;
     initParams.enablePTD = 1;
+    initParams.enableEncodeAsync = supportsAsync ? 1u : 0u;
     initParams.enableWeightedPrediction = 0;  // Disabled for Pascal/Volta/Turing driver stability
     initParams.tuningInfo = tuning;
     initParams.encodeConfig = &encCfg;
 
     st = api->nvEncInitializeEncoder(encoder_, &initParams);
+    if (st != NV_ENC_SUCCESS && initParams.enableEncodeAsync) {
+        initParams.enableEncodeAsync = 0;
+        st = api->nvEncInitializeEncoder(encoder_, &initParams);
+    }
     if (st != NV_ENC_SUCCESS) {
         encCfg.rcParams.enableTemporalAQ = 0;
         encCfg.rcParams.multiPass = NV_ENC_MULTI_PASS_DISABLED;
@@ -368,17 +407,40 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
         }
     }
 
-    NV_ENC_CREATE_BITSTREAM_BUFFER bsParams{};
-    bsParams.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
-    st = api->nvEncCreateBitstreamBuffer(encoder_, &bsParams);
-    if (st != NV_ENC_SUCCESS) {
-        LogLine("ERROR", "NvencEncoder: nvEncCreateBitstreamBuffer failed (%d).", static_cast<int>(st));
-        return false;
-    }
-    bitstreamBuffer_ = bsParams.bitstreamBuffer;
+    asyncMode_ = (initParams.enableEncodeAsync != 0);
+    const size_t slotsToCreate = asyncMode_ ? kBitstreamSlots : 1u;
 
-    LogLine("INFO", "NvencEncoder initialized (crossGpu=%d, %ux%u @ %u fps, preset=%s, codec=%d, 10bit=%d, AQ=%d).",
-            crossGpu_ ? 1 : 0, config_.width, config_.height, config_.fpsNum,
+    for (size_t i = 0; i < slotsToCreate; ++i) {
+        NV_ENC_CREATE_BITSTREAM_BUFFER bsParams{};
+        bsParams.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
+        st = api->nvEncCreateBitstreamBuffer(encoder_, &bsParams);
+        if (st != NV_ENC_SUCCESS) {
+            LogLine("ERROR", "NvencEncoder: nvEncCreateBitstreamBuffer[%zu] failed (%d).", i, static_cast<int>(st));
+            return false;
+        }
+        bitstreamBuffers_[i] = bsParams.bitstreamBuffer;
+
+        if (asyncMode_) {
+            completionEvents_[i] = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            if (!completionEvents_[i]) {
+                LogLine("ERROR", "NvencEncoder: CreateEventW[%zu] failed.", i);
+                return false;
+            }
+            NV_ENC_EVENT_PARAMS evParams{};
+            evParams.version = NV_ENC_EVENT_PARAMS_VER;
+            evParams.completionEvent = completionEvents_[i];
+            st = api->nvEncRegisterAsyncEvent(encoder_, &evParams);
+            if (st != NV_ENC_SUCCESS) {
+                LogLine("ERROR", "NvencEncoder: nvEncRegisterAsyncEvent[%zu] failed (%d).", i, static_cast<int>(st));
+                CloseHandle(completionEvents_[i]);
+                completionEvents_[i] = nullptr;
+                return false;
+            }
+        }
+    }
+
+    LogLine("INFO", "NvencEncoder initialized (crossGpu=%d, async=%d, %ux%u @ %u fps, preset=%s, codec=%d, 10bit=%d, AQ=%d).",
+            crossGpu_ ? 1 : 0, asyncMode_ ? 1 : 0, config_.width, config_.height, config_.fpsNum,
             ultraHighFps ? "P3-LL" : (highFps ? "P4-LL" : "P5-HQ"),
             static_cast<int>(config_.codec), usingTenBit_ ? 1 : 0,
             encCfg.rcParams.enableAQ ? 1 : 0);
@@ -387,16 +449,29 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
 
 bool NvencEncoder::EnsureCrossGpuSurfaces(const D3D11_TEXTURE2D_DESC& srcDesc) {
     if (!captureDevice_ || !ownedNvDevice_) return false;
-    if (captureStaging_[0] && captureStaging_[1] && nvStagingTex_ && nvUploadTex_ &&
+    if (captureStaging_[0] && captureStaging_[1] && nvStagingTex_ &&
+        nvUploadTex_[0] && nvUploadTex_[1] &&
         stagingDesc_.Width == srcDesc.Width && stagingDesc_.Height == srcDesc.Height &&
         stagingDesc_.Format == srcDesc.Format) {
         return true;
     }
 
+    auto* api = static_cast<NV_ENCODE_API_FUNCTION_LIST*>(apiTable_);
+    if (encoder_ && api) {
+        for (auto& u : nvUploadTex_) {
+            if (!u) continue;
+            auto it = registeredResources_.find(u.Get());
+            if (it != registeredResources_.end()) {
+                if (it->second) api->nvEncUnregisterResource(encoder_, it->second);
+                registeredResources_.erase(it);
+            }
+        }
+    }
+
     stagingDesc_ = srcDesc;
     for (auto& s : captureStaging_) s.Reset();
     nvStagingTex_.Reset();
-    nvUploadTex_.Reset();
+    for (auto& u : nvUploadTex_) u.Reset();
 
     D3D11_TEXTURE2D_DESC stDesc = srcDesc;
     stDesc.Usage = D3D11_USAGE_STAGING;
@@ -432,25 +507,28 @@ bool NvencEncoder::EnsureCrossGpuSurfaces(const D3D11_TEXTURE2D_DESC& srcDesc) {
     upDesc.SampleDesc.Count = 1;
     upDesc.Usage = D3D11_USAGE_DEFAULT;
     upDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    if (FAILED(ownedNvDevice_->CreateTexture2D(&upDesc, nullptr, &nvUploadTex_)) || !nvUploadTex_) {
-        return false;
+    for (size_t i = 0; i < kBitstreamSlots; ++i) {
+        if (FAILED(ownedNvDevice_->CreateTexture2D(&upDesc, nullptr, &nvUploadTex_[i])) || !nvUploadTex_[i]) {
+            return false;
+        }
     }
     return true;
 }
 
-ID3D11Texture2D* NvencEncoder::UploadStagingSlotToNv(size_t slot) {
-    if (!captureContext_ || !ownedNvContext_ || !captureStaging_[slot] || !nvStagingTex_ || !nvUploadTex_) {
+ID3D11Texture2D* NvencEncoder::UploadStagingSlotToNv(size_t stagingSlot, size_t uploadSlot) {
+    if (!captureContext_ || !ownedNvContext_ || uploadSlot >= kBitstreamSlots ||
+        !captureStaging_[stagingSlot] || !nvStagingTex_ || !nvUploadTex_[uploadSlot]) {
         return nullptr;
     }
 
     D3D11_MAPPED_SUBRESOURCE srcMap{};
-    if (FAILED(captureContext_->Map(captureStaging_[slot].Get(), 0, D3D11_MAP_READ, 0, &srcMap))) {
+    if (FAILED(captureContext_->Map(captureStaging_[stagingSlot].Get(), 0, D3D11_MAP_READ, 0, &srcMap))) {
         return nullptr;
     }
 
     D3D11_MAPPED_SUBRESOURCE dstMap{};
     if (FAILED(ownedNvContext_->Map(nvStagingTex_.Get(), 0, D3D11_MAP_WRITE, 0, &dstMap))) {
-        captureContext_->Unmap(captureStaging_[slot].Get(), 0);
+        captureContext_->Unmap(captureStaging_[stagingSlot].Get(), 0);
         return nullptr;
     }
 
@@ -472,10 +550,41 @@ ID3D11Texture2D* NvencEncoder::UploadStagingSlotToNv(size_t slot) {
     }
 
     ownedNvContext_->Unmap(nvStagingTex_.Get(), 0);
-    captureContext_->Unmap(captureStaging_[slot].Get(), 0);
+    captureContext_->Unmap(captureStaging_[stagingSlot].Get(), 0);
 
-    ownedNvContext_->CopyResource(nvUploadTex_.Get(), nvStagingTex_.Get());
-    return nvUploadTex_.Get();
+    ownedNvContext_->CopyResource(nvUploadTex_[uploadSlot].Get(), nvStagingTex_.Get());
+    return nvUploadTex_[uploadSlot].Get();
+}
+
+void NvencEncoder::DrainAsyncSlot(const PendingAsyncFrame& item, std::vector<EncodedPacket>& outPackets) {
+    auto* api = static_cast<NV_ENCODE_API_FUNCTION_LIST*>(apiTable_);
+    if (!encoder_ || !api || item.slot >= kBitstreamSlots || !bitstreamBuffers_[item.slot]) {
+        return;
+    }
+    bool ready = true;
+    if (asyncMode_ && completionEvents_[item.slot]) {
+        ready = (WaitForSingleObject(completionEvents_[item.slot], 2000) == WAIT_OBJECT_0);
+    }
+    if (ready) {
+        NV_ENC_LOCK_BITSTREAM lock{};
+        lock.version = NV_ENC_LOCK_BITSTREAM_VER;
+        lock.outputBitstream = bitstreamBuffers_[item.slot];
+        if (api->nvEncLockBitstream(encoder_, &lock) == NV_ENC_SUCCESS) {
+            if (lock.bitstreamSizeInBytes > 0 && lock.bitstreamBufferPtr) {
+                EncodedPacket pkt{};
+                pkt.data.resize(lock.bitstreamSizeInBytes);
+                std::memcpy(pkt.data.data(), lock.bitstreamBufferPtr, lock.bitstreamSizeInBytes);
+                pkt.ptsUs = static_cast<int64_t>(lock.outputTimeStamp);
+                pkt.dtsUs = pkt.ptsUs;
+                pkt.keyframe = (lock.pictureType == NV_ENC_PIC_TYPE_IDR || lock.pictureType == NV_ENC_PIC_TYPE_I);
+                outPackets.push_back(std::move(pkt));
+            }
+            api->nvEncUnlockBitstream(encoder_, bitstreamBuffers_[item.slot]);
+        }
+    }
+    if (item.mappedInput) {
+        api->nvEncUnmapInputResource(encoder_, item.mappedInput);
+    }
 }
 
 bool NvencEncoder::EncodeNativeTexture(ID3D11Texture2D* encodeTex,
@@ -521,6 +630,11 @@ bool NvencEncoder::EncodeNativeTexture(ID3D11Texture2D* encodeTex,
         return false;
     }
 
+    const size_t slot = asyncMode_ ? asyncWriteIdx_ : 0u;
+    if (asyncMode_) {
+        asyncWriteIdx_ = (asyncWriteIdx_ + 1u) % kBitstreamSlots;
+    }
+
     NV_ENC_PIC_PARAMS pic{};
     pic.version = NV_ENC_PIC_PARAMS_VER;
     pic.inputWidth = config_.width;
@@ -528,15 +642,16 @@ bool NvencEncoder::EncodeNativeTexture(ID3D11Texture2D* encodeTex,
     pic.inputBuffer = mapParams.mappedResource;
     pic.bufferFmt = mapParams.mappedBufferFmt;
     pic.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
-    pic.outputBitstream = bitstreamBuffer_;
+    pic.outputBitstream = bitstreamBuffers_[slot];
+    pic.completionEvent = asyncMode_ ? completionEvents_[slot] : nullptr;
     pic.inputTimeStamp = static_cast<uint64_t>(ptsUs);
     if (framesSubmitted_ == 0) {
         pic.encodePicFlags = static_cast<uint32_t>(NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS);
     }
 
     const NVENCSTATUS encStatus = api->nvEncEncodePicture(encoder_, &pic);
-    api->nvEncUnmapInputResource(encoder_, mapParams.mappedResource);
     if (encStatus != NV_ENC_SUCCESS && encStatus != NV_ENC_ERR_NEED_MORE_INPUT) {
+        api->nvEncUnmapInputResource(encoder_, mapParams.mappedResource);
         if (errorLogCount_++ < 5) {
             LogLine("ERROR", "NvencEncoder: nvEncEncodePicture failed (%d).", static_cast<int>(encStatus));
         }
@@ -545,21 +660,18 @@ bool NvencEncoder::EncodeNativeTexture(ID3D11Texture2D* encodeTex,
     ++framesSubmitted_;
 
     if (encStatus == NV_ENC_SUCCESS) {
-        NV_ENC_LOCK_BITSTREAM lock{};
-        lock.version = NV_ENC_LOCK_BITSTREAM_VER;
-        lock.outputBitstream = bitstreamBuffer_;
-        if (api->nvEncLockBitstream(encoder_, &lock) == NV_ENC_SUCCESS) {
-            if (lock.bitstreamSizeInBytes > 0 && lock.bitstreamBufferPtr) {
-                EncodedPacket pkt{};
-                pkt.data.resize(lock.bitstreamSizeInBytes);
-                std::memcpy(pkt.data.data(), lock.bitstreamBufferPtr, lock.bitstreamSizeInBytes);
-                pkt.ptsUs = static_cast<int64_t>(lock.outputTimeStamp);
-                pkt.dtsUs = pkt.ptsUs;
-                pkt.keyframe = (lock.pictureType == NV_ENC_PIC_TYPE_IDR || lock.pictureType == NV_ENC_PIC_TYPE_I);
-                outPackets.push_back(std::move(pkt));
+        if (asyncMode_) {
+            pendingAsyncSlots_.push_back(PendingAsyncFrame{slot, mapParams.mappedResource});
+            if (pendingAsyncSlots_.size() >= kBitstreamSlots) {
+                const PendingAsyncFrame readyItem = pendingAsyncSlots_.front();
+                pendingAsyncSlots_.pop_front();
+                DrainAsyncSlot(readyItem, outPackets);
             }
-            api->nvEncUnlockBitstream(encoder_, bitstreamBuffer_);
+        } else {
+            DrainAsyncSlot(PendingAsyncFrame{0, mapParams.mappedResource}, outPackets);
         }
+    } else {
+        api->nvEncUnmapInputResource(encoder_, mapParams.mappedResource);
     }
     return true;
 }
@@ -598,7 +710,8 @@ bool NvencEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     pendingStagingPts_ = ptsUs;
     stagingWriteIdx_ = readSlot;
 
-    ID3D11Texture2D* nvTex = UploadStagingSlotToNv(readSlot);
+    const size_t uploadSlot = asyncMode_ ? asyncWriteIdx_ : 0u;
+    ID3D11Texture2D* nvTex = UploadStagingSlotToNv(readSlot, uploadSlot);
     if (!nvTex) {
         return false;
     }
@@ -614,21 +727,31 @@ bool NvencEncoder::Flush(std::vector<EncodedPacket>& outPackets) {
     if (crossGpu_ && hasPendingStaging_) {
         const size_t lastSlot = 1u - stagingWriteIdx_;
         hasPendingStaging_ = false;
-        if (ID3D11Texture2D* nvTex = UploadStagingSlotToNv(lastSlot)) {
+        const size_t uploadSlot = asyncMode_ ? asyncWriteIdx_ : 0u;
+        if (ID3D11Texture2D* nvTex = UploadStagingSlotToNv(lastSlot, uploadSlot)) {
             EncodeNativeTexture(nvTex, pendingStagingPts_, outPackets);
         }
+    }
+
+    while (!pendingAsyncSlots_.empty()) {
+        const PendingAsyncFrame readyItem = pendingAsyncSlots_.front();
+        pendingAsyncSlots_.pop_front();
+        DrainAsyncSlot(readyItem, outPackets);
     }
 
     if (framesSubmitted_ == 0) {
         return true;
     }
-    // Synchronous 1-in 1-out mode (frameIntervalP=1) already drained every frame in EncodeNativeTexture().
-    // Per NVIDIA NVENC SDK spec, EOS must pass outputBitstream=nullptr and must NOT call nvEncLockBitstream.
+    // Per NVIDIA NVENC SDK spec, EOS passes outputBitstream=nullptr and never calls nvEncLockBitstream.
     NV_ENC_PIC_PARAMS eos{};
     eos.version = NV_ENC_PIC_PARAMS_VER;
     eos.encodePicFlags = NV_ENC_PIC_FLAG_EOS;
     eos.outputBitstream = nullptr;
-    api->nvEncEncodePicture(encoder_, &eos);
+    eos.completionEvent = asyncMode_ ? completionEvents_[0] : nullptr;
+    const NVENCSTATUS eosSt = api->nvEncEncodePicture(encoder_, &eos);
+    if (asyncMode_ && eosSt == NV_ENC_SUCCESS && completionEvents_[0]) {
+        WaitForSingleObject(completionEvents_[0], 500);
+    }
     return true;
 }
 

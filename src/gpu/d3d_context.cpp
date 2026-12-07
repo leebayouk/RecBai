@@ -4,7 +4,9 @@
 #include <windows.graphics.directx.direct3d11.interop.h>
 #include <winrt/base.h>
 
+#include <algorithm>
 #include <cstdio>
+#include <cwchar>
 #include <vector>
 
 namespace fr {
@@ -199,6 +201,56 @@ std::vector<AdapterInfo> D3DContext::ListHardwareAdapters() {
         info.dedicatedVramBytes = desc.DedicatedVideoMemory;
         info.vendor = ClassifyVendor(desc.VendorId);
         list.push_back(std::move(info));
+    }
+    return list;
+}
+
+
+std::vector<MonitorInfo> D3DContext::ListDisplayMonitors() {
+    std::vector<MonitorInfo> list;
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory) {
+        return list;
+    }
+    uint32_t displayNum = 1;
+    for (UINT a = 0; ; ++a) {
+        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+        if (factory->EnumAdapters1(a, &adapter) == DXGI_ERROR_NOT_FOUND) {
+            break;
+        }
+        if (!adapter) continue;
+        for (UINT o = 0; ; ++o) {
+            Microsoft::WRL::ComPtr<IDXGIOutput> output;
+            if (adapter->EnumOutputs(o, &output) == DXGI_ERROR_NOT_FOUND) {
+                break;
+            }
+            if (!output) continue;
+            DXGI_OUTPUT_DESC desc{};
+            if (FAILED(output->GetDesc(&desc)) || !desc.AttachedToDesktop) {
+                continue;
+            }
+            const uint32_t w = static_cast<uint32_t>(std::max<LONG>(0, desc.DesktopCoordinates.right - desc.DesktopCoordinates.left));
+            const uint32_t h = static_cast<uint32_t>(std::max<LONG>(0, desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top));
+            const bool primary = (desc.DesktopCoordinates.left == 0 && desc.DesktopCoordinates.top == 0);
+
+            wchar_t label[128]{};
+            if (primary) {
+                std::swprintf(label, 128, L"Display %u (%ux%u \u2022 Primary)", displayNum, w, h);
+            } else {
+                std::swprintf(label, 128, L"Display %u (%ux%u)", displayNum, w, h);
+            }
+
+            MonitorInfo info{};
+            info.adapterIndex = a;
+            info.outputIndex = o;
+            info.name = label;
+            info.width = w;
+            info.height = h;
+            info.desktopRect = desc.DesktopCoordinates;
+            info.isPrimary = primary;
+            list.push_back(std::move(info));
+            ++displayNum;
+        }
     }
     return list;
 }

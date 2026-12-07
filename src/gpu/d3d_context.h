@@ -22,14 +22,25 @@ struct AdapterInfo {
     GpuVendor vendor = GpuVendor::Unknown;
 };
 
+struct MonitorInfo {
+    uint32_t adapterIndex = 0;
+    uint32_t outputIndex = 0;
+    std::wstring name;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    RECT desktopRect{0, 0, 0, 0};
+    bool isPrimary = false;
+};
+
 // Owns the single shared ID3D11Device used by capture, hardware color conversion,
-// and (in Milestone 2) NVENC/AMF hardware encoding so textures stay in VRAM.
+// and NVENC/AMF hardware encoding so textures stay in VRAM.
 class D3DContext {
 public:
     bool Initialize(uint32_t adapterIndex = 0);
     static int FindDisplayAdapterIndex(uint32_t outputIndex = 0);
     static int FindVendorAdapterIndex(GpuVendor vendor);
     static std::vector<AdapterInfo> ListHardwareAdapters();
+    static std::vector<MonitorInfo> ListDisplayMonitors();
 
     ID3D11Device* Device() const noexcept { return device_.Get(); }
     ID3D11DeviceContext* ImmediateContext() const noexcept { return context_.Get(); }

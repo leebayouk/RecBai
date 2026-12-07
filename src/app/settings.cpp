@@ -76,6 +76,7 @@ AppSettings LoadAppSettings() {
     const int settingsVer = GetPrivateProfileIntW(kSec, L"SettingsVersion", 0, ini.c_str());
 
     s.captureMode = std::clamp<int>(GetPrivateProfileIntW(kSec, L"CaptureMode", s.captureMode, ini.c_str()), 0, 2);
+    s.monitorIndex = std::clamp<int>(GetPrivateProfileIntW(kSec, L"MonitorIndex", 0, ini.c_str()), 0, 15);
     s.outputFormat = std::clamp<int>(GetPrivateProfileIntW(kSec, L"OutputFormat", s.outputFormat, ini.c_str()), 0, 1);
     s.videoQualityPreset = std::clamp<int>(GetPrivateProfileIntW(kSec, L"VideoQualityPreset", s.videoQualityPreset, ini.c_str()), 0, 4);
     s.audioQualityPreset = std::clamp<int>(GetPrivateProfileIntW(kSec, L"AudioQualityPreset", s.audioQualityPreset, ini.c_str()), 0, 4);
@@ -108,21 +109,26 @@ AppSettings LoadAppSettings() {
 
     s.enableMic = GetPrivateProfileIntW(kSec, L"EnableMic", 0, ini.c_str()) != 0;
     s.cleanMic = GetPrivateProfileIntW(kSec, L"CleanMic", 1, ini.c_str()) != 0;
+    s.gameAudioOnly = GetPrivateProfileIntW(kSec, L"GameAudioOnly", 0, ini.c_str()) != 0;
     s.systemVolumePct = std::clamp<int>(GetPrivateProfileIntW(kSec, L"SystemVolumePct", 100, ini.c_str()), 0, 150);
     s.micVolumePct = std::clamp<int>(GetPrivateProfileIntW(kSec, L"MicVolumePct", 100, ini.c_str()), 0, 150);
 
     s.captureCursor = GetPrivateProfileIntW(kSec, L"CaptureCursor", 1, ini.c_str()) != 0;
     s.audioCue = GetPrivateProfileIntW(kSec, L"AudioCue", 1, ini.c_str()) != 0;
+    s.showOverlay = GetPrivateProfileIntW(kSec, L"ShowOverlay", 1, ini.c_str()) != 0;
     s.minimizeOnRecord = GetPrivateProfileIntW(kSec, L"MinimizeOnRecord", 0, ini.c_str()) != 0;
     s.launchWithWindows = GetPrivateProfileIntW(kSec, L"LaunchWithWindows", 0, ini.c_str()) != 0;
 
     s.autoStopMode = std::clamp<int>(GetPrivateProfileIntW(kSec, L"AutoStopMode", 0, ini.c_str()), 0, 9);
+    s.replayBufferMode = std::clamp<int>(GetPrivateProfileIntW(kSec, L"ReplayBufferMode", 0, ini.c_str()), 0, 3);
 
 
     s.hotkeyRecord = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyRecord", VK_F11, ini.c_str()), 0x08u, 0xFEu);
     s.hotkeyRecordMod = static_cast<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyRecordMod", 0, ini.c_str())) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT);
     s.hotkeyPause = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyPause", VK_F12, ini.c_str()), 0x08u, 0xFEu);
     s.hotkeyPauseMod = static_cast<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyPauseMod", 0, ini.c_str())) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT);
+    s.hotkeyReplay = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyReplay", VK_F10, ini.c_str()), 0x08u, 0xFEu);
+    s.hotkeyReplayMod = static_cast<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyReplayMod", 0, ini.c_str())) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT);
     if (settingsVer > 0 && settingsVer < 6) {
         // Migrate pre-v1.0.27 default hotkeys to F11 (Record) and F12 (Pause) once.
         s.hotkeyRecord = VK_F11;
@@ -160,6 +166,7 @@ void SaveAppSettings(const AppSettings& s) {
 
     WriteInt(kSec, L"SettingsVersion", 6, ini);
     WriteInt(kSec, L"CaptureMode", s.captureMode, ini);
+    WriteInt(kSec, L"MonitorIndex", s.monitorIndex, ini);
     WriteInt(kSec, L"OutputFormat", s.outputFormat, ini);
     WriteInt(kSec, L"VideoQualityPreset", s.videoQualityPreset, ini);
     WriteInt(kSec, L"AudioQualityPreset", s.audioQualityPreset, ini);
@@ -175,21 +182,26 @@ void SaveAppSettings(const AppSettings& s) {
 
     WriteInt(kSec, L"EnableMic", s.enableMic ? 1 : 0, ini);
     WriteInt(kSec, L"CleanMic", s.cleanMic ? 1 : 0, ini);
+    WriteInt(kSec, L"GameAudioOnly", s.gameAudioOnly ? 1 : 0, ini);
     WriteInt(kSec, L"SystemVolumePct", s.systemVolumePct, ini);
     WriteInt(kSec, L"MicVolumePct", s.micVolumePct, ini);
 
     WriteInt(kSec, L"CaptureCursor", s.captureCursor ? 1 : 0, ini);
     WriteInt(kSec, L"AudioCue", s.audioCue ? 1 : 0, ini);
+    WriteInt(kSec, L"ShowOverlay", s.showOverlay ? 1 : 0, ini);
     WriteInt(kSec, L"MinimizeOnRecord", s.minimizeOnRecord ? 1 : 0, ini);
     WriteInt(kSec, L"LaunchWithWindows", s.launchWithWindows ? 1 : 0, ini);
 
     WriteInt(kSec, L"AutoStopMode", s.autoStopMode, ini);
+    WriteInt(kSec, L"ReplayBufferMode", s.replayBufferMode, ini);
 
 
     WriteInt(kSec, L"HotkeyRecord", static_cast<int>(s.hotkeyRecord), ini);
     WriteInt(kSec, L"HotkeyRecordMod", static_cast<int>(s.hotkeyRecordMod), ini);
     WriteInt(kSec, L"HotkeyPause", static_cast<int>(s.hotkeyPause), ini);
     WriteInt(kSec, L"HotkeyPauseMod", static_cast<int>(s.hotkeyPauseMod), ini);
+    WriteInt(kSec, L"HotkeyReplay", static_cast<int>(s.hotkeyReplay), ini);
+    WriteInt(kSec, L"HotkeyReplayMod", static_cast<int>(s.hotkeyReplayMod), ini);
 
     WritePrivateProfileStringW(kSec, L"SysAudioDeviceId", s.sysAudioDeviceId.c_str(), ini.c_str());
     WritePrivateProfileStringW(kSec, L"MicAudioDeviceId", s.micAudioDeviceId.c_str(), ini.c_str());

@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.0.47
+- Fixed async NVENC input resource unmapping timing and added a 2-slot Optimus upload texture ring so in-flight frames are never overwritten.
+- Replaced detached Replay clip thread with a joinable thread to prevent use-after-free on app exit.
+- Guarded `audioclientactivationparams.h` for older Windows 10 SDK compatibility.
+- Fixed In-Game Status Overlay corner rendering on Windows 11 DWM and multi-monitor placement for Game/Window modes.
+- Enabled **Copy** while Replay Buffer is running, checked all 3 hotkey pairs for collisions, and cleaned up Replay stop status text.
+
+## v1.0.46
+- Added **Instant Replay Buffer** (`15s`, `30s`, `60s` RAM-only clip mode) with a configurable **Clip Key** (default `F10`) and one-click **Save Clip** action.
+- Added **Dual-Monitor Display Picker** in Entire Screen mode with automatic adapter and output routing.
+- Added **Per-App Game Audio Only** capture via Windows 10/11 WASAPI Process Loopback (`ActivateAudioInterfaceAsync`) with automatic fallback.
+- Added **Click-Through In-Game Status Overlay** (`WDA_EXCLUDEFROMCAPTURE`) displaying live `REC`, `REPLAY`, or `PAUSED` state without appearing in recorded videos.
+- Upgraded NVIDIA NVENC with a **2-slot Async Bitstream Ring** (`enableEncodeAsync` + Win32 completion events) for smoother 144/165 FPS encoding.
+
 ## v1.0.45
 - Auto-sized the **What's New** popup height to fit the release notes cleanly without empty space.
 

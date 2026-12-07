@@ -8,6 +8,7 @@ namespace fr {
 
 struct AppSettings {
     int captureMode = 1;         // 0 = Fullscreen, 1 = Game, 2 = Window
+    int monitorIndex = 0;        // Selected display index in Entire Screen mode
     int outputFormat = 0;        // 0 = MP4 (Default), 1 = MKV (Crash-Safe)
     int videoQualityPreset = 2;  // 0 = Low, 1 = Medium, 2 = High, 3 = Ultra, 4 = Custom
     int audioQualityPreset = 2;  // 0 = Off, 1 = Low (64k), 2 = Med (96k Default), 3 = High (192k), 4 = Ultra (256k)
@@ -23,20 +24,25 @@ struct AppSettings {
 
     bool enableMic = false;
     bool cleanMic = true;        // Built-in noise gate + gentle auto-leveler
+    bool gameAudioOnly = false;  // Per-app WASAPI Process Loopback (excludes Discord/browser)
     int systemVolumePct = 100;   // 0..150%
     int micVolumePct = 100;      // 0..150%
 
     bool captureCursor = true;
     bool audioCue = true;
+    bool showOverlay = true;     // Click-through WDA_EXCLUDEFROMCAPTURE status badge
     bool minimizeOnRecord = false;
     bool launchWithWindows = false;
 
     int autoStopMode = 0;        // 0=Off, 1=30s, 2=60s, 3=90s, 4=120s, 5=20MB, 6=25MB, 7=50MB, 8=100MB, 9=1GB
+    int replayBufferMode = 0;    // 0=Off, 1=15s, 2=30s, 3=60s (RAM-only Instant Replay)
 
     UINT hotkeyRecord = VK_F11;
     UINT hotkeyRecordMod = 0;
     UINT hotkeyPause = VK_F12;
     UINT hotkeyPauseMod = 0;
+    UINT hotkeyReplay = VK_F10;
+    UINT hotkeyReplayMod = 0;
 
     std::wstring sysAudioDeviceId;
     std::wstring micAudioDeviceId;
