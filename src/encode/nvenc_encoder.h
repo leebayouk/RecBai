@@ -6,6 +6,7 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <array>
 #include <cstdint>
 #include <unordered_map>
 #include <vector>
@@ -14,7 +15,7 @@ namespace fr {
 
 // Direct NVIDIA NVENC backend (dynamically loads nvEncodeAPI64.dll at runtime).
 // Supports zero-copy D3D11 on single-GPU desktops (GTX 1050 Ti / RTX) AND
-// cross-GPU Optimus laptops (Intel UHD display capture -> GTX 1650 NVENC).
+// pipelined double-buffered cross-GPU Optimus laptops (Intel UHD -> NVIDIA NVENC).
 class NvencEncoder final : public IVideoEncoder {
 public:
     ~NvencEncoder() override;
@@ -37,7 +38,11 @@ public:
 
 private:
     bool InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& config);
-    ID3D11Texture2D* TransferToNvDevice(ID3D11Texture2D* srcTex);
+    bool EnsureCrossGpuSurfaces(const D3D11_TEXTURE2D_DESC& srcDesc);
+    ID3D11Texture2D* UploadStagingSlotToNv(size_t slot);
+    bool EncodeNativeTexture(ID3D11Texture2D* encodeTex,
+                             int64_t ptsUs,
+                             std::vector<EncodedPacket>& outPackets);
 
     HMODULE dll_ = nullptr;
     void* apiTable_ = nullptr;  // Heap-allocated NV_ENCODE_API_FUNCTION_LIST owned by this instance
@@ -49,10 +54,15 @@ private:
     uint64_t framesSubmitted_ = 0;
     uint32_t errorLogCount_ = 0;
 
-    // Cross-GPU Optimus resources (only populated when captureDevice != nvDevice)
+    // Cross-GPU Optimus resources: 2-slot ping-pong staging ring eliminates CPU-GPU Map stalls.
     Microsoft::WRL::ComPtr<ID3D11Device> captureDevice_;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> captureContext_;
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> captureStaging_;
+    std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 2> captureStaging_;
+    size_t stagingWriteIdx_ = 0;
+    bool hasPendingStaging_ = false;
+    int64_t pendingStagingPts_ = 0;
+    D3D11_TEXTURE2D_DESC stagingDesc_{};
+
     Microsoft::WRL::ComPtr<ID3D11Device> ownedNvDevice_;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> ownedNvContext_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> nvStagingTex_;

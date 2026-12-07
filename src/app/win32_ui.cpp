@@ -986,7 +986,7 @@ void LayoutControls(UiState& st, int cw, int ch) {
     const int resX = fpsLblX - resW - d(10);
     const int resLblX = resX - resLblW - d(4);
     move(st.encoderLabel, d(28), d(410), d(56), d(24));
-    move(st.fpsCombo, fpsX, d(410), fpsW, d(180));
+    move(st.fpsCombo, fpsX, d(410), fpsW, d(220));
     move(st.fpsLabel, fpsLblX, d(410), fpsLblW, d(24));
     move(st.resCombo, resX, d(410), resW, d(140));
     move(st.sizeLabel, resLblX, d(410), resLblW, d(24));
@@ -1531,7 +1531,9 @@ void ToggleRecording(UiState& st) {
             : (st.settings.fpsIndex == 1) ? 48u
             : (st.settings.fpsIndex == 3) ? 75u
             : (st.settings.fpsIndex == 4) ? 90u
-            : (st.settings.fpsIndex == 5) ? 120u : 60u;
+            : (st.settings.fpsIndex == 5) ? 120u
+            : (st.settings.fpsIndex == 6) ? 144u
+            : (st.settings.fpsIndex == 7) ? 165u : 60u;
     cfg.rateControl = RateControlMode::CQP;
     cfg.qp = QualityPercentToQp(st.settings.qualityPercent);
     cfg.bitrateKbps = 15000;
@@ -2124,13 +2126,15 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     SendMessageW(st.resCombo, CB_SETCURSEL, st.settings.resolution, 0);
 
     st.fpsLabel = makeLabel(L"FPS:", 372, 410, 30, 24, 0, nullptr, true);
-    st.fpsCombo = makeCombo(406, 410, 72, 160, kIdFpsCombo, true);
+    st.fpsCombo = makeCombo(406, 410, 72, 220, kIdFpsCombo, true);
     SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"30"));
     SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"48"));
     SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"60"));
     SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"75"));
     SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"90"));
     SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"120"));
+    SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"144"));
+    SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"165"));
     SendMessageW(st.fpsCombo, CB_SETCURSEL, st.settings.fpsIndex, 0);
 
     st.advQualityLabel = makeLabel(L"Quality:", 28, 444, 56, 24, 0, nullptr, true);

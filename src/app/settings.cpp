@@ -87,7 +87,7 @@ AppSettings LoadAppSettings() {
         s.codec = 0;
     }
     s.resolution = std::clamp<int>(GetPrivateProfileIntW(kSec, L"Resolution", s.resolution, ini.c_str()), 0, 4);
-    s.fpsIndex = std::clamp<int>(GetPrivateProfileIntW(kSec, L"FpsIndex", s.fpsIndex, ini.c_str()), 0, 5);
+    s.fpsIndex = std::clamp<int>(GetPrivateProfileIntW(kSec, L"FpsIndex", s.fpsIndex, ini.c_str()), 0, 7);
     if (settingsVer > 0 && settingsVer < 4) {
         // Migrate pre-v1.0.22 INI (old 1=60fps -> 2=60fps, old 2=120fps -> 5=120fps; old 2=720p -> 3=720p).
         if (s.fpsIndex == 1) s.fpsIndex = 2;

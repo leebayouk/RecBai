@@ -71,7 +71,7 @@ NvencEncoder::~NvencEncoder() {
     nvStagingTex_.Reset();
     ownedNvContext_.Reset();
     ownedNvDevice_.Reset();
-    captureStaging_.Reset();
+    for (auto& s : captureStaging_) s.Reset();
     captureContext_.Reset();
     captureDevice_.Reset();
     if (dll_) {
@@ -82,6 +82,8 @@ NvencEncoder::~NvencEncoder() {
 
 bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     crossGpu_ = false;
+    hasPendingStaging_ = false;
+    stagingWriteIdx_ = 0;
     return InitOnDevice(device, config);
 }
 
@@ -123,6 +125,8 @@ bool NvencEncoder::InitializeCrossGpu(ID3D11Device* captureDevice,
     captureDevice_ = captureDevice;
     captureDevice_->GetImmediateContext(&captureContext_);
     crossGpu_ = true;
+    hasPendingStaging_ = false;
+    stagingWriteIdx_ = 0;
 
     if (!InitOnDevice(ownedNvDevice_.Get(), config)) {
         ownedNvContext_.Reset();
@@ -195,9 +199,19 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
     }
 
     const GUID codecGuid = SelectCodecGuid(config_.codec);
-    const GUID presetGuid = (config_.fpsNum > 60) ? NV_ENC_PRESET_P4_GUID : NV_ENC_PRESET_P5_GUID;
+    const bool ultraHighFps = (config_.fpsNum >= 144u);
+    const bool highFps = (config_.fpsNum >= 100u);
+
+    // Adaptive preset & tuning:
+    // - 144/165 FPS: P3 + Low Latency + single-pass (keeps NVENC silicon well under 100% load with zero game stutter)
+    // - 120 FPS:     P4 + Low Latency + single-pass
+    // - 30..90 FPS:  P5 + High Quality
+    const GUID presetGuid = ultraHighFps ? NV_ENC_PRESET_P3_GUID
+                          : highFps      ? NV_ENC_PRESET_P4_GUID
+                                         : NV_ENC_PRESET_P5_GUID;
     const NV_ENC_TUNING_INFO tuning =
-        config_.lowLatency ? NV_ENC_TUNING_INFO_LOW_LATENCY : NV_ENC_TUNING_INFO_HIGH_QUALITY;
+        (config_.lowLatency || highFps) ? NV_ENC_TUNING_INFO_LOW_LATENCY
+                                        : NV_ENC_TUNING_INFO_HIGH_QUALITY;
 
     NV_ENC_PRESET_CONFIG presetCfg{};
     presetCfg.version = NV_ENC_PRESET_CONFIG_VER;
@@ -209,7 +223,6 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
         return false;
     }
 
-    // Query real hardware capabilities (GTX 1050 Ti Pascal, GTX 1650 Volta/Turing, RTX).
     const bool supports10Bit = QueryNvencCap(*api, encoder_, codecGuid, NV_ENC_CAPS_SUPPORT_10BIT_ENCODE) > 0;
     const bool supportsTempAq = QueryNvencCap(*api, encoder_, codecGuid, NV_ENC_CAPS_SUPPORT_TEMPORAL_AQ) > 0;
 
@@ -221,8 +234,10 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
             (config_.codec == VideoCodec::HEVC) ? std::min(40u, qp + 1u) : qp);
         encCfg.rcParams.averageBitRate = 0;
         encCfg.rcParams.maxBitRate = (config_.bitrateKbps * 1250u);
+        encCfg.rcParams.multiPass = highFps ? NV_ENC_MULTI_PASS_DISABLED : NV_ENC_TWO_PASS_QUARTER_RESOLUTION;
     } else if (config_.rateControl == RateControlMode::CQP) {
         encCfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CONSTQP;
+        encCfg.rcParams.multiPass = NV_ENC_MULTI_PASS_DISABLED;  // Single-pass avoids wasted GPU work in CQP
         if (config_.codec == VideoCodec::HEVC) {
             encCfg.rcParams.constQP.qpIntra = std::max(16u, qp);
             encCfg.rcParams.constQP.qpInterP = std::min(42u, qp + 3u);
@@ -236,15 +251,27 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
         encCfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_VBR;
         encCfg.rcParams.averageBitRate = config_.bitrateKbps * 1000u;
         encCfg.rcParams.maxBitRate = config_.bitrateKbps * 1500u;
+        encCfg.rcParams.multiPass = highFps ? NV_ENC_MULTI_PASS_DISABLED : NV_ENC_TWO_PASS_QUARTER_RESOLUTION;
     }
 
     encCfg.gopLength = (config_.fpsNum / std::max(1u, config_.fpsDen)) * std::max(1u, config_.gopSeconds);
     encCfg.frameIntervalP = 1;  // Synchronous 1-in 1-out (VFR-safe monotonic DTS + zero B-frame buffer collision)
 
-    // Spatial AQ + Temporal AQ (where supported) boost text/edge sharpness at tiny file sizes.
-    encCfg.rcParams.enableAQ = 1;
-    encCfg.rcParams.aqStrength = 8;
-    encCfg.rcParams.enableTemporalAQ = (supportsTempAq && config_.rateControl != RateControlMode::CQP) ? 1 : 0;
+    // Never allocate CUDA lookahead shaders that steal 3D rendering cores from the game.
+    encCfg.rcParams.enableLookahead = 0;
+    encCfg.rcParams.zeroReorderDelay = 1;
+
+    // Spatial AQ runs on CUDA cores: enable up to 120 FPS for crisp text/edges, disable at 144/165 FPS
+    // so pure fixed-function NVENC silicon handles the high frame rate with zero game FPS drop.
+    if (ultraHighFps) {
+        encCfg.rcParams.enableAQ = 0;
+        encCfg.rcParams.enableTemporalAQ = 0;
+    } else {
+        encCfg.rcParams.enableAQ = 1;
+        encCfg.rcParams.aqStrength = highFps ? 5 : 8;
+        encCfg.rcParams.enableTemporalAQ =
+            (supportsTempAq && !highFps && config_.rateControl != RateControlMode::CQP) ? 1 : 0;
+    }
 
     usingTenBit_ = false;
     if (config_.codec == VideoCodec::H264) {
@@ -297,12 +324,11 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
 
     st = api->nvEncInitializeEncoder(encoder_, &initParams);
     if (st != NV_ENC_SUCCESS) {
-        // Fallback 1: disable temporal AQ (older Pascal/Volta driver quirks).
         encCfg.rcParams.enableTemporalAQ = 0;
+        encCfg.rcParams.multiPass = NV_ENC_MULTI_PASS_DISABLED;
         st = api->nvEncInitializeEncoder(encoder_, &initParams);
     }
     if (st != NV_ENC_SUCCESS) {
-        // Fallback 2: disable AQ and 10-bit.
         encCfg.rcParams.enableAQ = 0;
         if (usingTenBit_) {
             usingTenBit_ = false;
@@ -326,106 +352,112 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
     }
     bitstreamBuffer_ = bsParams.bitstreamBuffer;
 
-    LogLine("INFO", "NvencEncoder initialized (crossGpu=%d, %ux%u @ %u fps, codec=%d, 10bit=%d, AQ=%d).",
+    LogLine("INFO", "NvencEncoder initialized (crossGpu=%d, %ux%u @ %u fps, preset=%s, codec=%d, 10bit=%d, AQ=%d).",
             crossGpu_ ? 1 : 0, config_.width, config_.height, config_.fpsNum,
+            ultraHighFps ? "P3-LL" : (highFps ? "P4-LL" : "P5-HQ"),
             static_cast<int>(config_.codec), usingTenBit_ ? 1 : 0,
             encCfg.rcParams.enableAQ ? 1 : 0);
     return true;
 }
 
-ID3D11Texture2D* NvencEncoder::TransferToNvDevice(ID3D11Texture2D* srcTex) {
-    if (!captureDevice_ || !captureContext_ || !ownedNvDevice_ || !ownedNvContext_ || !srcTex) {
+bool NvencEncoder::EnsureCrossGpuSurfaces(const D3D11_TEXTURE2D_DESC& srcDesc) {
+    if (!captureDevice_ || !ownedNvDevice_) return false;
+    if (captureStaging_[0] && captureStaging_[1] && nvStagingTex_ && nvUploadTex_ &&
+        stagingDesc_.Width == srcDesc.Width && stagingDesc_.Height == srcDesc.Height &&
+        stagingDesc_.Format == srcDesc.Format) {
+        return true;
+    }
+
+    stagingDesc_ = srcDesc;
+    for (auto& s : captureStaging_) s.Reset();
+    nvStagingTex_.Reset();
+    nvUploadTex_.Reset();
+
+    D3D11_TEXTURE2D_DESC stDesc = srcDesc;
+    stDesc.Usage = D3D11_USAGE_STAGING;
+    stDesc.BindFlags = 0;
+    stDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    stDesc.MiscFlags = 0;
+    for (size_t i = 0; i < captureStaging_.size(); ++i) {
+        if (FAILED(captureDevice_->CreateTexture2D(&stDesc, nullptr, &captureStaging_[i])) || !captureStaging_[i]) {
+            return false;
+        }
+    }
+
+    D3D11_TEXTURE2D_DESC nvStDesc{};
+    nvStDesc.Width = srcDesc.Width;
+    nvStDesc.Height = srcDesc.Height;
+    nvStDesc.MipLevels = 1;
+    nvStDesc.ArraySize = 1;
+    nvStDesc.Format = srcDesc.Format;
+    nvStDesc.SampleDesc.Count = 1;
+    nvStDesc.Usage = D3D11_USAGE_STAGING;
+    nvStDesc.BindFlags = 0;
+    nvStDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(ownedNvDevice_->CreateTexture2D(&nvStDesc, nullptr, &nvStagingTex_)) || !nvStagingTex_) {
+        return false;
+    }
+
+    D3D11_TEXTURE2D_DESC upDesc{};
+    upDesc.Width = srcDesc.Width;
+    upDesc.Height = srcDesc.Height;
+    upDesc.MipLevels = 1;
+    upDesc.ArraySize = 1;
+    upDesc.Format = srcDesc.Format;
+    upDesc.SampleDesc.Count = 1;
+    upDesc.Usage = D3D11_USAGE_DEFAULT;
+    upDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(ownedNvDevice_->CreateTexture2D(&upDesc, nullptr, &nvUploadTex_)) || !nvUploadTex_) {
+        return false;
+    }
+    return true;
+}
+
+ID3D11Texture2D* NvencEncoder::UploadStagingSlotToNv(size_t slot) {
+    if (!captureContext_ || !ownedNvContext_ || !captureStaging_[slot] || !nvStagingTex_ || !nvUploadTex_) {
         return nullptr;
     }
 
-    D3D11_TEXTURE2D_DESC srcDesc{};
-    srcTex->GetDesc(&srcDesc);
-
-    if (!captureStaging_) {
-        D3D11_TEXTURE2D_DESC stDesc = srcDesc;
-        stDesc.Usage = D3D11_USAGE_STAGING;
-        stDesc.BindFlags = 0;
-        stDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        stDesc.MiscFlags = 0;
-        if (FAILED(captureDevice_->CreateTexture2D(&stDesc, nullptr, &captureStaging_)) || !captureStaging_) {
-            return nullptr;
-        }
-    }
-
-    if (!nvStagingTex_) {
-        D3D11_TEXTURE2D_DESC nvStDesc{};
-        nvStDesc.Width = srcDesc.Width;
-        nvStDesc.Height = srcDesc.Height;
-        nvStDesc.MipLevels = 1;
-        nvStDesc.ArraySize = 1;
-        nvStDesc.Format = srcDesc.Format;
-        nvStDesc.SampleDesc.Count = 1;
-        nvStDesc.Usage = D3D11_USAGE_STAGING;
-        nvStDesc.BindFlags = 0;
-        nvStDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        nvStDesc.MiscFlags = 0;
-        if (FAILED(ownedNvDevice_->CreateTexture2D(&nvStDesc, nullptr, &nvStagingTex_)) || !nvStagingTex_) {
-            return nullptr;
-        }
-    }
-
-    if (!nvUploadTex_) {
-        D3D11_TEXTURE2D_DESC upDesc{};
-        upDesc.Width = srcDesc.Width;
-        upDesc.Height = srcDesc.Height;
-        upDesc.MipLevels = 1;
-        upDesc.ArraySize = 1;
-        upDesc.Format = srcDesc.Format;
-        upDesc.SampleDesc.Count = 1;
-        upDesc.Usage = D3D11_USAGE_DEFAULT;
-        upDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        if (FAILED(ownedNvDevice_->CreateTexture2D(&upDesc, nullptr, &nvUploadTex_)) || !nvUploadTex_) {
-            return nullptr;
-        }
-    }
-
-    captureContext_->CopyResource(captureStaging_.Get(), srcTex);
     D3D11_MAPPED_SUBRESOURCE srcMap{};
-    if (FAILED(captureContext_->Map(captureStaging_.Get(), 0, D3D11_MAP_READ, 0, &srcMap))) {
+    if (FAILED(captureContext_->Map(captureStaging_[slot].Get(), 0, D3D11_MAP_READ, 0, &srcMap))) {
         return nullptr;
     }
 
     D3D11_MAPPED_SUBRESOURCE dstMap{};
     if (FAILED(ownedNvContext_->Map(nvStagingTex_.Get(), 0, D3D11_MAP_WRITE, 0, &dstMap))) {
-        captureContext_->Unmap(captureStaging_.Get(), 0);
+        captureContext_->Unmap(captureStaging_[slot].Get(), 0);
         return nullptr;
     }
 
-    const uint32_t bpp = (srcDesc.Format == DXGI_FORMAT_P010) ? 2u : 1u;
-    const uint32_t rowBytes = srcDesc.Width * bpp;
-    const uint32_t totalRows = srcDesc.Height + (srcDesc.Height / 2u);
+    const uint32_t bpp = (stagingDesc_.Format == DXGI_FORMAT_P010) ? 2u : 1u;
+    const uint32_t rowBytes = stagingDesc_.Width * bpp;
+    const uint32_t totalRows = stagingDesc_.Height + (stagingDesc_.Height / 2u);
     const auto* srcBytes = static_cast<const uint8_t*>(srcMap.pData);
     auto* dstBytes = static_cast<uint8_t*>(dstMap.pData);
-    const uint32_t copyPitch = std::min({rowBytes, srcMap.RowPitch, dstMap.RowPitch});
-    for (uint32_t row = 0; row < totalRows; ++row) {
-        std::memcpy(dstBytes + static_cast<size_t>(row) * dstMap.RowPitch,
-                    srcBytes + static_cast<size_t>(row) * srcMap.RowPitch,
-                    copyPitch);
+
+    if (srcMap.RowPitch == dstMap.RowPitch && srcMap.RowPitch >= rowBytes) {
+        std::memcpy(dstBytes, srcBytes, static_cast<size_t>(srcMap.RowPitch) * totalRows);
+    } else {
+        const uint32_t copyPitch = std::min({rowBytes, srcMap.RowPitch, dstMap.RowPitch});
+        for (uint32_t row = 0; row < totalRows; ++row) {
+            std::memcpy(dstBytes + static_cast<size_t>(row) * dstMap.RowPitch,
+                        srcBytes + static_cast<size_t>(row) * srcMap.RowPitch,
+                        copyPitch);
+        }
     }
 
     ownedNvContext_->Unmap(nvStagingTex_.Get(), 0);
-    captureContext_->Unmap(captureStaging_.Get(), 0);
+    captureContext_->Unmap(captureStaging_[slot].Get(), 0);
 
-    // Spec-compliant GPU upload for planar NV12/P010 textures (avoids UpdateSubresource driver bugs).
     ownedNvContext_->CopyResource(nvUploadTex_.Get(), nvStagingTex_.Get());
     return nvUploadTex_.Get();
 }
 
-bool NvencEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
-                               int64_t ptsUs,
-                               std::vector<EncodedPacket>& outPackets) {
+bool NvencEncoder::EncodeNativeTexture(ID3D11Texture2D* encodeTex,
+                                       int64_t ptsUs,
+                                       std::vector<EncodedPacket>& outPackets) {
     auto* api = static_cast<NV_ENCODE_API_FUNCTION_LIST*>(apiTable_);
-    if (!encoder_ || !api || !nv12Texture) {
-        return false;
-    }
-
-    ID3D11Texture2D* encodeTex = crossGpu_ ? TransferToNvDevice(nv12Texture) : nv12Texture;
-    if (!encodeTex) {
+    if (!encoder_ || !api || !encodeTex) {
         return false;
     }
 
@@ -507,12 +539,65 @@ bool NvencEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     return true;
 }
 
-bool NvencEncoder::Flush(std::vector<EncodedPacket>&) {
-    auto* api = static_cast<NV_ENCODE_API_FUNCTION_LIST*>(apiTable_);
-    if (!encoder_ || !api || framesSubmitted_ == 0) {
+bool NvencEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
+                               int64_t ptsUs,
+                               std::vector<EncodedPacket>& outPackets) {
+    if (!encoder_ || !apiTable_ || !nv12Texture) {
+        return false;
+    }
+
+    if (!crossGpu_) {
+        return EncodeNativeTexture(nv12Texture, ptsUs, outPackets);
+    }
+
+    // Pipelined 2-slot Optimus transfer: kick off async CopyResource for frame N into writeSlot,
+    // while mapping & encoding already-completed frame N-1 from readSlot (zero GPU pipeline stall).
+    D3D11_TEXTURE2D_DESC srcDesc{};
+    nv12Texture->GetDesc(&srcDesc);
+    if (!EnsureCrossGpuSurfaces(srcDesc)) {
+        return false;
+    }
+
+    const size_t writeSlot = stagingWriteIdx_;
+    const size_t readSlot = 1u - writeSlot;
+    captureContext_->CopyResource(captureStaging_[writeSlot].Get(), nv12Texture);
+
+    if (!hasPendingStaging_) {
+        hasPendingStaging_ = true;
+        pendingStagingPts_ = ptsUs;
+        stagingWriteIdx_ = readSlot;
         return true;
     }
-    // Synchronous 1-in 1-out mode (frameIntervalP=1) already drained every frame in EncodeFrame().
+
+    const int64_t encodePts = pendingStagingPts_;
+    pendingStagingPts_ = ptsUs;
+    stagingWriteIdx_ = readSlot;
+
+    ID3D11Texture2D* nvTex = UploadStagingSlotToNv(readSlot);
+    if (!nvTex) {
+        return false;
+    }
+    return EncodeNativeTexture(nvTex, encodePts, outPackets);
+}
+
+bool NvencEncoder::Flush(std::vector<EncodedPacket>& outPackets) {
+    auto* api = static_cast<NV_ENCODE_API_FUNCTION_LIST*>(apiTable_);
+    if (!encoder_ || !api) {
+        return true;
+    }
+
+    if (crossGpu_ && hasPendingStaging_) {
+        const size_t lastSlot = 1u - stagingWriteIdx_;
+        hasPendingStaging_ = false;
+        if (ID3D11Texture2D* nvTex = UploadStagingSlotToNv(lastSlot)) {
+            EncodeNativeTexture(nvTex, pendingStagingPts_, outPackets);
+        }
+    }
+
+    if (framesSubmitted_ == 0) {
+        return true;
+    }
+    // Synchronous 1-in 1-out mode (frameIntervalP=1) already drained every frame in EncodeNativeTexture().
     // Per NVIDIA NVENC SDK spec, EOS must pass outputBitstream=nullptr and must NOT call nvEncLockBitstream.
     NV_ENC_PIC_PARAMS eos{};
     eos.version = NV_ENC_PIC_PARAMS_VER;

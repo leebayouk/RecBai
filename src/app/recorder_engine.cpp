@@ -390,7 +390,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         }
 
         CapturedFrame frame{};
-        const CaptureResult res = capture->AcquireFrame(8, frame);
+        const uint32_t acquireTimeoutMs = (config.fps >= 120u) ? 4u : 8u;
+        const CaptureResult res = capture->AcquireFrame(acquireTimeoutMs, frame);
 
         if (res == CaptureResult::Timeout) {
             continue;
