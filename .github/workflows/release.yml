@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag (e.g. v1.0.53) to publish a GitHub Release"
+        description: "Release tag (e.g. v1.0.54) to publish a GitHub Release"
         required: false
         default: ""
 
@@ -31,7 +31,7 @@ jobs:
             $tag = "${{ github.ref_name }}"
           }
           $clean = $tag.TrimStart("v", "V")
-          if ([string]::IsNullOrWhiteSpace($clean)) { $clean = "1.0.53" }
+          if ([string]::IsNullOrWhiteSpace($clean)) { $clean = "1.0.54" }
           echo "version=$clean" >> $env:GITHUB_OUTPUT
           echo "tag=$tag" >> $env:GITHUB_OUTPUT
 
@@ -42,7 +42,7 @@ jobs:
           curl.exe -fsSL -o third_party/ffmpeg.zip "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl-shared.zip"
           Expand-Archive -Path third_party/ffmpeg.zip -DestinationPath third_party/ffmpeg -Force
           git clone --depth 1 https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git third_party/AMF
-          git clone --branch n12.1.14.0 --depth 1 https://github.com/FFmpeg/nv-codec-headers.git third_party/nv-codec-headers
+          git clone --branch n13.0.19.1 --depth 1 https://github.com/FFmpeg/nv-codec-headers.git third_party/nv-codec-headers
 
       - name: Configure CMake (MSVC x64 + Prebuilt FFmpeg + AMF + NVENC)
         shell: pwsh

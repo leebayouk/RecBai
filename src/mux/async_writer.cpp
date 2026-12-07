@@ -248,7 +248,7 @@ struct AudioTrackState {
 }  // namespace
 
 AsyncWriter::AsyncWriter()
-    : videoQueue_(512), audioQueue_(1024) {}
+    : videoQueue_(512), audioQueue_(1024), freeVideoBufs_(64), freeAudioBufs_(128) {}
 
 AsyncWriter::~AsyncWriter() {
     Stop();
@@ -435,7 +435,12 @@ bool AsyncWriter::Start(const WriterConfig& config) {
 
             EncodedPacket pkt{};
             while (videoQueue_.TryPop(pkt)) {
-                if (!writeVideoPacket(pkt)) {
+                const bool ok = writeVideoPacket(pkt);
+                if (pkt.data.capacity() > 0) {
+                    pkt.data.clear();
+                    (void)freeVideoBufs_.TryPush(std::move(pkt.data));
+                }
+                if (!ok) {
                     fatalMuxError = true;
                     break;
                 }
@@ -447,6 +452,10 @@ bool AsyncWriter::Start(const WriterConfig& config) {
                 AudioChunk chunk{};
                 while (audioQueue_.TryPop(chunk)) {
                     audioTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_);
+                    if (chunk.samples.capacity() > 0) {
+                        chunk.samples.clear();
+                        (void)freeAudioBufs_.TryPush(std::move(chunk.samples));
+                    }
                     didWork = true;
                 }
             }
@@ -547,6 +556,18 @@ bool AsyncWriter::PushAudio(AudioChunk&& chunk) {
     }
     wakeCv_.notify_one();
     return true;
+}
+
+void AsyncWriter::AcquireVideoBuffer(std::vector<uint8_t>& outBuf) noexcept {
+    if (!freeVideoBufs_.TryPop(outBuf)) {
+        outBuf.clear();
+    }
+}
+
+void AsyncWriter::AcquireAudioBuffer(std::vector<float>& outBuf) noexcept {
+    if (!freeAudioBufs_.TryPop(outBuf)) {
+        outBuf.clear();
+    }
 }
 
 

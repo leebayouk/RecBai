@@ -18,6 +18,7 @@ struct CapturedFrame {
     int64_t timestampUs = 0;             // Monotonic QPC microseconds
     uint32_t width = 0;
     uint32_t height = 0;
+    bool persistentTexture = false;      // True when texture is owned across frames (safe to cache input view)
 };
 
 class ICaptureSource {

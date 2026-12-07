@@ -4,6 +4,7 @@
 
 #include <Windows.h>
 #include <d3d11.h>
+#include <dxgi1_2.h>
 #include <wrl/client.h>
 
 #include <array>
@@ -15,9 +16,8 @@
 namespace fr {
 
 // Direct NVIDIA NVENC backend (dynamically loads nvEncodeAPI64.dll at runtime).
-// Supports zero-copy D3D11 on single-GPU desktops (GTX 1050 Ti / RTX),
-// pipelined double-buffered cross-GPU Optimus laptops (Intel UHD -> NVIDIA NVENC),
-// and a 2-slot async bitstream ring with Win32 completion events for 144/165 FPS headroom.
+// Supports zero-copy D3D11 on single-GPU desktops, zero-memcpy DXGI shared-handle transfer
+// on Optimus laptops (with automatic 2-slot staging fallback), and a 2-slot async bitstream ring.
 class NvencEncoder final : public IVideoEncoder {
 public:
     static constexpr size_t kBitstreamSlots = 2;
@@ -36,7 +36,8 @@ public:
                      std::vector<EncodedPacket>& outPackets) override;
     bool Flush(std::vector<EncodedPacket>& outPackets) override;
     const char* Name() const noexcept override {
-        return crossGpu_ ? "NVIDIA NVENC (Optimus Cross-GPU)" : "NVIDIA NVENC (Direct D3D11)";
+        if (!crossGpu_) return "NVIDIA NVENC (Direct D3D11)";
+        return usingSharedHandle_ ? "NVIDIA NVENC (Optimus Shared-GPU)" : "NVIDIA NVENC (Optimus Cross-GPU)";
     }
 
 private:
@@ -47,6 +48,9 @@ private:
 
     bool InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& config);
     bool EnsureCrossGpuSurfaces(const D3D11_TEXTURE2D_DESC& srcDesc);
+    bool TryInitSharedHandleSurfaces(const D3D11_TEXTURE2D_DESC& srcDesc);
+    void ResetSharedHandleSurfaces();
+    ID3D11Texture2D* TransferSharedSlotToNv(ID3D11Texture2D* nv12Texture, size_t uploadSlot);
     ID3D11Texture2D* UploadStagingSlotToNv(size_t stagingSlot, size_t uploadSlot);
     void DrainAsyncSlot(const PendingAsyncFrame& item, std::vector<EncodedPacket>& outPackets);
     bool EncodeNativeTexture(ID3D11Texture2D* encodeTex,
@@ -64,10 +68,11 @@ private:
 
     EncodeConfig config_{};
     bool crossGpu_ = false;
+    bool usingSharedHandle_ = false;
     uint64_t framesSubmitted_ = 0;
     uint32_t errorLogCount_ = 0;
 
-    // Cross-GPU Optimus resources: 2-slot ping-pong staging ring eliminates CPU-GPU Map stalls.
+    // Cross-GPU Optimus resources: DXGI shared-handle fast path + 2-slot staging fallback.
     Microsoft::WRL::ComPtr<ID3D11Device> captureDevice_;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> captureContext_;
     std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 2> captureStaging_;
@@ -80,6 +85,11 @@ private:
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> ownedNvContext_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> nvStagingTex_;
     std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, kBitstreamSlots> nvUploadTex_;
+
+    std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, kBitstreamSlots> sharedCaptureTex_;
+    std::array<Microsoft::WRL::ComPtr<IDXGIKeyedMutex>, kBitstreamSlots> sharedCaptureMutex_;
+    std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, kBitstreamSlots> sharedNvTex_;
+    std::array<Microsoft::WRL::ComPtr<IDXGIKeyedMutex>, kBitstreamSlots> sharedNvMutex_;
 
     std::unordered_map<ID3D11Texture2D*, void*> registeredResources_;
 };

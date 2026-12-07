@@ -105,10 +105,10 @@ enum ControlId : int {
     kIdCursorCheck = 126,
     kIdCueCheck = 127,
     kIdMinOnRecCheck = 128,
-    kIdStartupCheck = 129,
     kIdAutoStopCombo = 130,
-    kIdGameAudioOnlyCheck = 147,
     kIdShowOverlayCheck = 148,
+    kIdAutoProfilesCheck = 150,
+    kIdSaveProfileBtn = 151,
     kIdSysDevCombo = 143,
     kIdMicDevCombo = 144,
     kIdHkRecBtn = 134,
@@ -223,10 +223,10 @@ struct UiState {
     HWND cursorCheck = nullptr;
     HWND cueCheck = nullptr;
     HWND minOnRecCheck = nullptr;
-    HWND startupCheck = nullptr;
     HWND autoStopCombo = nullptr;
-    HWND gameAudioOnlyCheck = nullptr;
     HWND showOverlayCheck = nullptr;
+    HWND autoProfilesCheck = nullptr;
+    HWND saveProfileBtn = nullptr;
     HWND sysDevCombo = nullptr;
     HWND micDevCombo = nullptr;
     HWND hkRecBtn = nullptr;
@@ -249,6 +249,7 @@ struct UiState {
     bool autoMinimizedForRec = false;
     std::wstring activeRecordingPath;
     std::wstring lastSavedPath;
+    std::wstring lastTargetExe;
 
     AppSettings settings{};
     std::vector<WindowInfo> windows;
@@ -546,8 +547,8 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 L"\u2022 Zero-Copy Direct3D 11 Pipeline \u2014 DXGI Desktop Duplication & WGC keep frames in GPU VRAM with hardware BGRA\u2192NV12 scaling.\n"
                 L"\u2022 Direct GPU Encoding \u2014 Async NVENC ring (Direct + Optimus Cross-GPU), AMD AMF (8-surface pool), and Intel QSV/MFT for HEVC/H.264/AV1.\n"
                 L"\u2022 Multi-Monitor & Overlay \u2014 Display picker, 30\u2013165 FPS pacing, pure-GPU cursor compositing, and compact capture-excluded status badge.\n"
-                L"\u2022 Low-Latency Per-App Audio \u2014 10 ms WASAPI hardware-QPC game-only loopback + Clean Mic mixer with noise gate, auto-leveler, and live VU meters.\n"
-                L"\u2022 Quick-Trim, Auto-Naming & Hotkeys \u2014 Lossless FFmpeg stream-copy trim, active-game filenames, +faststart MP4/Opus MKV, F11/F12 hotkeys, and auto-updater.",
+                L"\u2022 Low-Latency Audio Mixer \u2014 10 ms WASAPI hardware-QPC loopback + Clean Mic mixer with noise gate, auto-leveler, and live VU meters.\n"
+                L"\u2022 Quick-Trim, Auto-Profiles & Hotkeys \u2014 Per-game auto-profiles, lossless FFmpeg stream-copy trim, active-game filenames, +faststart MP4/MKV, and F11/F12 hotkeys.",
                 -1, &hBody, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
 
             // Footer note aligned dead-center with the What's New & Close buttons
@@ -1407,6 +1408,30 @@ std::wstring ExtractWindowPrefix(HWND targetHwnd) {
     return L"RecBai";
 }
 
+std::wstring ExtractWindowExeName(HWND targetHwnd) {
+    if (!targetHwnd || !IsWindow(targetHwnd) ||
+        targetHwnd == GetDesktopWindow() || targetHwnd == GetShellWindow()) {
+        return {};
+    }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(targetHwnd, &pid);
+    if (pid == 0 || pid == GetCurrentProcessId()) {
+        return {};
+    }
+    HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!hProc) return {};
+    wchar_t exeBuf[MAX_PATH]{};
+    DWORD sz = MAX_PATH;
+    std::wstring result;
+    if (QueryFullProcessImageNameW(hProc, 0, exeBuf, &sz)) {
+        std::wstring p(exeBuf);
+        const size_t slash = p.find_last_of(L"\\/");
+        result = (slash != std::wstring::npos) ? p.substr(slash + 1) : p;
+    }
+    CloseHandle(hProc);
+    return result;
+}
+
 std::vector<uint8_t> BuildSineChimeWav(DWORD freqHz, DWORD durationMs) {
     constexpr uint32_t kSampleRate = 44100;
     const uint32_t numSamples = std::max<uint32_t>(1, (kSampleRate * durationMs) / 1000u);
@@ -1857,17 +1882,18 @@ void LayoutControls(UiState& st, int cw, int ch) {
 
     // Row 3: Checkboxes row 1
     const int chkSpan = innerRight - d(28);
-    const int c1W = d(70), c2W = d(62), c3W = d(126), c4W = d(166);
+    const int c1W = d(68), c2W = d(58), c3W = d(122), c4W = d(172);
     const int extraGap = std::max(d(6), (chkSpan - (c1W + c2W + c3W + c4W)) / 3);
     int cx = d(28);
     move(st.cursorCheck, cx, d(478), c1W, d(22)); cx += c1W + extraGap;
     move(st.cueCheck, cx, d(478), c2W, d(22)); cx += c2W + extraGap;
     move(st.minOnRecCheck, cx, d(478), c3W, d(22)); cx += c3W + extraGap;
-    move(st.startupCheck, cx, d(478), std::max(c4W, innerRight - cx), d(22));
+    move(st.showOverlayCheck, cx, d(478), std::max(c4W, innerRight - cx), d(22));
 
-    // Row 4: Checkboxes row 2 (Per-App Audio & In-Game Overlay)
-    move(st.gameAudioOnlyCheck, d(28), d(508), std::max(d(160), midX - d(10) - d(28)), d(22));
-    move(st.showOverlayCheck, midX + d(6), d(508), std::max(d(160), innerRight - (midX + d(6))), d(22));
+    // Row 4: Per-Game Auto-Profiles
+    const int saveProfW = d(140);
+    move(st.autoProfilesCheck, d(28), d(508), std::max(d(180), innerRight - saveProfW - d(10) - d(28)), d(22));
+    move(st.saveProfileBtn, innerRight - saveProfW, d(506), saveProfW, d(26));
 
     // Row 5: Audio devices
     move(st.outputDevLabel, d(28), d(538), d(50), d(24));
@@ -1943,12 +1969,11 @@ AppSettings ReadSettingsFromUi(const UiState& st) {
         const LRESULT monSel = SendMessageW(st.windowCombo, CB_GETCURSEL, 0, 0);
         if (monSel >= 0) s.monitorIndex = static_cast<int>(monSel);
     }
-    s.gameAudioOnly = (SendMessageW(st.gameAudioOnlyCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
     s.showOverlay = (SendMessageW(st.showOverlayCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
     s.captureCursor = (SendMessageW(st.cursorCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
     s.audioCue = (SendMessageW(st.cueCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
     s.minimizeOnRecord = (SendMessageW(st.minOnRecCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    s.launchWithWindows = (SendMessageW(st.startupCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    s.autoProfiles = (SendMessageW(st.autoProfilesCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
     s.autoStopMode = static_cast<int>(SendMessageW(st.autoStopCombo, CB_GETCURSEL, 0, 0));
 
     s.outputDir = ExtractDirectory(GetControlText(st.outputEdit));
@@ -2112,12 +2137,12 @@ void UpdateControlEnabledState(UiState& st, bool recording) {
     EnableWindow(st.fpsCombo, !recording);
     EnableWindow(st.qualitySlider, !recording);
     EnableWindow(st.autoStopCombo, !recording);
-    EnableWindow(st.gameAudioOnlyCheck, !recording && sysAudioOn);
     EnableWindow(st.showOverlayCheck, !recording);
     EnableWindow(st.cursorCheck, !recording);
     EnableWindow(st.cueCheck, !recording);
     EnableWindow(st.minOnRecCheck, !recording);
-    EnableWindow(st.startupCheck, !recording);
+    EnableWindow(st.autoProfilesCheck, !recording);
+    EnableWindow(st.saveProfileBtn, !recording);
     EnableWindow(st.sysDevCombo, !recording && sysAudioOn);
     EnableWindow(st.micDevCombo, !recording && micOn);
     EnableWindow(st.hkRecBtn, !recording);
@@ -2445,27 +2470,57 @@ void ToggleRecording(UiState& st) {
         }
     }
 
+    HWND profileHwnd = (cfg.mode == CaptureMode::Window && cfg.targetWindow)
+                           ? cfg.targetWindow
+                           : ((cfg.mode == CaptureMode::Game) ? GetForegroundWindow() : nullptr);
+    const std::wstring targetExe = ExtractWindowExeName(profileHwnd);
+    if (!targetExe.empty()) {
+        st.lastTargetExe = targetExe;
+    }
+
+    int effCodec = st.settings.codec;
+    int effRes = st.settings.resolution;
+    int effFpsIdx = st.settings.fpsIndex;
+    int effQualPct = st.settings.qualityPercent;
+    int effAutoStop = st.settings.autoStopMode;
+    std::wstring appliedProfileExe;
+    if (st.settings.autoProfiles && !targetExe.empty()) {
+        GameProfile gp{};
+        if (LoadGameProfile(targetExe, gp)) {
+            effCodec = gp.codec;
+            effRes = gp.resolution;
+            effFpsIdx = gp.fpsIndex;
+            effQualPct = gp.qualityPercent;
+            effAutoStop = gp.autoStopMode;
+            appliedProfileExe = targetExe;
+            LogLine("INFO", "Auto-Profile applied for %ls (codec=%d, res=%d, fpsIdx=%d, qual=%d%%, autoStop=%d).",
+                    targetExe.c_str(), effCodec, effRes, effFpsIdx, effQualPct, effAutoStop);
+        }
+    }
+
     cfg.encodeAdapterIndex = st.settings.preferredGpuIndex;
-    cfg.codec = SelectedCodec(st);
-    if (st.settings.resolution == 1) {
+    cfg.codec = (effCodec == 1) ? VideoCodec::H264
+              : (effCodec == 2) ? VideoCodec::AV1
+                                : VideoCodec::HEVC;
+    if (effRes == 1) {
         cfg.outWidth = 1920; cfg.outHeight = 1080;
-    } else if (st.settings.resolution == 2) {
+    } else if (effRes == 2) {
         cfg.outWidth = 1600; cfg.outHeight = 900;
-    } else if (st.settings.resolution == 3) {
+    } else if (effRes == 3) {
         cfg.outWidth = 1280; cfg.outHeight = 720;
-    } else if (st.settings.resolution == 4) {
+    } else if (effRes == 4) {
         cfg.outWidth = 854;  cfg.outHeight = 480;
     }
 
-    cfg.fps = (st.settings.fpsIndex == 0) ? 30u
-            : (st.settings.fpsIndex == 1) ? 48u
-            : (st.settings.fpsIndex == 3) ? 75u
-            : (st.settings.fpsIndex == 4) ? 90u
-            : (st.settings.fpsIndex == 5) ? 120u
-            : (st.settings.fpsIndex == 6) ? 144u
-            : (st.settings.fpsIndex == 7) ? 165u : 60u;
+    cfg.fps = (effFpsIdx == 0) ? 30u
+            : (effFpsIdx == 1) ? 48u
+            : (effFpsIdx == 3) ? 75u
+            : (effFpsIdx == 4) ? 90u
+            : (effFpsIdx == 5) ? 120u
+            : (effFpsIdx == 6) ? 144u
+            : (effFpsIdx == 7) ? 165u : 60u;
     cfg.rateControl = RateControlMode::CQP;
-    cfg.qp = QualityPercentToQp(st.settings.qualityPercent);
+    cfg.qp = QualityPercentToQp(effQualPct);
     cfg.bitrateKbps = 15000;
 
     std::wstring outW = GetControlText(st.outputEdit);
@@ -2486,7 +2541,6 @@ void ToggleRecording(UiState& st) {
     cfg.enableSystemAudio = (st.settings.audioQualityPreset > 0);
     cfg.enableMic = st.settings.enableMic;
     cfg.cleanMic = st.settings.cleanMic;
-    cfg.gameAudioOnly = st.settings.gameAudioOnly;
     cfg.sysAudioDeviceId = st.settings.sysAudioDeviceId;
     cfg.micAudioDeviceId = st.settings.micAudioDeviceId;
     cfg.audioBitrateKbps = AudioPresetToBitrate(st.settings.audioQualityPreset);
@@ -2496,7 +2550,7 @@ void ToggleRecording(UiState& st) {
     cfg.captureCursor = st.settings.captureCursor;
     cfg.autoStopSeconds = 0;
     cfg.autoStopBytes = 0;
-    switch (st.settings.autoStopMode) {
+    switch (effAutoStop) {
         case 1: cfg.autoStopSeconds = 30u; break;
         case 2: cfg.autoStopSeconds = 60u; break;
         case 3: cfg.autoStopSeconds = 90u; break;
@@ -2524,7 +2578,12 @@ void ToggleRecording(UiState& st) {
         UpdateControlEnabledState(st, true);
         st.timerText = L"\u25CF REC  00:00:00";
         st.telemetryText = L"Starting capture...";
-        SetWindowTextW(st.statusLabel, L"Recording in progress...");
+        if (!appliedProfileExe.empty()) {
+            const std::wstring pMsg = L"Recording (Auto-Profile: " + appliedProfileExe + L")...";
+            SetWindowTextW(st.statusLabel, pMsg.c_str());
+        } else {
+            SetWindowTextW(st.statusLabel, L"Recording in progress...");
+        }
         ShowOrUpdateStatusOverlay(st, L"REC 00:00", kColAccentRed);
         InvalidateLiveRegions(st.hwnd);
 
@@ -2858,7 +2917,8 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis, const UiState& st) {
     }
 
     const bool insideCard = (dis->CtlID == kIdRefreshBtn || dis->CtlID == kIdBrowseBtn ||
-                             dis->CtlID == kIdHkRecBtn || dis->CtlID == kIdHkPauseBtn);
+                             dis->CtlID == kIdHkRecBtn || dis->CtlID == kIdHkPauseBtn ||
+                             dis->CtlID == kIdSaveProfileBtn);
     FillRect(hdc, &rc, insideCard ? st.cardBrush : st.bgBrush);
     const int radius = S((dis->CtlID == kIdGpuPillBtn) ? 12 : 8, st.dpi);
     DrawRoundedRect(hdc, rc, radius, fill, border);
@@ -3109,12 +3169,12 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     SendMessageW(st.autoStopCombo, CB_SETCURSEL, st.settings.autoStopMode, 0);
 
     st.cursorCheck = makeCheck(L"Cursor", 28, 478, 68, 22, kIdCursorCheck, st.settings.captureCursor, true);
-    st.cueCheck = makeCheck(L"Beep", 102, 478, 60, 22, kIdCueCheck, st.settings.audioCue, true);
-    st.minOnRecCheck = makeCheck(L"Hide on Record", 170, 478, 126, 22, kIdMinOnRecCheck, st.settings.minimizeOnRecord, true);
-    st.startupCheck = makeCheck(L"Start with Windows", 304, 478, 174, 22, kIdStartupCheck, st.settings.launchWithWindows, true);
+    st.cueCheck = makeCheck(L"Beep", 102, 478, 58, 22, kIdCueCheck, st.settings.audioCue, true);
+    st.minOnRecCheck = makeCheck(L"Hide on Record", 168, 478, 122, 22, kIdMinOnRecCheck, st.settings.minimizeOnRecord, true);
+    st.showOverlayCheck = makeCheck(L"In-Game Status Overlay", 298, 478, 172, 22, kIdShowOverlayCheck, st.settings.showOverlay, true);
 
-    st.gameAudioOnlyCheck = makeCheck(L"Game Audio Only (Per-App)", 28, 508, 200, 22, kIdGameAudioOnlyCheck, st.settings.gameAudioOnly, true);
-    st.showOverlayCheck = makeCheck(L"In-Game Status Overlay", 262, 508, 190, 22, kIdShowOverlayCheck, st.settings.showOverlay, true);
+    st.autoProfilesCheck = makeCheck(L"Per-Game Auto-Profiles", 28, 508, 200, 22, kIdAutoProfilesCheck, st.settings.autoProfiles, true);
+    st.saveProfileBtn = makeOwnerButton(L"Save Game Profile", 338, 506, 140, 26, kIdSaveProfileBtn, true);
 
     st.outputDevLabel = makeLabel(L"Output:", 28, 538, 50, 24, 0, nullptr, true);
     st.sysDevCombo = makeCombo(80, 538, 156, 180, kIdSysDevCombo, true);
@@ -3460,11 +3520,33 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 if (dir.empty()) dir = GetDefaultVideosDir();
                 CreateDirectoryW(dir.c_str(), nullptr);
                 ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-            } else if (id == kIdStartupCheck && code == BN_CLICKED) {
-                const bool on = (SendMessageW(st->startupCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
-                st->settings.launchWithWindows = on;
-                SetLaunchWithWindows(on);
-                SaveAppSettings(st->settings);
+            } else if (id == kIdSaveProfileBtn && code == BN_CLICKED) {
+                st->settings = ReadSettingsFromUi(*st);
+                std::wstring targetExe;
+                if (st->settings.captureMode == 2) {
+                    const LRESULT sel = SendMessageW(st->windowCombo, CB_GETCURSEL, 0, 0);
+                    if (sel >= 0) {
+                        HWND wHwnd = reinterpret_cast<HWND>(
+                            SendMessageW(st->windowCombo, CB_GETITEMDATA, static_cast<WPARAM>(sel), 0));
+                        targetExe = ExtractWindowExeName(wHwnd);
+                    }
+                }
+                if (targetExe.empty()) {
+                    targetExe = st->lastTargetExe;
+                }
+                if (targetExe.empty()) {
+                    SetWindowTextW(st->statusLabel, L"Select a game in Specific Window or record a game once to save its profile.");
+                } else {
+                    GameProfile gp{};
+                    gp.codec = st->settings.codec;
+                    gp.resolution = st->settings.resolution;
+                    gp.fpsIndex = st->settings.fpsIndex;
+                    gp.qualityPercent = st->settings.qualityPercent;
+                    gp.autoStopMode = st->settings.autoStopMode;
+                    SaveGameProfile(targetExe, gp);
+                    const std::wstring msg = L"Saved Auto-Profile for " + targetExe + L" in recbai.ini.";
+                    SetWindowTextW(st->statusLabel, msg.c_str());
+                }
             } else if (id == kIdVideoQualCombo && code == CBN_SELCHANGE) {
                 const int preset = static_cast<int>(SendMessageW(st->videoQualCombo, CB_GETCURSEL, 0, 0));
                 if (preset < 4) {
@@ -3517,8 +3599,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 st->settings = ReadSettingsFromUi(*st);
                 SaveAppSettings(st->settings);
             } else if ((id == kIdCursorCheck || id == kIdCueCheck ||
-                        id == kIdMinOnRecCheck || id == kIdGameAudioOnlyCheck ||
-                        id == kIdShowOverlayCheck) &&
+                        id == kIdMinOnRecCheck || id == kIdShowOverlayCheck ||
+                        id == kIdAutoProfilesCheck) &&
                        code == BN_CLICKED) {
                 st->settings = ReadSettingsFromUi(*st);
                 SaveAppSettings(st->settings);

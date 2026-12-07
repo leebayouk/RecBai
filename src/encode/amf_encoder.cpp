@@ -37,7 +37,8 @@ void PullAmfOutputs(amf::AMFComponent* comp,
                     int64_t frameDurUs,
                     std::deque<int64_t>& dtsQueue,
                     std::vector<EncodedPacket>& outPackets,
-                    bool drainUntilEof) {
+                    bool drainUntilEof,
+                    const std::function<void(std::vector<uint8_t>&)>& prepBuf) {
     int repeatCount = 0;
     while (true) {
         amf::AMFDataPtr data;
@@ -60,6 +61,7 @@ void PullAmfOutputs(amf::AMFComponent* comp,
         amf::AMFBufferPtr buffer(data);
         if (buffer && buffer->GetSize() > 0) {
             EncodedPacket pkt{};
+            if (prepBuf) prepBuf(pkt.data);
             pkt.data.resize(buffer->GetSize());
             std::memcpy(pkt.data.data(), buffer->GetNative(), buffer->GetSize());
             pkt.ptsUs = data->GetPts() / 10LL;  // 100-ns -> us
@@ -476,7 +478,8 @@ bool AmfEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
             break;
         }
         if (res == AMF_INPUT_FULL || res == AMF_NEED_MORE_INPUT) {
-            PullAmfOutputs(comp, config_.codec, bFramesActive_, frameDurUs, dtsQueue_, outPackets, false);
+            PullAmfOutputs(comp, config_.codec, bFramesActive_, frameDurUs, dtsQueue_, outPackets, false,
+                           [this](std::vector<uint8_t>& b) { PreparePacketBuffer(b); });
             Sleep(1);
             continue;
         }
@@ -499,7 +502,8 @@ bool AmfEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     }
     dtsQueue_.push_back(ptsUs);
 
-    PullAmfOutputs(comp, config_.codec, bFramesActive_, frameDurUs, dtsQueue_, outPackets, false);
+    PullAmfOutputs(comp, config_.codec, bFramesActive_, frameDurUs, dtsQueue_, outPackets, false,
+                           [this](std::vector<uint8_t>& b) { PreparePacketBuffer(b); });
     return true;
 }
 
@@ -510,7 +514,8 @@ bool AmfEncoder::Flush(std::vector<EncodedPacket>& outPackets) {
     auto* comp = static_cast<amf::AMFComponent*>(component_);
     const int64_t frameDurUs = 1'000'000LL / static_cast<int64_t>(std::max(1u, config_.fpsNum));
     comp->Drain();
-    PullAmfOutputs(comp, config_.codec, bFramesActive_, frameDurUs, dtsQueue_, outPackets, true);
+    PullAmfOutputs(comp, config_.codec, bFramesActive_, frameDurUs, dtsQueue_, outPackets, true,
+                   [this](std::vector<uint8_t>& b) { PreparePacketBuffer(b); });
     return true;
 }
 

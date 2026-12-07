@@ -47,6 +47,8 @@ private:
     HWND hwnd_ = nullptr;
     bool captureCursor_ = true;
     uint32_t targetFps_ = 0;
+    bool dirtyRegionActive_ = false;
+    bool hasDeliveredFirstFrame_ = false;
 
     std::atomic<uint32_t> width_{0};
     std::atomic<uint32_t> height_{0};

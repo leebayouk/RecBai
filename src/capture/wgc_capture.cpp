@@ -63,6 +63,8 @@ bool WgcCapture::InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCur
     hwnd_ = hwnd;
     captureCursor_ = captureCursor;
     targetFps_ = targetFps;
+    dirtyRegionActive_ = false;
+    hasDeliveredFirstFrame_ = false;
     cbState_ = std::make_shared<CallbackState>();
 
     if (!gpu_ || !hwnd_ || !IsWindow(hwnd_)) {
@@ -131,6 +133,19 @@ bool WgcCapture::InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCur
                     }
                 } catch (...) {}
             }
+        }
+
+        // Windows 11 dirty-region tracking: skip encoding completely static window frames.
+        if constexpr (requires(wgc::GraphicsCaptureSession s) {
+                          s.DirtyRegionMode(wgc::GraphicsCaptureDirtyRegionMode::ReportOnly);
+                      }) {
+            try {
+                if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
+                        L"Windows.Graphics.Capture.GraphicsCaptureSession", L"DirtyRegionMode")) {
+                    session_.DirtyRegionMode(wgc::GraphicsCaptureDirtyRegionMode::ReportOnly);
+                    dirtyRegionActive_ = true;
+                }
+            } catch (...) {}
         }
 
         auto state = cbState_;
@@ -205,8 +220,20 @@ CaptureResult WgcCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFra
         }
 
         const auto contentSize = latest.ContentSize();
-        if (contentSize.Width > 0 && contentSize.Height > 0 &&
-            (contentSize.Width != poolSize_.Width || contentSize.Height != poolSize_.Height)) {
+        const bool sizeChanged = (contentSize.Width > 0 && contentSize.Height > 0 &&
+            (contentSize.Width != poolSize_.Width || contentSize.Height != poolSize_.Height));
+        if (dirtyRegionActive_ && hasDeliveredFirstFrame_ && !sizeChanged) {
+            if constexpr (requires(wgc::Direct3D11CaptureFrame f) { f.DirtyRegions().Size(); }) {
+                try {
+                    const auto regions = latest.DirtyRegions();
+                    if (regions && regions.Size() == 0) {
+                        latest.Close();
+                        return CaptureResult::Timeout;
+                    }
+                } catch (...) {}
+            }
+        }
+        if (sizeChanged) {
             poolSize_ = contentSize;
             width_.store(static_cast<uint32_t>(poolSize_.Width), std::memory_order_relaxed);
             height_.store(static_cast<uint32_t>(poolSize_.Height), std::memory_order_relaxed);
@@ -242,6 +269,8 @@ CaptureResult WgcCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFra
         outFrame.timestampUs = NowMicroseconds();
         outFrame.width = activeW;
         outFrame.height = activeH;
+        outFrame.persistentTexture = false;
+        hasDeliveredFirstFrame_ = true;
         return CaptureResult::Frame;
     } catch (const winrt::hresult_error& err) {
         LogLine("ERROR", "WgcCapture: AcquireFrame WinRT error 0x%08X: %ls", static_cast<unsigned>(err.code().value), err.message().c_str());

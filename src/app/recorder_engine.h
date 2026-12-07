@@ -32,7 +32,6 @@ struct RecorderConfig {
     bool enableSystemAudio = true;
     bool enableMic = false;
     bool cleanMic = true;
-    bool gameAudioOnly = false;    // Per-app WASAPI Process Loopback
     std::wstring sysAudioDeviceId;
     std::wstring micAudioDeviceId;
     uint32_t audioBitrateKbps = 96;

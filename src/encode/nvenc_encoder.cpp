@@ -96,6 +96,7 @@ NvencEncoder::~NvencEncoder() {
     delete api;
     apiTable_ = nullptr;
 
+    ResetSharedHandleSurfaces();
     for (auto& u : nvUploadTex_) u.Reset();
     nvStagingTex_.Reset();
     ownedNvContext_.Reset();
@@ -111,6 +112,7 @@ NvencEncoder::~NvencEncoder() {
 
 bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     crossGpu_ = false;
+    usingSharedHandle_ = false;
     hasPendingStaging_ = false;
     stagingWriteIdx_ = 0;
     return InitOnDevice(device, config);
@@ -154,6 +156,7 @@ bool NvencEncoder::InitializeCrossGpu(ID3D11Device* captureDevice,
     captureDevice_ = captureDevice;
     captureDevice_->GetImmediateContext(&captureContext_);
     crossGpu_ = true;
+    usingSharedHandle_ = false;
     hasPendingStaging_ = false;
     stagingWriteIdx_ = 0;
 
@@ -342,7 +345,12 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
         hevc.hevcVUIParameters.transferCharacteristics = static_cast<decltype(hevc.hevcVUIParameters.transferCharacteristics)>(1);
         hevc.hevcVUIParameters.colourMatrix = static_cast<decltype(hevc.hevcVUIParameters.colourMatrix)>(1);
         encCfg.profileGUID = NV_ENC_HEVC_PROFILE_MAIN_GUID;
+#if NVENCAPI_MAJOR_VERSION > 12 || (NVENCAPI_MAJOR_VERSION == 12 && NVENCAPI_MINOR_VERSION >= 2)
+        hevc.inputBitDepth = NV_ENC_BIT_DEPTH_8;
+        hevc.outputBitDepth = NV_ENC_BIT_DEPTH_8;
+#else
         hevc.pixelBitDepthMinus8 = 0;
+#endif
     }
 #ifdef NV_ENC_CODEC_AV1_GUID
     else if (config_.codec == VideoCodec::AV1) {
@@ -432,10 +440,96 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
     return true;
 }
 
+void NvencEncoder::ResetSharedHandleSurfaces() {
+    usingSharedHandle_ = false;
+    for (auto& m : sharedNvMutex_) m.Reset();
+    for (auto& t : sharedNvTex_) t.Reset();
+    for (auto& m : sharedCaptureMutex_) m.Reset();
+    for (auto& t : sharedCaptureTex_) t.Reset();
+}
+
+bool NvencEncoder::TryInitSharedHandleSurfaces(const D3D11_TEXTURE2D_DESC& srcDesc) {
+    ResetSharedHandleSurfaces();
+    Microsoft::WRL::ComPtr<ID3D11Device1> nvDev1;
+    if (FAILED(ownedNvDevice_.As(&nvDev1)) || !nvDev1) {
+        return false;
+    }
+
+    D3D11_TEXTURE2D_DESC shDesc{};
+    shDesc.Width = srcDesc.Width;
+    shDesc.Height = srcDesc.Height;
+    shDesc.MipLevels = 1;
+    shDesc.ArraySize = 1;
+    shDesc.Format = srcDesc.Format;
+    shDesc.SampleDesc.Count = 1;
+    shDesc.Usage = D3D11_USAGE_DEFAULT;
+    shDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    shDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+
+    for (size_t i = 0; i < kBitstreamSlots; ++i) {
+        if (FAILED(captureDevice_->CreateTexture2D(&shDesc, nullptr, &sharedCaptureTex_[i])) || !sharedCaptureTex_[i]) {
+            ResetSharedHandleSurfaces();
+            return false;
+        }
+        if (FAILED(sharedCaptureTex_[i].As(&sharedCaptureMutex_[i])) || !sharedCaptureMutex_[i]) {
+            ResetSharedHandleSurfaces();
+            return false;
+        }
+        Microsoft::WRL::ComPtr<IDXGIResource1> dxgiRes;
+        if (FAILED(sharedCaptureTex_[i].As(&dxgiRes)) || !dxgiRes) {
+            ResetSharedHandleSurfaces();
+            return false;
+        }
+        HANDLE sharedHandle = nullptr;
+        const HRESULT shHr = dxgiRes->CreateSharedHandle(
+            nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &sharedHandle);
+        if (FAILED(shHr) || !sharedHandle) {
+            ResetSharedHandleSurfaces();
+            return false;
+        }
+        const HRESULT openHr = nvDev1->OpenSharedResource1(sharedHandle, IID_PPV_ARGS(&sharedNvTex_[i]));
+        CloseHandle(sharedHandle);
+        if (FAILED(openHr) || !sharedNvTex_[i] ||
+            FAILED(sharedNvTex_[i].As(&sharedNvMutex_[i])) || !sharedNvMutex_[i]) {
+            ResetSharedHandleSurfaces();
+            return false;
+        }
+    }
+
+    usingSharedHandle_ = true;
+    LogLine("INFO", "NvencEncoder: Enabled zero-memcpy DXGI shared-handle Optimus transfer (%ux%u).",
+            srcDesc.Width, srcDesc.Height);
+    return true;
+}
+
+ID3D11Texture2D* NvencEncoder::TransferSharedSlotToNv(ID3D11Texture2D* nv12Texture, size_t uploadSlot) {
+    if (!usingSharedHandle_ || !captureContext_ || !ownedNvContext_ || uploadSlot >= kBitstreamSlots ||
+        !sharedCaptureTex_[uploadSlot] || !sharedCaptureMutex_[uploadSlot] ||
+        !sharedNvTex_[uploadSlot] || !sharedNvMutex_[uploadSlot] || !nvUploadTex_[uploadSlot]) {
+        return nullptr;
+    }
+
+    if (FAILED(sharedCaptureMutex_[uploadSlot]->AcquireSync(0, 100))) {
+        return nullptr;
+    }
+    captureContext_->CopyResource(sharedCaptureTex_[uploadSlot].Get(), nv12Texture);
+    captureContext_->Flush();
+    sharedCaptureMutex_[uploadSlot]->ReleaseSync(1);
+
+    if (FAILED(sharedNvMutex_[uploadSlot]->AcquireSync(1, 100))) {
+        return nullptr;
+    }
+    ownedNvContext_->CopyResource(nvUploadTex_[uploadSlot].Get(), sharedNvTex_[uploadSlot].Get());
+    sharedNvMutex_[uploadSlot]->ReleaseSync(0);
+    return nvUploadTex_[uploadSlot].Get();
+}
+
 bool NvencEncoder::EnsureCrossGpuSurfaces(const D3D11_TEXTURE2D_DESC& srcDesc) {
     if (!captureDevice_ || !ownedNvDevice_) return false;
-    if (captureStaging_[0] && captureStaging_[1] && nvStagingTex_ &&
-        nvUploadTex_[0] && nvUploadTex_[1] &&
+    const bool ready = usingSharedHandle_
+                           ? (sharedCaptureTex_[0] && sharedNvTex_[0] && nvUploadTex_[0] && nvUploadTex_[1])
+                           : (captureStaging_[0] && captureStaging_[1] && nvStagingTex_ && nvUploadTex_[0] && nvUploadTex_[1]);
+    if (ready &&
         stagingDesc_.Width == srcDesc.Width && stagingDesc_.Height == srcDesc.Height &&
         stagingDesc_.Format == srcDesc.Format) {
         return true;
@@ -463,10 +557,12 @@ bool NvencEncoder::EnsureCrossGpuSurfaces(const D3D11_TEXTURE2D_DESC& srcDesc) {
         }
     }
 
+    ResetSharedHandleSurfaces();
     stagingDesc_ = srcDesc;
     for (auto& s : captureStaging_) s.Reset();
     nvStagingTex_.Reset();
     for (auto& u : nvUploadTex_) u.Reset();
+    hasPendingStaging_ = false;
 
     D3D11_TEXTURE2D_DESC stDesc = srcDesc;
     stDesc.Usage = D3D11_USAGE_STAGING;
@@ -507,6 +603,8 @@ bool NvencEncoder::EnsureCrossGpuSurfaces(const D3D11_TEXTURE2D_DESC& srcDesc) {
             return false;
         }
     }
+    // Prefer zero-memcpy DXGI shared-handle transfer when supported; keep staging surfaces as instant fallback.
+    (void)TryInitSharedHandleSurfaces(srcDesc);
     return true;
 }
 
@@ -566,6 +664,7 @@ void NvencEncoder::DrainAsyncSlot(const PendingAsyncFrame& item, std::vector<Enc
         if (api->nvEncLockBitstream(encoder_, &lock) == NV_ENC_SUCCESS) {
             if (lock.bitstreamSizeInBytes > 0 && lock.bitstreamBufferPtr) {
                 EncodedPacket pkt{};
+                PreparePacketBuffer(pkt.data);
                 pkt.data.resize(lock.bitstreamSizeInBytes);
                 std::memcpy(pkt.data.data(), lock.bitstreamBufferPtr, lock.bitstreamSizeInBytes);
                 pkt.ptsUs = static_cast<int64_t>(lock.outputTimeStamp);
@@ -685,6 +784,15 @@ bool NvencEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     nv12Texture->GetDesc(&srcDesc);
     if (!EnsureCrossGpuSurfaces(srcDesc)) {
         return false;
+    }
+
+    if (usingSharedHandle_) {
+        const size_t uploadSlot = asyncMode_ ? asyncWriteIdx_ : 0u;
+        if (ID3D11Texture2D* nvTex = TransferSharedSlotToNv(nv12Texture, uploadSlot)) {
+            return EncodeNativeTexture(nvTex, ptsUs, outPackets);
+        }
+        LogLine("WARN", "NvencEncoder: Shared-handle transfer failed; falling back to 2-slot staging ring.");
+        ResetSharedHandleSurfaces();
     }
 
     const size_t writeSlot = stagingWriteIdx_;

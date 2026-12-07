@@ -24,9 +24,9 @@ Ultra-lightweight native Windows 10/11 screen and game recorder written in C++20
   - Bandicam-style 10%–100% quality slider (default `80%` / `QP 21`) with closed-GOP IDR intervals and `+faststart` MP4 or Opus MKV.
   - **Auto-Stop Presets:** Time limits (`30s`–`120s`) and Discord file-size targets (`20 MB`, `25 MB`, `50 MB`, `100 MB`, `1 GB`).
   - **Auto-Naming & Lossless Quick-Trim:** Automatically names clips after the active game or window, lets you cut out start/end downtime in under a second via FFmpeg stream copy (**Trim**), and copies the saved video straight to your clipboard (**Copy**).
-- **Per-App Audio Capture & Clean Mic DSP:**
-  - Optional **Game Audio Only (Per-App)** uses Windows 10/11 WASAPI Process Loopback to record only the active game and exclude Discord or browser sounds (with automatic system loopback fallback).
-  - Real-time system + microphone mixer with independent volume sliders (`0%`–`150%`), live VU meters, and built-in **Clean Mic** noise gate, auto-leveler, and soft limiter.
+- **Low-Latency Audio Mixer & Clean Mic DSP:**
+  - 10 ms WASAPI system loopback + microphone mixer with hardware QPC timestamps, independent volume sliders (`0%`–`150%`), live VU meters, and built-in **Clean Mic** noise gate, auto-leveler, and soft limiter.
+- **Per-Game Auto-Profiles:** Save and automatically apply per-executable Codec, Size, FPS, Quality %, and Auto-Stop settings in `recbai.ini`.
 - **Reliable Global Hotkeys:** Defaults to `F11` (Start/Stop) and `F12` (Pause/Resume) with `MOD_NOREPEAT` and a low-level keyboard hook fallback. Click any hotkey button in **More** to rebind.
 - **Built-In GitHub Auto-Updater & What's New:** Checks GitHub Releases automatically on launch or manually via the header **Update** button (with a live mini download progress bar), and displays an auto-sized **What's New** popup after each update.
 

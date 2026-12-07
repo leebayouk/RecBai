@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.0.54
+- Added zero-memcpy DXGI shared-handle (`IDXGIKeyedMutex`) transfer for Optimus hybrid laptops with automatic 2-slot staging fallback.
+- Added Windows 11 WGC dirty-region tracking (`DirtyRegionMode::ReportOnly`) to skip encoding static window frames.
+- Added lock-free SPSC buffer recycling pools in `AsyncWriter`, `WasapiCapture`, and all hardware encoders to eliminate per-frame heap allocations.
+- Added bounded `ID3D11VideoProcessorInputView` caching for persistent textures in `ColorConverter`.
+- Upgraded NVIDIA NVENC headers to SDK 13.0 (`n13.0.19.1`) with backward-compatible HEVC bit-depth configuration.
+- Added **Per-Game Auto-Profiles** (`[Profile:<exe>]` in `recbai.ini` with a **Save Game Profile** button in More) to automatically apply per-game Codec, Size, FPS, Quality %, and Auto-Stop settings.
+- Removed **Game Audio Only (Per-App)** and **Start with Windows** from the UI, settings, and WASAPI backend.
+
 ## v1.0.53
 - Fixed the In-Game Status Overlay appearing in recorded video by applying `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` after window creation and re-verifying it whenever the overlay is shown.
 

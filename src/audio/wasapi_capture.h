@@ -30,31 +30,27 @@ struct AudioChunk {
     uint32_t frameCount = 0;
 };
 
-// Event-driven WASAPI loopback (system audio or per-process game audio) or microphone capture
-// on a dedicated MMCSS thread.
+// Event-driven WASAPI loopback (system audio) or microphone capture on a dedicated MMCSS thread.
 class WasapiCapture {
 public:
     using ChunkCallback = std::function<void(AudioChunk&&)>;
+    using BufferAcquireCallback = std::function<void(std::vector<float>&)>;
 
     ~WasapiCapture();
 
-    // When `loopback` is true and `targetPid != 0`, attempts Windows 10/11 WASAPI Process Loopback
-    // to capture only that process tree (falling back cleanly to standard system loopback if unavailable).
     bool Start(bool loopback,
                ChunkCallback onChunk,
                const std::wstring& deviceId = L"",
-               uint32_t targetPid = 0);
+               BufferAcquireCallback acquireBuffer = nullptr);
     void Stop();
 
     void SetPaused(bool paused) noexcept { paused_.store(paused, std::memory_order_release); }
     const AudioFormat& Format() const noexcept { return format_; }
-    bool UsingProcessLoopback() const noexcept { return usingProcessLoopback_.load(std::memory_order_acquire); }
 
 private:
     AudioFormat format_{};
     std::atomic<bool> running_{false};
     std::atomic<bool> paused_{false};
-    std::atomic<bool> usingProcessLoopback_{false};
     std::thread worker_;
 };
 

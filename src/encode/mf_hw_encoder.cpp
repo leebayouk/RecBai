@@ -561,6 +561,7 @@ bool MfHwEncoder::PullSingleOutput(std::vector<EncodedPacket>& outPackets) {
                 DWORD curLen = 0;
                 if (SUCCEEDED(contiguous->Lock(&raw, &maxLen, &curLen)) && raw && curLen > 0) {
                     EncodedPacket pkt{};
+                    PreparePacketBuffer(pkt.data);
                     pkt.data.resize(curLen);
                     std::memcpy(pkt.data.data(), raw, curLen);
 

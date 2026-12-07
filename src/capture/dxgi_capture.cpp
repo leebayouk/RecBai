@@ -412,17 +412,20 @@ CaptureResult DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFr
     height_ = desc.Height;
 
     ID3D11Texture2D* outputTex = currentTexture_.Get();
+    bool isPersistent = false;
     if (captureCursor_ && desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM &&
         EnsureCursorCanvas(width_, height_)) {
         gpu_->ImmediateContext()->CopyResource(cursorCanvas_.Get(), currentTexture_.Get());
         DrawCursorOnCanvas();
         outputTex = cursorCanvas_.Get();
+        isPersistent = true;
     }
 
     outFrame.texture = outputTex;
     outFrame.timestampUs = nowUs;
     outFrame.width = width_;
     outFrame.height = height_;
+    outFrame.persistentTexture = isPersistent;
     return CaptureResult::Frame;
 }
 

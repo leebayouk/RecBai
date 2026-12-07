@@ -10,6 +10,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace fr {
 
@@ -21,7 +22,7 @@ struct WriterConfig {
     bool enableAudio = true;
 };
 
-// Event-driven asynchronous muxer / disk writer thread (zero busy-wait polling).
+// Event-driven asynchronous muxer / disk writer thread with lock-free SPSC buffer recycling.
 class AsyncWriter {
 public:
     AsyncWriter();
@@ -32,6 +33,10 @@ public:
 
     bool PushVideo(EncodedPacket&& packet);
     bool PushAudio(AudioChunk&& chunk);
+
+    // Pop recycled heap buffers returned by the muxer thread to avoid per-frame allocations.
+    void AcquireVideoBuffer(std::vector<uint8_t>& outBuf) noexcept;
+    void AcquireAudioBuffer(std::vector<float>& outBuf) noexcept;
 
     uint64_t VideoPacketsWritten() const noexcept {
         return videoWritten_.load(std::memory_order_relaxed);
@@ -47,6 +52,8 @@ private:
     WriterConfig config_{};
     SpscQueue<EncodedPacket> videoQueue_;
     SpscQueue<AudioChunk> audioQueue_;
+    SpscQueue<std::vector<uint8_t>> freeVideoBufs_;
+    SpscQueue<std::vector<float>> freeAudioBufs_;
 
     std::mutex wakeMutex_;
     std::condition_variable wakeCv_;

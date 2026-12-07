@@ -20,30 +20,6 @@
 #include <vector>
 
 namespace fr {
-namespace {
-
-uint32_t ResolveTargetAudioPid(const RecorderConfig& config) noexcept {
-    if (!config.gameAudioOnly) return 0;
-
-    HWND targetHwnd = nullptr;
-    if (config.mode == CaptureMode::Window && config.targetWindow && IsWindow(config.targetWindow)) {
-        targetHwnd = config.targetWindow;
-    } else {
-        targetHwnd = GetForegroundWindow();
-    }
-    if (!targetHwnd || targetHwnd == GetDesktopWindow() || targetHwnd == GetShellWindow()) {
-        return 0;
-    }
-    DWORD pid = 0;
-    GetWindowThreadProcessId(targetHwnd, &pid);
-    if (pid == 0 || pid == GetCurrentProcessId()) {
-        return 0;
-    }
-    return static_cast<uint32_t>(pid);
-}
-
-}  // namespace
-
 RecorderEngine::~RecorderEngine() {
     Stop();
 }
@@ -261,13 +237,12 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     AudioMixer mixer;
     mixer.ResetCleanMic();
     AsyncWriter writer;
+    encoder->SetVideoBufferAcquirer([&](std::vector<uint8_t>& buf) { writer.AcquireVideoBuffer(buf); });
     WasapiCapture sysAudio;
     WasapiCapture micAudio;
     AudioFormat activeAudioFmt{};
     bool sysRunning = false;
     std::atomic<bool> micRunning{false};
-
-    const uint32_t targetPid = ResolveTargetAudioPid(config);
 
     if (config.enableSystemAudio) {
         sysRunning = sysAudio.Start(true, [&](AudioChunk&& chunk) {
@@ -280,14 +255,14 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             if (!writer.PushAudio(std::move(chunk))) {
                 audioDrops_.fetch_add(1, std::memory_order_relaxed);
             }
-        }, config.sysAudioDeviceId, targetPid);
+        }, config.sysAudioDeviceId, [&](std::vector<float>& buf) {
+            writer.AcquireAudioBuffer(buf);
+        });
         if (sysRunning) {
             activeAudioFmt = sysAudio.Format();
             mixer.Configure(activeAudioFmt.sampleRate, activeAudioFmt.channels, 48000u, 1);
-            LogLine("INFO", "WASAPI %s started (%u Hz, %u ch, pid=%u).",
-                    sysAudio.UsingProcessLoopback() ? "Process Loopback (Game-Only)" : "System Audio",
-                    activeAudioFmt.sampleRate, activeAudioFmt.channels,
-                    sysAudio.UsingProcessLoopback() ? targetPid : 0u);
+            LogLine("INFO", "WASAPI System Audio started (%u Hz, %u ch).",
+                    activeAudioFmt.sampleRate, activeAudioFmt.channels);
         } else {
             LogLine("WARN", "WASAPI System Audio failed to start.");
         }
@@ -311,7 +286,9 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                     audioDrops_.fetch_add(1, std::memory_order_relaxed);
                 }
             }
-        }, config.micAudioDeviceId, 0);
+        }, config.micAudioDeviceId, !sysRunning ? WasapiCapture::BufferAcquireCallback([&](std::vector<float>& buf) {
+            writer.AcquireAudioBuffer(buf);
+        }) : nullptr);
         if (micOk) {
             const AudioFormat mf = micAudio.Format();
             if (sysRunning) {
@@ -420,7 +397,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         const int64_t relPtsUs = std::max<int64_t>(
             0, frame.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
 
-        ID3D11Texture2D* nv12Texture = converter.Convert(frame.texture, frame.width, frame.height);
+        ID3D11Texture2D* nv12Texture = converter.Convert(frame.texture, frame.width, frame.height, frame.persistentTexture);
         if (nv12Texture) {
             batchPackets.clear();
             if (encoder->EncodeFrame(nv12Texture, relPtsUs, batchPackets)) {
@@ -450,6 +427,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
 
     sysAudio.Stop();
     micAudio.Stop();
+    encoder->SetVideoBufferAcquirer(nullptr);
     writer.Stop();
     bytesWritten_.store(writer.BytesWritten(), std::memory_order_relaxed);
     videoDrops_.store(writer.VideoPacketsDropped(), std::memory_order_relaxed);

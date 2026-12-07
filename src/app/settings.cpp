@@ -42,32 +42,6 @@ std::wstring GetDefaultVideosDir() {
     return (slash != std::wstring::npos) ? path.substr(0, slash) : L".";
 }
 
-bool SetLaunchWithWindows(bool enable) {
-    HKEY hKey = nullptr;
-    const LONG openRes = RegOpenKeyExW(
-        HKEY_CURRENT_USER,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-        0, KEY_SET_VALUE, &hKey);
-    if (openRes != ERROR_SUCCESS || !hKey) {
-        return false;
-    }
-
-    LONG res = ERROR_SUCCESS;
-    if (enable) {
-        const std::wstring cmd = L"\"" + GetExePath() + L"\" --minimized";
-        res = RegSetValueExW(
-            hKey, L"RecBai", 0, REG_SZ,
-            reinterpret_cast<const BYTE*>(cmd.c_str()),
-            static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t)));
-    } else {
-        res = RegDeleteValueW(hKey, L"RecBai");
-        if (res == ERROR_FILE_NOT_FOUND) res = ERROR_SUCCESS;
-    }
-
-    RegCloseKey(hKey);
-    return res == ERROR_SUCCESS;
-}
-
 AppSettings LoadAppSettings() {
     AppSettings s{};
     const std::wstring ini = GetIniPath();
@@ -109,7 +83,6 @@ AppSettings LoadAppSettings() {
 
     s.enableMic = GetPrivateProfileIntW(kSec, L"EnableMic", 0, ini.c_str()) != 0;
     s.cleanMic = GetPrivateProfileIntW(kSec, L"CleanMic", 1, ini.c_str()) != 0;
-    s.gameAudioOnly = GetPrivateProfileIntW(kSec, L"GameAudioOnly", 0, ini.c_str()) != 0;
     s.systemVolumePct = std::clamp<int>(GetPrivateProfileIntW(kSec, L"SystemVolumePct", 100, ini.c_str()), 0, 150);
     s.micVolumePct = std::clamp<int>(GetPrivateProfileIntW(kSec, L"MicVolumePct", 100, ini.c_str()), 0, 150);
 
@@ -117,7 +90,7 @@ AppSettings LoadAppSettings() {
     s.audioCue = GetPrivateProfileIntW(kSec, L"AudioCue", 1, ini.c_str()) != 0;
     s.showOverlay = GetPrivateProfileIntW(kSec, L"ShowOverlay", 1, ini.c_str()) != 0;
     s.minimizeOnRecord = GetPrivateProfileIntW(kSec, L"MinimizeOnRecord", 0, ini.c_str()) != 0;
-    s.launchWithWindows = GetPrivateProfileIntW(kSec, L"LaunchWithWindows", 0, ini.c_str()) != 0;
+    s.autoProfiles = GetPrivateProfileIntW(kSec, L"AutoProfiles", 1, ini.c_str()) != 0;
 
     s.autoStopMode = std::clamp<int>(GetPrivateProfileIntW(kSec, L"AutoStopMode", 0, ini.c_str()), 0, 9);
 
@@ -179,7 +152,6 @@ void SaveAppSettings(const AppSettings& s) {
 
     WriteInt(kSec, L"EnableMic", s.enableMic ? 1 : 0, ini);
     WriteInt(kSec, L"CleanMic", s.cleanMic ? 1 : 0, ini);
-    WriteInt(kSec, L"GameAudioOnly", s.gameAudioOnly ? 1 : 0, ini);
     WriteInt(kSec, L"SystemVolumePct", s.systemVolumePct, ini);
     WriteInt(kSec, L"MicVolumePct", s.micVolumePct, ini);
 
@@ -187,7 +159,7 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"AudioCue", s.audioCue ? 1 : 0, ini);
     WriteInt(kSec, L"ShowOverlay", s.showOverlay ? 1 : 0, ini);
     WriteInt(kSec, L"MinimizeOnRecord", s.minimizeOnRecord ? 1 : 0, ini);
-    WriteInt(kSec, L"LaunchWithWindows", s.launchWithWindows ? 1 : 0, ini);
+    WriteInt(kSec, L"AutoProfiles", s.autoProfiles ? 1 : 0, ini);
 
     WriteInt(kSec, L"AutoStopMode", s.autoStopMode, ini);
 
@@ -203,6 +175,33 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"WindowWidth", s.windowWidth, ini);
     WritePrivateProfileStringW(kSec, L"OutputDir", s.outputDir.c_str(), ini.c_str());
     WritePrivateProfileStringW(kSec, L"LastSeenVersion", s.lastSeenVersion.c_str(), ini.c_str());
+}
+
+bool LoadGameProfile(const std::wstring& exeName, GameProfile& outProfile) {
+    if (exeName.empty()) return false;
+    const std::wstring ini = GetIniPath();
+    const std::wstring sec = L"Profile:" + exeName;
+    if (GetPrivateProfileIntW(sec.c_str(), L"Enabled", 0, ini.c_str()) == 0) {
+        return false;
+    }
+    outProfile.codec = std::clamp<int>(GetPrivateProfileIntW(sec.c_str(), L"Codec", 0, ini.c_str()), 0, 2);
+    outProfile.resolution = std::clamp<int>(GetPrivateProfileIntW(sec.c_str(), L"Resolution", 0, ini.c_str()), 0, 4);
+    outProfile.fpsIndex = std::clamp<int>(GetPrivateProfileIntW(sec.c_str(), L"FpsIndex", 2, ini.c_str()), 0, 7);
+    outProfile.qualityPercent = std::clamp<int>(GetPrivateProfileIntW(sec.c_str(), L"QualityPercent", 80, ini.c_str()), 10, 100);
+    outProfile.autoStopMode = std::clamp<int>(GetPrivateProfileIntW(sec.c_str(), L"AutoStopMode", 0, ini.c_str()), 0, 9);
+    return true;
+}
+
+void SaveGameProfile(const std::wstring& exeName, const GameProfile& p) {
+    if (exeName.empty()) return;
+    const std::wstring ini = GetIniPath();
+    const std::wstring sec = L"Profile:" + exeName;
+    WriteInt(sec.c_str(), L"Enabled", 1, ini);
+    WriteInt(sec.c_str(), L"Codec", p.codec, ini);
+    WriteInt(sec.c_str(), L"Resolution", p.resolution, ini);
+    WriteInt(sec.c_str(), L"FpsIndex", p.fpsIndex, ini);
+    WriteInt(sec.c_str(), L"QualityPercent", p.qualityPercent, ini);
+    WriteInt(sec.c_str(), L"AutoStopMode", p.autoStopMode, ini);
 }
 
 }  // namespace fr

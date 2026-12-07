@@ -2,6 +2,7 @@
 
 #include <d3d11.h>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace fr {
@@ -47,6 +48,8 @@ struct EncodedPacket {
 
 class IVideoEncoder {
 public:
+    using VideoBufferAcquirer = std::function<void(std::vector<uint8_t>&)>;
+
     virtual ~IVideoEncoder() = default;
 
     virtual bool Initialize(ID3D11Device* device, const EncodeConfig& config) = 0;
@@ -55,6 +58,20 @@ public:
                              std::vector<EncodedPacket>& outPackets) = 0;
     virtual bool Flush(std::vector<EncodedPacket>& outPackets) = 0;
     virtual const char* Name() const noexcept = 0;
+
+    void SetVideoBufferAcquirer(VideoBufferAcquirer acquirer) {
+        bufferAcquirer_ = std::move(acquirer);
+    }
+
+protected:
+    void PreparePacketBuffer(std::vector<uint8_t>& buf) const {
+        if (bufferAcquirer_) {
+            bufferAcquirer_(buf);
+        }
+    }
+
+private:
+    VideoBufferAcquirer bufferAcquirer_;
 };
 
 }  // namespace fr
