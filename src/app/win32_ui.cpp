@@ -214,6 +214,11 @@ struct UiState {
     HWND hkRecBtn = nullptr;
     HWND hkPauseBtn = nullptr;
     int listeningHotkey = 0;  // 0 = none, 1 = capturing Rec Key, 2 = capturing Pause Key
+    bool recordHotkeyRegistered = false;
+    bool pauseHotkeyRegistered = false;
+    HHOOK fallbackKeyHook = nullptr;
+    bool recordFallbackDown = false;
+    bool pauseFallbackDown = false;
     HWND outputEdit = nullptr;
     HWND browseBtn = nullptr;
 
@@ -1094,17 +1099,94 @@ AppSettings ReadSettingsFromUi(const UiState& st) {
     return s;
 }
 
+UiState* gHotkeyHookState = nullptr;
+
+LRESULT CALLBACK FallbackHotkeyProc(int nCode, WPARAM wParam, LPARAM lParam) {
+    if (nCode == HC_ACTION && gHotkeyHookState && gHotkeyHookState->listeningHotkey == 0) {
+        const auto* kb = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
+        if (kb) {
+            const bool isDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
+            const bool isUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
+            if (isDown || isUp) {
+                auto checkBinding = [&](bool registered, UINT targetMod, UINT targetVk,
+                                        bool& keyDownFlag, int hotkeyId) {
+                    if (registered || kb->vkCode != targetVk) return;
+                    if (isUp) {
+                        keyDownFlag = false;
+                        return;
+                    }
+                    UINT curMod = 0;
+                    if (GetAsyncKeyState(VK_CONTROL) & 0x8000) curMod |= MOD_CONTROL;
+                    if (GetAsyncKeyState(VK_MENU) & 0x8000) curMod |= MOD_ALT;
+                    if (GetAsyncKeyState(VK_SHIFT) & 0x8000) curMod |= MOD_SHIFT;
+                    if (curMod == (targetMod & (MOD_CONTROL | MOD_ALT | MOD_SHIFT))) {
+                        if (!keyDownFlag) {
+                            keyDownFlag = true;
+                            PostMessageW(gHotkeyHookState->hwnd, WM_HOTKEY, static_cast<WPARAM>(hotkeyId), 0);
+                        }
+                    }
+                };
+
+                UiState& st = *gHotkeyHookState;
+                checkBinding(st.recordHotkeyRegistered, st.settings.hotkeyRecordMod, st.settings.hotkeyRecord,
+                             st.recordFallbackDown, kHotkeyIdRecord);
+                if (st.settings.hotkeyPause != st.settings.hotkeyRecord ||
+                    st.settings.hotkeyPauseMod != st.settings.hotkeyRecordMod) {
+                    checkBinding(st.pauseHotkeyRegistered, st.settings.hotkeyPauseMod, st.settings.hotkeyPause,
+                                 st.pauseFallbackDown, kHotkeyIdPause);
+                }
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, nCode, wParam, lParam);
+}
+
+void UnhookFallbackHotkeys(UiState& st) {
+    if (st.fallbackKeyHook) {
+        UnhookWindowsHookEx(st.fallbackKeyHook);
+        st.fallbackKeyHook = nullptr;
+    }
+    if (gHotkeyHookState == &st) {
+        gHotkeyHookState = nullptr;
+    }
+    st.recordFallbackDown = false;
+    st.pauseFallbackDown = false;
+}
+
 bool RegisterConfiguredHotkeys(UiState& st) {
     UnregisterHotKey(st.hwnd, kHotkeyIdRecord);
     UnregisterHotKey(st.hwnd, kHotkeyIdPause);
+    UnhookFallbackHotkeys(st);
+    st.recordHotkeyRegistered = false;
+    st.pauseHotkeyRegistered = false;
     if (st.listeningHotkey != 0) return true;
 
-    bool ok = (RegisterHotKey(st.hwnd, kHotkeyIdRecord, st.settings.hotkeyRecordMod, st.settings.hotkeyRecord) != 0);
-    if (st.settings.hotkeyPause != st.settings.hotkeyRecord ||
-        st.settings.hotkeyPauseMod != st.settings.hotkeyRecordMod) {
-        ok = (RegisterHotKey(st.hwnd, kHotkeyIdPause, st.settings.hotkeyPauseMod, st.settings.hotkeyPause) != 0) && ok;
+    auto tryRegister = [&](int id, UINT mod, UINT vk) -> bool {
+        // Windows reserves unmodified F12 for the system debugger, so RegisterHotKey is unreliable for it.
+        if (vk == VK_F12 && mod == 0) {
+            return false;
+        }
+        return RegisterHotKey(st.hwnd, id, mod | MOD_NOREPEAT, vk) != 0;
+    };
+
+    st.recordHotkeyRegistered = tryRegister(kHotkeyIdRecord, st.settings.hotkeyRecordMod, st.settings.hotkeyRecord);
+    const bool hasDistinctPause = (st.settings.hotkeyPause != st.settings.hotkeyRecord ||
+                                   st.settings.hotkeyPauseMod != st.settings.hotkeyRecordMod);
+    if (hasDistinctPause) {
+        st.pauseHotkeyRegistered = tryRegister(kHotkeyIdPause, st.settings.hotkeyPauseMod, st.settings.hotkeyPause);
+    } else {
+        st.pauseHotkeyRegistered = true;
     }
-    return ok;
+
+    if (!st.recordHotkeyRegistered || !st.pauseHotkeyRegistered) {
+        gHotkeyHookState = &st;
+        st.fallbackKeyHook = SetWindowsHookExW(WH_KEYBOARD_LL, FallbackHotkeyProc, GetModuleHandleW(nullptr), 0);
+        if (!st.fallbackKeyHook) {
+            gHotkeyHookState = nullptr;
+            return false;
+        }
+    }
+    return true;
 }
 
 void RefreshButtonLabels(UiState& st, bool recording, bool paused) {
@@ -2478,7 +2560,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
         case WM_HOTKEY: {
-            if (!st) break;
+            if (!st || st->listeningHotkey != 0) break;
             const int hkId = static_cast<int>(wParam);
             if (hkId == kHotkeyIdRecord) ToggleRecording(*st);
             else if (hkId == kHotkeyIdPause) HandlePauseToggle(*st);
@@ -2612,6 +2694,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 KillTimer(hwnd, kStatsTimerId);
                 UnregisterHotKey(hwnd, kHotkeyIdRecord);
                 UnregisterHotKey(hwnd, kHotkeyIdPause);
+                UnhookFallbackHotkeys(*st);
                 RemoveTrayIcon(*st);
                 st->engine.Stop();
                 if (st->font) DeleteObject(st->font);
