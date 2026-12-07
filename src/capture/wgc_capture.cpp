@@ -3,6 +3,7 @@
 
 #include <windows.graphics.capture.interop.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
+#include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Metadata.h>
 #include <winrt/Windows.Graphics.DirectX.h>
 
@@ -18,6 +19,15 @@ namespace wgc = winrt::Windows::Graphics::Capture;
 namespace wgd = winrt::Windows::Graphics::DirectX;
 
 }  // namespace
+
+bool WgcCapture::SupportsBorderless() noexcept {
+    try {
+        return winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
+            L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsBorderRequired");
+    } catch (...) {
+        return false;
+    }
+}
 
 WgcCapture::~WgcCapture() {
     Stop();
@@ -97,8 +107,12 @@ bool WgcCapture::InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCur
         } catch (...) {}
 
         try {
-            if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
-                    L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsBorderRequired")) {
+            if (SupportsBorderless()) {
+                if (winrt::Windows::Foundation::Metadata::ApiInformation::IsMethodPresent(
+                        L"Windows.Graphics.Capture.GraphicsCaptureAccess", L"RequestAccessAsync")) {
+                    (void)wgc::GraphicsCaptureAccess::RequestAccessAsync(
+                        wgc::GraphicsCaptureAccessKind::Borderless).get();
+                }
                 session_.IsBorderRequired(false);
             }
         } catch (...) {}

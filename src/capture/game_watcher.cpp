@@ -16,6 +16,23 @@ bool IsExclusiveFullscreenActive() noexcept {
     return false;
 }
 
+bool IsBorderlessFullscreenWindow(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+        return false;
+    }
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (!mon) return false;
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) return false;
+    RECT wr{};
+    if (!GetWindowRect(hwnd, &wr)) return false;
+    return (wr.left <= mi.rcMonitor.left + 2) &&
+           (wr.top <= mi.rcMonitor.top + 2) &&
+           (wr.right >= mi.rcMonitor.right - 2) &&
+           (wr.bottom >= mi.rcMonitor.bottom - 2);
+}
+
 bool IsUsableGameWindow(HWND hwnd) noexcept {
     if (!hwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
         return false;
@@ -77,15 +94,19 @@ bool GameCaptureSource::SwitchToWgc(HWND hwnd) {
 }
 
 void GameCaptureSource::CheckActiveTarget() {
-    const bool exclusiveFs = IsExclusiveFullscreenActive();
-    if (exclusiveFs) {
+    HWND fg = GetForegroundWindow();
+    // Use DXGI Desktop Duplication (zero yellow capture border, lowest latency) for:
+    // 1. Exclusive fullscreen games
+    // 2. Borderless fullscreen games covering the monitor
+    // 3. Windows 10 where WGC does not support IsBorderRequired(false)
+    if (IsExclusiveFullscreenActive() || !WgcCapture::SupportsBorderless() ||
+        IsBorderlessFullscreenWindow(fg)) {
         if (!usingDxgi_) {
             SwitchToDxgi();
         }
         return;
     }
 
-    HWND fg = GetForegroundWindow();
     if (IsUsableGameWindow(fg)) {
         if (usingDxgi_ || fg != currentHwnd_) {
             if (!SwitchToWgc(fg) && !active_) {

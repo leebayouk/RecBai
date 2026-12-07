@@ -28,6 +28,8 @@ public:
 
     ~WgcCapture() override;
 
+    static bool SupportsBorderless() noexcept;
+
     bool InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCursor = true);
 
     CaptureResult AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFrame) override;

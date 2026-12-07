@@ -124,6 +124,7 @@ struct UiState {
     HFONT brandFont = nullptr;
     HFONT timerFont = nullptr;
     HFONT smallFont = nullptr;
+    HFONT overlayFont = nullptr;
     HBRUSH bgBrush = nullptr;
     HBRUSH cardBrush = nullptr;
     HBRUSH surfaceBrush = nullptr;
@@ -826,11 +827,20 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             SetWindowDisplayAffinity(hwnd, kWdaExcludeFromCapture);
             SetLayeredWindowAttributes(hwnd, 0, 228, LWA_ALPHA);
             const UINT dpi = st ? st->dpi : 96u;
-            if (st) {
-                st->overlayUsesDwmCorners = ApplyWindowRounding(hwnd, cs->cx, cs->cy, dpi);
+            constexpr DWORD kDwmwaWindowCornerPreference = 33;
+            constexpr DWORD kDwmwaBorderColor = 34;
+            constexpr int kDwmwcpRoundSmall = 3;
+            bool dwmOk = false;
+            if (SUCCEEDED(DwmSetWindowAttribute(hwnd, kDwmwaWindowCornerPreference, &kDwmwcpRoundSmall, sizeof(kDwmwcpRoundSmall)))) {
+                const COLORREF borderCol = kColCardBorder;
+                DwmSetWindowAttribute(hwnd, kDwmwaBorderColor, &borderCol, sizeof(borderCol));
+                dwmOk = true;
             } else {
-                ApplyWindowRounding(hwnd, cs->cx, cs->cy, dpi);
+                const int rad = S(10, dpi);
+                HRGN rgn = CreateRoundRectRgn(0, 0, cs->cx + 1, cs->cy + 1, rad, rad);
+                if (rgn) SetWindowRgn(hwnd, rgn, TRUE);
             }
+            if (st) st->overlayUsesDwmCorners = dwmOk;
             return 0;
         }
         case WM_NCHITTEST:
@@ -856,12 +866,12 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             FillRect(hdc, &cr, ovBg);
             DeleteObject(ovBg);
             if (!st->overlayUsesDwmCorners) {
-                DrawRoundedRect(hdc, cr, d(14), RGB(16, 19, 26), kColCardBorder);
+                DrawRoundedRect(hdc, cr, d(10), RGB(16, 19, 26), kColCardBorder);
             }
 
-            // Status indicator dot
-            const int dotSz = d(9);
-            const int dotX = d(12);
+            // Compact status indicator dot
+            const int dotSz = d(7);
+            const int dotX = d(8);
             const int dotY = (ch - dotSz) / 2;
             HBRUSH dotBr = CreateSolidBrush(st->overlayDotCol);
             HPEN dotPen = CreatePen(PS_SOLID, 1, st->overlayDotCol);
@@ -875,8 +885,8 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
             SetBkMode(hdc, TRANSPARENT);
             SetTextColor(hdc, kColText);
-            HGDIOBJ oldF = SelectObject(hdc, st->boldFont ? st->boldFont : st->font);
-            RECT txtRc{d(26), 0, cw - d(10), ch};
+            HGDIOBJ oldF = SelectObject(hdc, st->overlayFont ? st->overlayFont : st->smallFont);
+            RECT txtRc{d(20), 0, cw - d(6), ch};
             DrawTextW(hdc, st->overlayText.c_str(), -1, &txtRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             SelectObject(hdc, oldF);
 
@@ -926,9 +936,9 @@ void ShowOrUpdateStatusOverlay(UiState& st, const std::wstring& text, COLORREF d
         }
     }
 
-    const int ow = S(138, st.dpi);
-    const int oh = S(30, st.dpi);
-    const int margin = S(18, st.dpi);
+    const int ow = S(98, st.dpi);
+    const int oh = S(22, st.dpi);
+    const int margin = S(12, st.dpi);
     const int x = st.activeMonitorRect.right - ow - margin;
     const int y = st.activeMonitorRect.top + margin;
 
@@ -1212,6 +1222,7 @@ void RecreateFontsForDpi(UiState& st, UINT dpi) {
     if (st.brandFont) { DeleteObject(st.brandFont); st.brandFont = nullptr; }
     if (st.timerFont) { DeleteObject(st.timerFont); st.timerFont = nullptr; }
     if (st.smallFont) { DeleteObject(st.smallFont); st.smallFont = nullptr; }
+    if (st.overlayFont) { DeleteObject(st.overlayFont); st.overlayFont = nullptr; }
 
     NONCLIENTMETRICSW ncm{};
     ncm.cbSize = sizeof(ncm);
@@ -1236,6 +1247,9 @@ void RecreateFontsForDpi(UiState& st, UINT dpi) {
     st.smallFont = CreateFontW(-S(13, dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    st.overlayFont = CreateFontW(-S(11, dpi), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
 
     HINSTANCE hInst = GetModuleHandleW(nullptr);
     if (st.logoIcon) { DestroyIcon(st.logoIcon); st.logoIcon = nullptr; }
@@ -2111,7 +2125,7 @@ void ToggleRecording(UiState& st) {
         st.timerText = isReplay ? L"\u25CF REPLAY  00:00:00" : L"\u25CF REC  00:00:00";
         st.telemetryText = isReplay ? L"Buffering to RAM..." : L"Starting capture...";
         SetWindowTextW(st.statusLabel, isReplay ? L"Instant Replay active \u2014 press Clip Key to save." : L"Recording in progress...");
-        ShowOrUpdateStatusOverlay(st, isReplay ? L"REPLAY" : L"REC  00:00", isReplay ? kColAccentPurple : kColAccentRed);
+        ShowOrUpdateStatusOverlay(st, isReplay ? L"REPLAY" : L"REC 00:00", isReplay ? kColAccentPurple : kColAccentRed);
         InvalidateLiveRegions(st.hwnd);
 
         if (st.settings.minimizeOnRecord && IsWindowVisible(st.hwnd)) {
@@ -3360,6 +3374,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 if (st->brandFont) DeleteObject(st->brandFont);
                 if (st->timerFont) DeleteObject(st->timerFont);
                 if (st->smallFont) DeleteObject(st->smallFont);
+                if (st->overlayFont) DeleteObject(st->overlayFont);
                 if (st->aboutHwnd && IsWindow(st->aboutHwnd)) DestroyWindow(st->aboutHwnd);
                 if (st->whatsNewHwnd && IsWindow(st->whatsNewHwnd)) DestroyWindow(st->whatsNewHwnd);
                 if (st->overlayHwnd && IsWindow(st->overlayHwnd)) DestroyWindow(st->overlayHwnd);

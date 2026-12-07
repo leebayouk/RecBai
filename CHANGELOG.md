@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.48
+- Removed the Windows yellow capture border when recording by using borderless DXGI Desktop Duplication for borderless-fullscreen games and Windows 10, and requesting `GraphicsCaptureAccessKind::Borderless` for WGC on Windows 11.
+- Shrunk the top-right In-Game Status Overlay badge to a compact `98x22` px pill with a smaller semibold font.
+
 ## v1.0.47
 - Fixed async NVENC input resource unmapping timing and added a 2-slot Optimus upload texture ring so in-flight frames are never overwritten.
 - Replaced detached Replay clip thread with a joinable thread to prevent use-after-free on app exit.
