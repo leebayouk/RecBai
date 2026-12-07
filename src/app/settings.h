@@ -35,14 +35,11 @@ struct AppSettings {
     bool launchWithWindows = false;
 
     int autoStopMode = 0;        // 0=Off, 1=30s, 2=60s, 3=90s, 4=120s, 5=20MB, 6=25MB, 7=50MB, 8=100MB, 9=1GB
-    int replayBufferMode = 0;    // 0=Off, 1=15s, 2=30s, 3=60s (RAM-only Instant Replay)
 
     UINT hotkeyRecord = VK_F11;
     UINT hotkeyRecordMod = 0;
     UINT hotkeyPause = VK_F12;
     UINT hotkeyPauseMod = 0;
-    UINT hotkeyReplay = VK_F10;
-    UINT hotkeyReplayMod = 0;
 
     std::wstring sysAudioDeviceId;
     std::wstring micAudioDeviceId;

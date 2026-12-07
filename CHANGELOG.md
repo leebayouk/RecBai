@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.50
+- Removed the **Replay** and **Clip Key** controls from the More panel and tightened the panel height.
+- Expanded the **What's New** popup to display the 5 most recent updates.
+
 ## v1.0.49
 - Optimized audio latency and A/V sync for rhythm games (such as Geometry Dash):
   - Switched WASAPI capture to hardware `pu64QPCPosition` timestamps (with start-of-packet fallback) and halved the capture buffer period to `10 ms`.

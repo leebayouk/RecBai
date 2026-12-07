@@ -18,24 +18,23 @@ Ultra-lightweight native Windows 10/11 screen and game recorder written in C++20
   - **AMD AMF:** Pre-allocated 8-surface DX11 ring pool, adaptive 120–165 FPS low-latency speed presets, VBAQ, 4-ref frames, and RX 7000/9000 AV1.
   - **Intel QSV / Media Foundation MFT:** Hardware MFT fallback with adapter LUID matching.
   - **Header GPU Switcher:** Click the GPU pill in the header to switch encoder GPUs on multi-GPU / hybrid laptops.
-- **Instant Replay Buffer (Clip Mode):** Buffer the last `15s`, `30s`, or `60s` of compressed video and audio in RAM with zero disk wear, then press `F10` (or click **Save Clip**) to save an instant MP4/MKV clip.
-- **Click-Through In-Game Status Overlay:** Optional top-right status badge (`REC`, `REPLAY`, or `PAUSED`) using `WDA_EXCLUDEFROMCAPTURE` so it stays visible while gaming without appearing in your recordings.
+- **Click-Through In-Game Status Overlay:** Optional top-right status badge (`REC` or `PAUSED`) using `WDA_EXCLUDEFROMCAPTURE` so it stays visible while gaming without appearing in your recordings.
 - **30 to 165 FPS Support:** Select `30`, `48`, `60`, `75`, `90`, `120`, `144`, or `165` FPS with 1 ms recording timer resolution and VSync-aware pacing.
 - **Compact High-Quality Output:**
   - Bandicam-style 10%–100% quality slider (default `80%` / `QP 21`) with closed-GOP IDR intervals and `+faststart` MP4 or Opus MKV.
   - **Auto-Stop Presets:** Time limits (`30s`–`120s`) and Discord file-size targets (`20 MB`, `25 MB`, `50 MB`, `100 MB`, `1 GB`).
-  - **One-Click Copy:** Copy the last saved recording or replay clip directly to the Windows clipboard (`Ctrl+V` into Discord or Explorer).
+  - **One-Click Copy:** Copy the last saved recording directly to the Windows clipboard (`Ctrl+V` into Discord or Explorer).
 - **Per-App Audio Capture & Clean Mic DSP:**
   - Optional **Game Audio Only (Per-App)** uses Windows 10/11 WASAPI Process Loopback to record only the active game and exclude Discord or browser sounds (with automatic system loopback fallback).
   - Real-time system + microphone mixer with independent volume sliders (`0%`–`150%`), live VU meters, and built-in **Clean Mic** noise gate, auto-leveler, and soft limiter.
-- **Reliable Global Hotkeys:** Defaults to `F11` (Start/Stop), `F12` (Pause/Resume), and `F10` (Save Replay Clip) with `MOD_NOREPEAT` and a low-level keyboard hook fallback. Click any hotkey button in **More** to rebind.
+- **Reliable Global Hotkeys:** Defaults to `F11` (Start/Stop) and `F12` (Pause/Resume) with `MOD_NOREPEAT` and a low-level keyboard hook fallback. Click any hotkey button in **More** to rebind.
 - **Built-In GitHub Auto-Updater & What's New:** Checks GitHub Releases automatically on launch or manually via the header **Update** button (with a live mini download progress bar), and displays an auto-sized **What's New** popup after each update.
 
 ## Quick Start
 
 1. Download the latest `RecBai-win64.zip` from [GitHub Releases](https://github.com/leebayouk/RecBai/releases/latest).
 2. Extract to any folder and run `RecBai.exe`.
-3. Press `F11` to start/stop recording, `F12` to pause/resume, and `F10` to save an Instant Replay clip. Videos save automatically to `Videos\RecBai`.
+3. Press `F11` to start/stop recording and `F12` to pause/resume. Videos save automatically to `Videos\RecBai`.
 
 ## System Requirements
 

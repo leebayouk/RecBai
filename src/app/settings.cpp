@@ -120,15 +120,12 @@ AppSettings LoadAppSettings() {
     s.launchWithWindows = GetPrivateProfileIntW(kSec, L"LaunchWithWindows", 0, ini.c_str()) != 0;
 
     s.autoStopMode = std::clamp<int>(GetPrivateProfileIntW(kSec, L"AutoStopMode", 0, ini.c_str()), 0, 9);
-    s.replayBufferMode = std::clamp<int>(GetPrivateProfileIntW(kSec, L"ReplayBufferMode", 0, ini.c_str()), 0, 3);
 
 
     s.hotkeyRecord = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyRecord", VK_F11, ini.c_str()), 0x08u, 0xFEu);
     s.hotkeyRecordMod = static_cast<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyRecordMod", 0, ini.c_str())) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT);
     s.hotkeyPause = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyPause", VK_F12, ini.c_str()), 0x08u, 0xFEu);
     s.hotkeyPauseMod = static_cast<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyPauseMod", 0, ini.c_str())) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT);
-    s.hotkeyReplay = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyReplay", VK_F10, ini.c_str()), 0x08u, 0xFEu);
-    s.hotkeyReplayMod = static_cast<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyReplayMod", 0, ini.c_str())) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT);
     if (settingsVer > 0 && settingsVer < 6) {
         // Migrate pre-v1.0.27 default hotkeys to F11 (Record) and F12 (Pause) once.
         s.hotkeyRecord = VK_F11;
@@ -193,15 +190,12 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"LaunchWithWindows", s.launchWithWindows ? 1 : 0, ini);
 
     WriteInt(kSec, L"AutoStopMode", s.autoStopMode, ini);
-    WriteInt(kSec, L"ReplayBufferMode", s.replayBufferMode, ini);
 
 
     WriteInt(kSec, L"HotkeyRecord", static_cast<int>(s.hotkeyRecord), ini);
     WriteInt(kSec, L"HotkeyRecordMod", static_cast<int>(s.hotkeyRecordMod), ini);
     WriteInt(kSec, L"HotkeyPause", static_cast<int>(s.hotkeyPause), ini);
     WriteInt(kSec, L"HotkeyPauseMod", static_cast<int>(s.hotkeyPauseMod), ini);
-    WriteInt(kSec, L"HotkeyReplay", static_cast<int>(s.hotkeyReplay), ini);
-    WriteInt(kSec, L"HotkeyReplayMod", static_cast<int>(s.hotkeyReplayMod), ini);
 
     WritePrivateProfileStringW(kSec, L"SysAudioDeviceId", s.sysAudioDeviceId.c_str(), ini.c_str());
     WritePrivateProfileStringW(kSec, L"MicAudioDeviceId", s.micAudioDeviceId.c_str(), ini.c_str());
