@@ -68,6 +68,7 @@ constexpr COLORREF kColPausedAmber = RGB(251, 191, 36);
 constexpr COLORREF kColMeterBg = RGB(16, 19, 26);
 
 enum ControlId : int {
+    kIdUpdateBtn = 95,
     kIdGpuPillBtn = 96,
     kIdLogoBtn = 97,
     kIdMinBtn = 98,
@@ -129,6 +130,8 @@ struct UiState {
 
     UINT dpi = 96;
     bool handlingDpiChange = false;
+    bool usesDwmCorners = false;
+    bool aboutUsesDwmCorners = false;
     int logicalW = 528;
     int clientW = 528;
     int clientH = kSimpleHeight;
@@ -146,6 +149,7 @@ struct UiState {
     // Frameless header buttons & About dialog
     HWND logoBtn = nullptr;
     HWND gpuPillBtn = nullptr;
+    HWND updateBtn = nullptr;
     HWND minBtn = nullptr;
     HWND closeBtn = nullptr;
 
@@ -247,16 +251,24 @@ uint32_t QualityPercentToQp(int pct) noexcept {
     return static_cast<uint32_t>(std::clamp(qp, 16, 38));
 }
 
-void ApplyWindowRounding(HWND hwnd, int width, int height, UINT dpi = 96) {
-    // True rounded corners on BOTH Windows 10 (CreateRoundRectRgn) and Windows 11 (DWM).
+bool ApplyWindowRounding(HWND hwnd, int width, int height, UINT dpi = 96) {
+    // On Windows 11, let DWM render native hardware anti-aliased rounded corners & crisp 1px dark border.
+    // Calling SetWindowRgn on Windows 11 disables DWM composition and causes jagged double-corner artifacts.
+    constexpr DWORD kDwmwaWindowCornerPreference = 33;
+    constexpr DWORD kDwmwaBorderColor = 34;
+    constexpr int kDwmwcpRound = 2;
+    if (SUCCEEDED(DwmSetWindowAttribute(hwnd, kDwmwaWindowCornerPreference, &kDwmwcpRound, sizeof(kDwmwcpRound)))) {
+        const COLORREF borderCol = kColCardBorder;
+        DwmSetWindowAttribute(hwnd, kDwmwaBorderColor, &borderCol, sizeof(borderCol));
+        return true;
+    }
+    // Windows 10 fallback: GDI rounded region matching our painted outer border.
     const int rad = S(kWindowRadius, dpi);
     HRGN rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, rad, rad);
     if (rgn) {
         SetWindowRgn(hwnd, rgn, TRUE);  // Windows takes ownership of rgn
     }
-    constexpr DWORD kDwmwaWindowCornerPreference = 33;
-    constexpr int kDwmwcpRound = 2;
-    DwmSetWindowAttribute(hwnd, kDwmwaWindowCornerPreference, &kDwmwcpRound, sizeof(kDwmwcpRound));
+    return false;
 }
 
 void ApplyDarkTitleBarAndMica(HWND hwnd) {
@@ -266,6 +278,9 @@ void ApplyDarkTitleBarAndMica(HWND hwnd) {
     if (FAILED(DwmSetWindowAttribute(hwnd, kDwmwaUseImmersiveDarkMode, &dark, sizeof(dark)))) {
         DwmSetWindowAttribute(hwnd, kDwmwaUseImmersiveDarkModeLegacy, &dark, sizeof(dark));
     }
+    constexpr DWORD kDwmwaBorderColor = 34;
+    const COLORREF borderCol = kColCardBorder;
+    DwmSetWindowAttribute(hwnd, kDwmwaBorderColor, &borderCol, sizeof(borderCol));
     constexpr DWORD kDwmwaSystemBackdropType = 38;
     constexpr int kDwmSbtMainWindowMica = 2;
     DwmSetWindowAttribute(hwnd, kDwmwaSystemBackdropType, &kDwmSbtMainWindowMica, sizeof(kDwmSbtMainWindowMica));
@@ -336,7 +351,11 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
             const UINT dpi = st ? st->dpi : 96u;
             ApplyDarkTitleBarAndMica(hwnd);
-            ApplyWindowRounding(hwnd, S(kAboutWidth, dpi), S(kAboutHeight, dpi), dpi);
+            if (st) {
+                st->aboutUsesDwmCorners = ApplyWindowRounding(hwnd, S(kAboutWidth, dpi), S(kAboutHeight, dpi), dpi);
+            } else {
+                ApplyWindowRounding(hwnd, S(kAboutWidth, dpi), S(kAboutHeight, dpi), dpi);
+            }
 
             HWND closeBtn = CreateWindowExW(
                 0, L"BUTTON", L"Close",
@@ -410,14 +429,16 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             const UINT dpi = st->dpi;
             auto d = [dpi](int v) noexcept { return S(v, dpi); };
 
-            // Outer rounded border
-            HPEN bPen = CreatePen(PS_SOLID, 1, kColCardBorder);
-            HGDIOBJ oldBr = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-            HGDIOBJ oldPn = SelectObject(hdc, bPen);
-            RoundRect(hdc, 0, 0, cw, ch, d(kWindowRadius), d(kWindowRadius));
-            SelectObject(hdc, oldBr);
-            SelectObject(hdc, oldPn);
-            DeleteObject(bPen);
+            // Outer rounded border (only on Windows 10 GDI region fallback; Win11 DWM draws native crisp border)
+            if (!st->aboutUsesDwmCorners) {
+                HPEN bPen = CreatePen(PS_SOLID, 1, kColCardBorder);
+                HGDIOBJ oldBr = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                HGDIOBJ oldPn = SelectObject(hdc, bPen);
+                RoundRect(hdc, 0, 0, cw, ch, d(kWindowRadius), d(kWindowRadius));
+                SelectObject(hdc, oldBr);
+                SelectObject(hdc, oldPn);
+                DeleteObject(bPen);
+            }
 
             // Header with large icon + title
             if (st->logoIconLarge) {
@@ -881,10 +902,11 @@ void LayoutControls(UiState& st, int cw, int ch) {
 
     // Header
     move(st.logoBtn, d(16), d(10), d(28), d(28));
+    move(st.updateBtn, cw - d(136), d(11), d(56), d(26));
     move(st.minBtn, cw - d(74), d(11), d(28), d(26));
     move(st.closeBtn, cw - d(42), d(11), d(28), d(26));
     const int pillX = d(178);
-    const int pillW = std::max(d(120), (cw - d(82)) - pillX);
+    const int pillW = std::max(d(120), (cw - d(144)) - pillX);
     move(st.gpuPillBtn, pillX, d(11), pillW, d(26));
 
     const int innerRight = cw - d(30);
@@ -1030,7 +1052,7 @@ void ApplyAdvancedPanelVisibility(UiState& st, bool show) {
     st.clientW = curW;
     st.clientH = targetH;
     SetWindowPos(st.hwnd, nullptr, 0, 0, curW, targetH, SWP_NOMOVE | SWP_NOZORDER);
-    ApplyWindowRounding(st.hwnd, curW, targetH, st.dpi);
+    st.usesDwmCorners = ApplyWindowRounding(st.hwnd, curW, targetH, st.dpi);
     LayoutControls(st, curW, targetH);
     InvalidateRect(st.hwnd, nullptr, TRUE);
 }
@@ -1133,6 +1155,7 @@ void UpdateControlEnabledState(UiState& st, bool recording) {
     const bool micOn = (SendMessageW(st.micCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
 
     if (st.gpuPillBtn) EnableWindow(st.gpuPillBtn, !recording);
+    if (st.updateBtn) EnableWindow(st.updateBtn, !recording && !st.updateBusy.load(std::memory_order_acquire));
     EnableWindow(st.modeCombo, !recording);
     EnableWindow(st.windowCombo, !recording && isWindowMode);
     EnableWindow(st.refreshBtn, !recording && isWindowMode);
@@ -1187,13 +1210,22 @@ void JoinUpdateThread(UiState& st) {
     }
 }
 
-void StartSilentAutoUpdateCheck(UiState& st) {
+void StartUpdateCheck(UiState& st, bool manual) {
     if (st.updateBusy.exchange(true, std::memory_order_acq_rel)) {
+        if (manual && st.statusLabel && !st.engine.IsRecording()) {
+            SetWindowTextW(st.statusLabel, L"Already checking for updates...");
+        }
         return;
+    }
+    if (st.updateBtn) {
+        EnableWindow(st.updateBtn, FALSE);
+    }
+    if (manual && st.statusLabel && !st.engine.IsRecording()) {
+        SetWindowTextW(st.statusLabel, L"Checking for updates...");
     }
     JoinUpdateThread(st);
 
-    st.updateThread = std::thread([&st]() {
+    st.updateThread = std::thread([&st, manual]() {
         const UpdateInfo info = CheckForGithubUpdate();
         if (st.shuttingDown.load(std::memory_order_acquire)) {
             st.updateBusy.store(false, std::memory_order_release);
@@ -1207,8 +1239,8 @@ void StartSilentAutoUpdateCheck(UiState& st) {
                     st.pendingUpdateUrl = info.downloadUrl;
                     st.pendingUpdateVersion = info.latestVersion;
                 }
-                PostUpdateStatus(st, L"Update v" + verW + L" ready \u2014 installs after recording stops.");
                 st.updateBusy.store(false, std::memory_order_release);
+                PostUpdateStatus(st, L"Update v" + verW + L" ready \u2014 installs after recording stops.");
                 return;
             }
             PostUpdateStatus(st, L"Downloading RecBai v" + verW + L"...");
@@ -1217,20 +1249,39 @@ void StartSilentAutoUpdateCheck(UiState& st) {
                 return st.shuttingDown.load(std::memory_order_acquire) || st.engine.IsRecording();
             };
             if (DownloadAndInstallUpdate(info.downloadUrl, err, shouldAbort)) {
+                st.updateBusy.store(false, std::memory_order_release);
                 PostUpdateStatus(st, L"Installing RecBai v" + verW + L" and restarting...");
                 if (!st.shuttingDown.load(std::memory_order_acquire)) {
                     PostMessageW(st.hwnd, kWmApplyUpdateExit, 0, 0);
                 }
+                return;
             } else if (st.engine.IsRecording() && !st.shuttingDown.load(std::memory_order_acquire)) {
                 {
                     std::lock_guard<std::mutex> lock(st.updateMutex);
                     st.pendingUpdateUrl = info.downloadUrl;
                     st.pendingUpdateVersion = info.latestVersion;
                 }
+                st.updateBusy.store(false, std::memory_order_release);
                 PostUpdateStatus(st, L"Update v" + verW + L" ready \u2014 installs after recording stops.");
+                return;
+            } else if (manual) {
+                st.updateBusy.store(false, std::memory_order_release);
+                PostUpdateStatus(st, L"Update download failed: " + Utf8ToWide(err));
+                return;
             }
+        } else if (manual) {
+            st.updateBusy.store(false, std::memory_order_release);
+            if (!info.error.empty()) {
+                PostUpdateStatus(st, L"Update check failed: " + Utf8ToWide(info.error));
+            } else {
+                PostUpdateStatus(st, L"You are up to date (v" + Utf8ToWide(kAppVersion) + L").");
+            }
+            return;
         }
         st.updateBusy.store(false, std::memory_order_release);
+        if (!st.shuttingDown.load(std::memory_order_acquire) && st.hwnd) {
+            PostMessageW(st.hwnd, kWmUpdateStatus, 1, 0);  // Re-enable Update button silently
+        }
     });
 }
 
@@ -1662,14 +1713,16 @@ void PaintMainWindow(HWND hwnd, UiState& st) {
     const UINT dpi = st.dpi;
     auto d = [dpi](int v) noexcept { return S(v, dpi); };
 
-    // Rounded outer frame border matching SetWindowRgn
-    HPEN borderPen = CreatePen(PS_SOLID, 1, kColCardBorder);
-    HGDIOBJ oldNullBr = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-    HGDIOBJ oldBPen = SelectObject(hdc, borderPen);
-    RoundRect(hdc, 0, 0, cw, ch, d(kWindowRadius), d(kWindowRadius));
-    SelectObject(hdc, oldNullBr);
-    SelectObject(hdc, oldBPen);
-    DeleteObject(borderPen);
+    // Rounded outer frame border (only on Windows 10 GDI region fallback; Win11 DWM renders native anti-aliased border)
+    if (!st.usesDwmCorners) {
+        HPEN borderPen = CreatePen(PS_SOLID, 1, kColCardBorder);
+        HGDIOBJ oldNullBr = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        HGDIOBJ oldBPen = SelectObject(hdc, borderPen);
+        RoundRect(hdc, 0, 0, cw, ch, d(kWindowRadius), d(kWindowRadius));
+        SelectObject(hdc, oldNullBr);
+        SelectObject(hdc, oldBPen);
+        DeleteObject(borderPen);
+    }
 
     const int midX = cw / 2;
     const int cardRad = d(12);
@@ -1758,7 +1811,7 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis, const UiState& st) {
     } else if (dis->CtlID == kIdGpuPillBtn) {
         fill = pressed ? kColSurface : kColCard;
         border = (!disabled && st.gpus.size() > 1) ? kColAccentBlue : kColCardBorder;
-    } else if (dis->CtlID == kIdMinBtn || dis->CtlID == kIdLogoBtn) {
+    } else if (dis->CtlID == kIdMinBtn || dis->CtlID == kIdLogoBtn || dis->CtlID == kIdUpdateBtn) {
         fill = pressed ? kColSurface : kColCard;
         border = kColCardBorder;
     } else if ((dis->CtlID == kIdHkRecBtn && st.listeningHotkey == 1) ||
@@ -1787,7 +1840,7 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis, const UiState& st) {
     GetWindowTextW(dis->hwndItem, text, 160);
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, txt);
-    HFONT useFont = isPrimary ? st.boldFont : (dis->CtlID == kIdGpuPillBtn ? st.smallFont : st.font);
+    HFONT useFont = isPrimary ? st.boldFont : ((dis->CtlID == kIdGpuPillBtn || dis->CtlID == kIdUpdateBtn) ? st.smallFont : st.font);
     HGDIOBJ oldFont = SelectObject(hdc, useFont);
     RECT txtRc = rc;
     if (dis->CtlID == kIdGpuPillBtn) {
@@ -1908,7 +1961,8 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
 
 
     st.logoBtn = makeOwnerButton(L"", 16, 10, 28, 28, kIdLogoBtn);
-    st.gpuPillBtn = makeOwnerButton(L"Detecting GPU...", 178, 11, st.clientW - 260, 26, kIdGpuPillBtn);
+    st.gpuPillBtn = makeOwnerButton(L"Detecting GPU...", 178, 11, st.clientW - 322, 26, kIdGpuPillBtn);
+    st.updateBtn = makeOwnerButton(L"Update", st.clientW - 136, 11, 56, 26, kIdUpdateBtn);
     st.minBtn = makeOwnerButton(L"\u2014", st.clientW - 74, 11, 28, 26, kIdMinBtn);
     st.closeBtn = makeOwnerButton(L"\u2715", st.clientW - 42, 11, 28, 26, kIdCloseBtn);
 
@@ -2133,12 +2187,24 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             ApplyDarkTitleBarAndMica(hwnd);
             CreateChildControls(*st, cs->hInstance);
             AddTrayIcon(*st);
-            StartSilentAutoUpdateCheck(*st);
+            StartUpdateCheck(*st, false);
             return 0;
         }
         case WM_NCCALCSIZE: {
             if (wParam == TRUE) {
                 return 0;  // Remove standard non-client border while preserving WS_THICKFRAME resizing
+            }
+            break;
+        }
+        case WM_NCPAINT: {
+            if (st && !st->usesDwmCorners) {
+                return 0;  // Prevent Windows 10 from painting a gray legacy border over our rounded region
+            }
+            break;
+        }
+        case WM_NCACTIVATE: {
+            if (st && !st->usesDwmCorners) {
+                return TRUE;
             }
             break;
         }
@@ -2158,7 +2224,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 st->handlingDpiChange = true;
                 SetWindowPos(hwnd, nullptr, x, y, targetW, targetH, flags);
                 st->handlingDpiChange = false;
-                ApplyWindowRounding(hwnd, targetW, targetH, st->dpi);
+                st->usesDwmCorners = ApplyWindowRounding(hwnd, targetW, targetH, st->dpi);
                 LayoutControls(*st, targetW, targetH);
                 RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
             }
@@ -2321,6 +2387,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     SetWindowTextW(st->statusLabel, msg.c_str());
                 }
                 return 0;
+            } else if (id == kIdUpdateBtn && code == BN_CLICKED) {
+                if (!st->engine.IsRecording()) {
+                    StartUpdateCheck(*st, true);
+                }
+                return 0;
             } else if (id == kIdMinBtn && code == BN_CLICKED) {
                 ShowWindow(hwnd, SW_HIDE);
                 return 0;
@@ -2414,13 +2485,18 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
         case kWmUpdateStatus: {
-            if (st && !st->engine.IsRecording()) {
-                std::wstring text;
-                {
-                    std::lock_guard<std::mutex> lock(st->updateMutex);
-                    text = st->updateBanner;
+            if (st) {
+                if (st->updateBtn) {
+                    EnableWindow(st->updateBtn, !st->engine.IsRecording() && !st->updateBusy.load(std::memory_order_acquire));
                 }
-                SetWindowTextW(st->statusLabel, text.c_str());
+                if (wParam == 0 && !st->engine.IsRecording()) {
+                    std::wstring text;
+                    {
+                        std::lock_guard<std::mutex> lock(st->updateMutex);
+                        text = st->updateBanner;
+                    }
+                    SetWindowTextW(st->statusLabel, text.c_str());
+                }
             }
             return 0;
         }
@@ -2504,7 +2580,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                         const int logical = MulDiv(cw, 96, static_cast<int>(st->dpi > 0 ? st->dpi : 96u));
                         st->logicalW = std::clamp(logical, kMinClientWidth, 1200);
                     }
-                    ApplyWindowRounding(hwnd, cw, ch, st->dpi);
+                    st->usesDwmCorners = ApplyWindowRounding(hwnd, cw, ch, st->dpi);
                     LayoutControls(*st, cw, ch);
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
