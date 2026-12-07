@@ -13,8 +13,9 @@
 
 namespace fr {
 
-// Zero-copy Direct3D 11 hardware encoder backed by Windows Media Foundation hardware MFTs.
-// Supports both synchronous and asynchronous (IMFMediaEventGenerator) hardware MFTs.
+// Direct3D 11 hardware encoder backed by Windows Media Foundation hardware MFTs.
+// Matches the active GPU via MFTEnum2 (MFT_ENUM_ADAPTER_LUID) with multi-candidate
+// and cross-GPU staging fallback for Intel + NVIDIA Optimus laptops.
 class MfHwEncoder final : public IVideoEncoder {
 public:
     ~MfHwEncoder() override;
@@ -27,6 +28,8 @@ public:
     const char* Name() const noexcept override { return "Media Foundation Hardware MFT (D3D11)"; }
 
 private:
+    bool TryInitializeCandidate(IMFActivate* activate, bool useD3dManager);
+    bool EnsureStagingTexture(ID3D11Texture2D* srcTex);
     bool ProcessAsyncEvents(std::vector<EncodedPacket>& outPackets, bool waitForNeedInput, bool waitForDrain);
     bool PullSingleOutput(std::vector<EncodedPacket>& outPackets);
     bool DrainSyncOutputs(std::vector<EncodedPacket>& outPackets);
@@ -34,9 +37,13 @@ private:
     EncodeConfig config_{};
     bool mfStarted_ = false;
     bool isAsyncMft_ = false;
+    bool useD3dManager_ = true;
     uint32_t pendingNeedInput_ = 0;
     UINT resetToken_ = 0;
 
+    Microsoft::WRL::ComPtr<ID3D11Device> device_;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> deviceContext_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> stagingTex_;
     Microsoft::WRL::ComPtr<IMFDXGIDeviceManager> dxgiManager_;
     Microsoft::WRL::ComPtr<IMFTransform> encoder_;
     Microsoft::WRL::ComPtr<IMFMediaEventGenerator> eventGen_;

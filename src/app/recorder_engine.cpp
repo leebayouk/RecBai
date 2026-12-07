@@ -135,8 +135,20 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         winrt::uninit_apartment();
     };
 
+    uint32_t activeAdapter = config.adapterIndex;
+    if (config.mode == CaptureMode::Fullscreen) {
+        // On Optimus laptops where Windows forces the dGPU as Adapter 0, DXGI Desktop Duplication
+        // only works on the adapter that actually owns the display output (typically the iGPU).
+        const int displayAdapter = D3DContext::FindDisplayAdapterIndex(config.monitorIndex);
+        if (displayAdapter >= 0 && static_cast<uint32_t>(displayAdapter) != activeAdapter) {
+            LogLine("INFO", "Optimus/Hybrid GPU detected: using display-owning adapter %d for DXGI capture.",
+                    displayAdapter);
+            activeAdapter = static_cast<uint32_t>(displayAdapter);
+        }
+    }
+
     D3DContext gpu;
-    if (!gpu.Initialize(config.adapterIndex)) {
+    if (!gpu.Initialize(activeAdapter)) {
         finishWithError(L"Error: Failed to initialize Direct3D 11.");
         return;
     }

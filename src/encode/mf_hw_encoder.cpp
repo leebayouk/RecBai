@@ -1,6 +1,8 @@
 #include "encode/mf_hw_encoder.h"
+#include "util/logger.h"
 
 #include <initguid.h>
+#include <dxgi.h>
 #include <strmif.h>
 #include <codecapi.h>
 #include <mferror.h>
@@ -9,6 +11,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 namespace fr {
 namespace {
@@ -25,6 +28,36 @@ GUID CodecToMfSubtype(VideoCodec codec) noexcept {
     }
 }
 
+std::string GetMftFriendlyName(IMFActivate* act) {
+    if (!act) return "Unknown MFT";
+    wchar_t* nameW = nullptr;
+    UINT32 len = 0;
+    if (FAILED(act->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &nameW, &len)) || !nameW) {
+        return "Hardware MFT";
+    }
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, nameW, -1, nullptr, 0, nullptr, nullptr);
+    std::string out;
+    if (needed > 1) {
+        out.resize(static_cast<size_t>(needed - 1));
+        WideCharToMultiByte(CP_UTF8, 0, nameW, -1, out.data(), needed, nullptr, nullptr);
+    }
+    CoTaskMemFree(nameW);
+    return out.empty() ? "Hardware MFT" : out;
+}
+
+bool GetDeviceAdapterLuid(ID3D11Device* device, UINT64& outLuid) {
+    if (!device) return false;
+    Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDev;
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgiDev))) || !dxgiDev) return false;
+    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+    if (FAILED(dxgiDev->GetAdapter(&adapter)) || !adapter) return false;
+    DXGI_ADAPTER_DESC desc{};
+    if (FAILED(adapter->GetDesc(&desc))) return false;
+    outLuid = 0;
+    std::memcpy(&outLuid, &desc.AdapterLuid, sizeof(outLuid));
+    return true;
+}
+
 }  // namespace
 
 MfHwEncoder::~MfHwEncoder() {
@@ -34,67 +67,37 @@ MfHwEncoder::~MfHwEncoder() {
         eventGen_.Reset();
         encoder_.Reset();
     }
+    stagingTex_.Reset();
     dxgiManager_.Reset();
+    deviceContext_.Reset();
+    device_.Reset();
     if (mfStarted_) {
         MFShutdown();
         mfStarted_ = false;
     }
 }
 
-bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
-    if (!device) {
-        return false;
-    }
-    config_ = config;
+bool MfHwEncoder::TryInitializeCandidate(IMFActivate* activate, bool useD3dManager) {
+    if (!activate) return false;
+    const std::string name = GetMftFriendlyName(activate);
+
+    encoder_.Reset();
+    eventGen_.Reset();
     isAsyncMft_ = false;
+    useD3dManager_ = useD3dManager;
     pendingNeedInput_ = 0;
+    inputStreamId_ = 0;
+    outputStreamId_ = 0;
 
-    HRESULT hr = MFStartup(MF_VERSION, MFSTARTUP_LITE);
-    if (FAILED(hr)) {
-        std::fprintf(stderr, "[MfHwEncoder] MFStartup failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
-        return false;
-    }
-    mfStarted_ = true;
-
-    hr = MFCreateDXGIDeviceManager(&resetToken_, &dxgiManager_);
-    if (FAILED(hr)) {
-        return false;
-    }
-    hr = dxgiManager_->ResetDevice(device, resetToken_);
-    if (FAILED(hr)) {
-        return false;
-    }
-
-    MFT_REGISTER_TYPE_INFO outTypeInfo{};
-    outTypeInfo.guidMajorType = MFMediaType_Video;
-    outTypeInfo.guidSubtype = CodecToMfSubtype(config_.codec);
-
-    IMFActivate** activates = nullptr;
-    UINT32 count = 0;
-    hr = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
-                   MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-                   nullptr,
-                   &outTypeInfo,
-                   &activates,
-                   &count);
-    if (FAILED(hr) || count == 0 || !activates) {
-        std::fprintf(stderr, "[MfHwEncoder] No hardware MFT found for requested codec.\n");
-        return false;
-    }
-
-    hr = activates[0]->ActivateObject(IID_PPV_ARGS(&encoder_));
-    for (UINT32 i = 0; i < count; ++i) {
-        activates[i]->Release();
-    }
-    CoTaskMemFree(activates);
-
+    HRESULT hr = activate->ActivateObject(IID_PPV_ARGS(&encoder_));
     if (FAILED(hr) || !encoder_) {
+        LogLine("WARN", "MfHwEncoder: ActivateObject('%s') failed (0x%08X).",
+                name.c_str(), static_cast<unsigned>(hr));
         return false;
     }
 
     Microsoft::WRL::ComPtr<IMFAttributes> mftAttrs;
-    if (SUCCEEDED(encoder_->GetAttributes(&mftAttrs))) {
+    if (SUCCEEDED(encoder_->GetAttributes(&mftAttrs)) && mftAttrs) {
         UINT32 isAsync = 0;
         if (SUCCEEDED(mftAttrs->GetUINT32(MF_TRANSFORM_ASYNC, &isAsync)) && isAsync) {
             mftAttrs->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE);
@@ -104,8 +107,17 @@ bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         }
     }
 
-    encoder_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
-                             reinterpret_cast<ULONG_PTR>(dxgiManager_.Get()));
+    if (useD3dManager && dxgiManager_) {
+        hr = encoder_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
+                                      reinterpret_cast<ULONG_PTR>(dxgiManager_.Get()));
+        if (FAILED(hr)) {
+            LogLine("WARN", "MfHwEncoder: SET_D3D_MANAGER rejected by '%s' (0x%08X).",
+                    name.c_str(), static_cast<unsigned>(hr));
+            encoder_.Reset();
+            eventGen_.Reset();
+            return false;
+        }
+    }
 
     DWORD inCount = 0, outCount = 0;
     if (SUCCEEDED(encoder_->GetStreamCount(&inCount, &outCount)) && inCount > 0 && outCount > 0) {
@@ -117,8 +129,46 @@ bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         }
     }
 
+    Microsoft::WRL::ComPtr<IMFMediaType> outType;
+    MFCreateMediaType(&outType);
+    outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+    outType->SetGUID(MF_MT_SUBTYPE, CodecToMfSubtype(config_.codec));
+    outType->SetUINT32(MF_MT_AVG_BITRATE, config_.bitrateKbps * 1000u);
+    outType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+    MFSetAttributeSize(outType.Get(), MF_MT_FRAME_SIZE, config_.width, config_.height);
+    MFSetAttributeRatio(outType.Get(), MF_MT_FRAME_RATE, config_.fpsNum, config_.fpsDen);
+    MFSetAttributeRatio(outType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+
+    hr = encoder_->SetOutputType(outputStreamId_, outType.Get(), 0);
+    if (FAILED(hr)) {
+        LogLine("WARN", "MfHwEncoder: SetOutputType failed on '%s' (0x%08X).",
+                name.c_str(), static_cast<unsigned>(hr));
+        encoder_.Reset();
+        eventGen_.Reset();
+        return false;
+    }
+
+    Microsoft::WRL::ComPtr<IMFMediaType> inType;
+    MFCreateMediaType(&inType);
+    inType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+    inType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
+    inType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+    MFSetAttributeSize(inType.Get(), MF_MT_FRAME_SIZE, config_.width, config_.height);
+    MFSetAttributeRatio(inType.Get(), MF_MT_FRAME_RATE, config_.fpsNum, config_.fpsDen);
+    MFSetAttributeRatio(inType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+
+    hr = encoder_->SetInputType(inputStreamId_, inType.Get(), 0);
+    if (FAILED(hr)) {
+        LogLine("WARN", "MfHwEncoder: SetInputType(NV12) failed on '%s' (0x%08X).",
+                name.c_str(), static_cast<unsigned>(hr));
+        encoder_.Reset();
+        eventGen_.Reset();
+        return false;
+    }
+
+    // Configure rate control / GOP / initial keyframe after types are negotiated (required by Intel QSV MFTs).
     Microsoft::WRL::ComPtr<ICodecAPI> codecApi;
-    if (SUCCEEDED(encoder_.As(&codecApi))) {
+    if (SUCCEEDED(encoder_.As(&codecApi)) && codecApi) {
         VARIANT var{};
         if (config_.rateControl == RateControlMode::CQP || config_.rateControl == RateControlMode::QVBR) {
             var.vt = VT_UI4;
@@ -155,35 +205,6 @@ bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         codecApi->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &var);
     }
 
-    Microsoft::WRL::ComPtr<IMFMediaType> outType;
-    MFCreateMediaType(&outType);
-    outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-    outType->SetGUID(MF_MT_SUBTYPE, CodecToMfSubtype(config_.codec));
-    outType->SetUINT32(MF_MT_AVG_BITRATE, config_.bitrateKbps * 1000u);
-    outType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-    MFSetAttributeSize(outType.Get(), MF_MT_FRAME_SIZE, config_.width, config_.height);
-    MFSetAttributeRatio(outType.Get(), MF_MT_FRAME_RATE, config_.fpsNum, config_.fpsDen);
-    MFSetAttributeRatio(outType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-
-    hr = encoder_->SetOutputType(outputStreamId_, outType.Get(), 0);
-    if (FAILED(hr)) {
-        return false;
-    }
-
-    Microsoft::WRL::ComPtr<IMFMediaType> inType;
-    MFCreateMediaType(&inType);
-    inType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-    inType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
-    inType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-    MFSetAttributeSize(inType.Get(), MF_MT_FRAME_SIZE, config_.width, config_.height);
-    MFSetAttributeRatio(inType.Get(), MF_MT_FRAME_RATE, config_.fpsNum, config_.fpsDen);
-    MFSetAttributeRatio(inType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-
-    hr = encoder_->SetInputType(inputStreamId_, inType.Get(), 0);
-    if (FAILED(hr)) {
-        return false;
-    }
-
     MFT_OUTPUT_STREAM_INFO streamInfo{};
     if (SUCCEEDED(encoder_->GetOutputStreamInfo(outputStreamId_, &streamInfo))) {
         outputProvidesSamples_ =
@@ -192,9 +213,132 @@ bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         outputBufferSize_ = streamInfo.cbSize > 0 ? streamInfo.cbSize : (config_.width * config_.height);
     }
 
-    encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+    hr = encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+    if (FAILED(hr)) {
+        LogLine("WARN", "MfHwEncoder: BEGIN_STREAMING failed on '%s' (0x%08X).",
+                name.c_str(), static_cast<unsigned>(hr));
+        encoder_.Reset();
+        eventGen_.Reset();
+        return false;
+    }
     encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+
+    LogLine("INFO", "MfHwEncoder: Initialized '%s' (async=%d, zeroCopyD3D=%d, %ux%u @ %u fps).",
+            name.c_str(), isAsyncMft_ ? 1 : 0, useD3dManager_ ? 1 : 0,
+            config_.width, config_.height, config_.fpsNum);
     return true;
+}
+
+bool MfHwEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
+    if (!device) {
+        return false;
+    }
+    config_ = config;
+    device_ = device;
+    device_->GetImmediateContext(&deviceContext_);
+    isAsyncMft_ = false;
+    useD3dManager_ = true;
+    pendingNeedInput_ = 0;
+
+    HRESULT hr = MFStartup(MF_VERSION, MFSTARTUP_LITE);
+    if (FAILED(hr)) {
+        LogLine("ERROR", "MfHwEncoder: MFStartup failed (0x%08X).", static_cast<unsigned>(hr));
+        return false;
+    }
+    mfStarted_ = true;
+
+    hr = MFCreateDXGIDeviceManager(&resetToken_, &dxgiManager_);
+    if (FAILED(hr) || FAILED(dxgiManager_->ResetDevice(device, resetToken_))) {
+        LogLine("ERROR", "MfHwEncoder: MFCreateDXGIDeviceManager failed.");
+        return false;
+    }
+
+    MFT_REGISTER_TYPE_INFO outTypeInfo{};
+    outTypeInfo.guidMajorType = MFMediaType_Video;
+    outTypeInfo.guidSubtype = CodecToMfSubtype(config_.codec);
+
+    auto tryList = [&](IMFActivate** activates, UINT32 count, bool allowD3d, bool allowStaging) -> bool {
+        if (!activates || count == 0) return false;
+        bool ok = false;
+        if (allowD3d) {
+            for (UINT32 i = 0; i < count && !ok; ++i) {
+                ok = TryInitializeCandidate(activates[i], true);
+            }
+        }
+        if (!ok && allowStaging) {
+            for (UINT32 i = 0; i < count && !ok; ++i) {
+                ok = TryInitializeCandidate(activates[i], false);
+            }
+        }
+        for (UINT32 i = 0; i < count; ++i) {
+            activates[i]->Release();
+        }
+        CoTaskMemFree(activates);
+        return ok;
+    };
+
+    // Pass 1: Prefer hardware MFT bound to the exact D3D11 adapter LUID (prevents Intel/NVIDIA mismatch on Optimus).
+    UINT64 adapterLuid = 0;
+    if (GetDeviceAdapterLuid(device, adapterLuid)) {
+        Microsoft::WRL::ComPtr<IMFAttributes> enumAttrs;
+        if (SUCCEEDED(MFCreateAttributes(&enumAttrs, 1)) && enumAttrs) {
+            enumAttrs->SetUINT64(MFT_ENUM_ADAPTER_LUID, adapterLuid);
+            IMFActivate** matched = nullptr;
+            UINT32 matchedCount = 0;
+            if (SUCCEEDED(MFTEnum2(MFT_CATEGORY_VIDEO_ENCODER,
+                                   MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
+                                   nullptr,
+                                   &outTypeInfo,
+                                   enumAttrs.Get(),
+                                   &matched,
+                                   &matchedCount)) &&
+                matchedCount > 0) {
+                if (tryList(matched, matchedCount, true, false)) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    // Pass 2: Enumerate all hardware MFTs on the system (zero-copy first, then cross-GPU staging fallback for Optimus).
+    IMFActivate** activates = nullptr;
+    UINT32 count = 0;
+    hr = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
+                   MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
+                   nullptr,
+                   &outTypeInfo,
+                   &activates,
+                   &count);
+    if (FAILED(hr) || count == 0 || !activates) {
+        LogLine("WARN", "MfHwEncoder: No hardware MFT found for codec %d.", static_cast<int>(config_.codec));
+        return false;
+    }
+
+    return tryList(activates, count, true, true);
+}
+
+bool MfHwEncoder::EnsureStagingTexture(ID3D11Texture2D* srcTex) {
+    if (!device_ || !srcTex) return false;
+    D3D11_TEXTURE2D_DESC srcDesc{};
+    srcTex->GetDesc(&srcDesc);
+    if (stagingTex_) {
+        D3D11_TEXTURE2D_DESC stDesc{};
+        stagingTex_->GetDesc(&stDesc);
+        if (stDesc.Width == srcDesc.Width && stDesc.Height == srcDesc.Height && stDesc.Format == srcDesc.Format) {
+            return true;
+        }
+        stagingTex_.Reset();
+    }
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = srcDesc.Width;
+    desc.Height = srcDesc.Height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = srcDesc.Format;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    return SUCCEEDED(device_->CreateTexture2D(&desc, nullptr, &stagingTex_)) && stagingTex_;
 }
 
 bool MfHwEncoder::ProcessAsyncEvents(std::vector<EncodedPacket>& outPackets,
@@ -202,6 +346,7 @@ bool MfHwEncoder::ProcessAsyncEvents(std::vector<EncodedPacket>& outPackets,
                                      bool waitForDrain) {
     if (!eventGen_) return false;
     int spin = 0;
+    const int maxSpin = waitForDrain ? 2048 : 256;
     while (true) {
         if (waitForNeedInput && pendingNeedInput_ > 0) {
             return true;
@@ -227,7 +372,7 @@ bool MfHwEncoder::ProcessAsyncEvents(std::vector<EncodedPacket>& outPackets,
         } else if (met == MEError) {
             return false;
         }
-        if (++spin > 256) {
+        if (++spin > maxSpin) {
             break;
         }
     }
@@ -241,14 +386,51 @@ bool MfHwEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
         return false;
     }
 
-    Microsoft::WRL::ComPtr<IMFMediaBuffer> dxgiBuffer;
-    HRESULT hr = MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D),
-                                           nv12Texture,
-                                           0,
-                                           FALSE,
-                                           &dxgiBuffer);
-    if (FAILED(hr)) {
-        return false;
+    Microsoft::WRL::ComPtr<IMFMediaBuffer> inputBuffer;
+    HRESULT hr = S_OK;
+    if (useD3dManager_) {
+        hr = MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D),
+                                       nv12Texture,
+                                       0,
+                                       FALSE,
+                                       &inputBuffer);
+        if (FAILED(hr)) {
+            return false;
+        }
+    } else {
+        // Cross-GPU Optimus fallback: copy NV12 from Intel capture GPU to system memory for NVIDIA MFT.
+        if (!deviceContext_ || !EnsureStagingTexture(nv12Texture)) {
+            return false;
+        }
+        deviceContext_->CopyResource(stagingTex_.Get(), nv12Texture);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(deviceContext_->Map(stagingTex_.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+            return false;
+        }
+        const uint32_t w = config_.width;
+        const uint32_t h = config_.height;
+        const uint32_t nv12Bytes = w * h + w * (h / 2u);
+        hr = MFCreateMemoryBuffer(nv12Bytes, &inputBuffer);
+        BYTE* dst = nullptr;
+        if (SUCCEEDED(hr) && SUCCEEDED(inputBuffer->Lock(&dst, nullptr, nullptr)) && dst) {
+            const auto* src = static_cast<const uint8_t*>(mapped.pData);
+            for (uint32_t row = 0; row < h; ++row) {
+                std::memcpy(dst + static_cast<size_t>(row) * w,
+                            src + static_cast<size_t>(row) * mapped.RowPitch, w);
+            }
+            BYTE* dstUv = dst + static_cast<size_t>(w) * h;
+            const uint8_t* srcUv = src + static_cast<size_t>(h) * mapped.RowPitch;
+            for (uint32_t row = 0; row < h / 2u; ++row) {
+                std::memcpy(dstUv + static_cast<size_t>(row) * w,
+                            srcUv + static_cast<size_t>(row) * mapped.RowPitch, w);
+            }
+            inputBuffer->Unlock();
+            inputBuffer->SetCurrentLength(nv12Bytes);
+        }
+        deviceContext_->Unmap(stagingTex_.Get(), 0);
+        if (FAILED(hr)) {
+            return false;
+        }
     }
 
     Microsoft::WRL::ComPtr<IMFSample> sample;
@@ -256,7 +438,7 @@ bool MfHwEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     if (FAILED(hr)) {
         return false;
     }
-    sample->AddBuffer(dxgiBuffer.Get());
+    sample->AddBuffer(inputBuffer.Get());
     sample->SetSampleTime(ptsUs * 10LL);
     const LONGLONG frameDur100ns =
         (10'000'000LL * static_cast<LONGLONG>(config_.fpsDen)) /
