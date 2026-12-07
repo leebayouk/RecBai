@@ -18,7 +18,9 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
+#include <cwchar>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -911,21 +913,21 @@ void StartSilentAutoUpdateCheck(UiState& st) {
             }
             PostUpdateStatus(st, L"Downloading RecBai v" + verW + L"...");
             std::string err;
-            if (DownloadAndInstallUpdate(info.downloadUrl, err)) {
-                if (st.engine.IsRecording()) {
-                    // User started recording while update was downloading; defer install until stop.
-                    {
-                        std::lock_guard<std::mutex> lock(st.updateMutex);
-                        st.pendingUpdateUrl = info.downloadUrl;
-                        st.pendingUpdateVersion = info.latestVersion;
-                    }
-                    PostUpdateStatus(st, L"Update v" + verW + L" ready \u2014 installs after recording stops.");
-                } else {
-                    PostUpdateStatus(st, L"Installing RecBai v" + verW + L" and restarting...");
-                    if (!st.shuttingDown.load(std::memory_order_acquire)) {
-                        PostMessageW(st.hwnd, kWmApplyUpdateExit, 0, 0);
-                    }
+            auto shouldAbort = [&st]() {
+                return st.shuttingDown.load(std::memory_order_acquire) || st.engine.IsRecording();
+            };
+            if (DownloadAndInstallUpdate(info.downloadUrl, err, shouldAbort)) {
+                PostUpdateStatus(st, L"Installing RecBai v" + verW + L" and restarting...");
+                if (!st.shuttingDown.load(std::memory_order_acquire)) {
+                    PostMessageW(st.hwnd, kWmApplyUpdateExit, 0, 0);
                 }
+            } else if (st.engine.IsRecording() && !st.shuttingDown.load(std::memory_order_acquire)) {
+                {
+                    std::lock_guard<std::mutex> lock(st.updateMutex);
+                    st.pendingUpdateUrl = info.downloadUrl;
+                    st.pendingUpdateVersion = info.latestVersion;
+                }
+                PostUpdateStatus(st, L"Update v" + verW + L" ready \u2014 installs after recording stops.");
             }
         }
         st.updateBusy.store(false, std::memory_order_release);
@@ -947,8 +949,11 @@ void ApplyPendingUpdateIfAny(UiState& st) {
     st.updateThread = std::thread([&st, url, ver]() {
         PostUpdateStatus(st, L"Installing RecBai v" + Utf8ToWide(ver) + L" and restarting...");
         std::string err;
-        if (DownloadAndInstallUpdate(url, err)) {
-            if (!st.shuttingDown.load(std::memory_order_acquire) && !st.engine.IsRecording()) {
+        auto shouldAbort = [&st]() {
+            return st.shuttingDown.load(std::memory_order_acquire) || st.engine.IsRecording();
+        };
+        if (DownloadAndInstallUpdate(url, err, shouldAbort)) {
+            if (!st.shuttingDown.load(std::memory_order_acquire)) {
                 PostMessageW(st.hwnd, kWmApplyUpdateExit, 0, 0);
             }
         }

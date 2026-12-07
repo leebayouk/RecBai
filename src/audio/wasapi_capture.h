@@ -47,8 +47,6 @@ public:
     uint64_t DroppedChunks() const noexcept { return dropped_.load(std::memory_order_relaxed); }
 
 private:
-    void CaptureLoop(bool loopback, std::wstring deviceId, ChunkCallback onChunk);
-
     AudioFormat format_{};
     std::atomic<bool> running_{false};
     std::atomic<bool> paused_{false};

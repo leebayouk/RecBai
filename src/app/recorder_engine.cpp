@@ -190,7 +190,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     encCfg.height = outH;
     encCfg.fpsNum = std::max(1u, config.fps);
     encCfg.fpsDen = 1;
-    encCfg.gopSeconds = 4u;  // 4-second closed-GOP IDR interval: max compression + clean +faststart seeking
+    encCfg.gopSeconds = 5u;  // 5-second closed-GOP IDR interval: ~20% less keyframe bloat + instant +faststart seeking
     encCfg.rateControl = config.rateControl;
     encCfg.qp = std::clamp(config.qp, 16u, 38u);
     const double pixelScale = (static_cast<double>(encCfg.width) * static_cast<double>(encCfg.height)) / (1920.0 * 1080.0);

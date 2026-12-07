@@ -98,7 +98,7 @@ bool HttpGetToBuffer(const std::wstring& url, std::vector<uint8_t>& outData, std
         return false;
     }
 
-    WinHttpSetTimeouts(session, 10000, 10000, 15000, 30000);
+    WinHttpSetTimeouts(session, 5000, 5000, 10000, 30000);
 
     WinHttpHandle connect(WinHttpConnect(session, comps.lpszHostName, comps.nPort, 0));
     if (!connect) {
@@ -255,7 +255,7 @@ UpdateInfo CheckForGithubUpdate() {
     return info;
 }
 
-bool DownloadAndInstallUpdate(const std::string& downloadUrl, std::string& outError) {
+bool DownloadAndInstallUpdate(const std::string& downloadUrl, std::string& outError, const std::function<bool()>& shouldAbort) {
     if (downloadUrl.empty()) {
         outError = "Empty download URL.";
         return false;
@@ -263,6 +263,11 @@ bool DownloadAndInstallUpdate(const std::string& downloadUrl, std::string& outEr
 
     std::vector<uint8_t> zipBytes;
     if (!HttpGetToBuffer(Utf8ToWide(downloadUrl), zipBytes, outError)) {
+        return false;
+    }
+
+    if (shouldAbort && shouldAbort()) {
+        outError = "Update deferred.";
         return false;
     }
 
@@ -321,7 +326,10 @@ bool DownloadAndInstallUpdate(const std::string& downloadUrl, std::string& outEr
             L"$ErrorActionPreference = 'Stop'\r\n"
             L"try {\r\n"
             L"  $p = Get-Process -Id " + std::to_wstring(pid) + L" -ErrorAction SilentlyContinue\r\n"
-            L"  if ($p) { $p.WaitForExit(30000) | Out-Null }\r\n"
+            L"  if ($p) {\r\n"
+            L"    $p.WaitForExit(30000) | Out-Null\r\n"
+            L"    if (-not $p.HasExited) { exit 1 }\r\n"
+            L"  }\r\n"
             L"} catch {}\r\n"
             L"Start-Sleep -Milliseconds 400\r\n"
             L"Expand-Archive -LiteralPath '" + escapePsSingle(zipPath) +
@@ -343,6 +351,10 @@ bool DownloadAndInstallUpdate(const std::string& downloadUrl, std::string& outEr
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi{};
 
+    if (shouldAbort && shouldAbort()) {
+        outError = "Update deferred.";
+        return false;
+    }
     if (!CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, FALSE,
                         CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
         outError = "Failed to launch updater helper.";

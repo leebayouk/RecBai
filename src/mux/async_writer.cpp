@@ -92,9 +92,9 @@ struct AudioTrackState {
             const int64_t targetBps =
                 static_cast<int64_t>(std::clamp(bitrateKbps, 32u, 320u)) * 1000LL;
             ctx->bit_rate = isOpus ? std::min<int64_t>(targetBps, 128000LL) : targetBps;
-            if (!isOpus) {
-                ctx->rc_max_rate = (targetBps * 115LL) / 100LL;
-                ctx->rc_buffer_size = static_cast<int>(targetBps);
+            if (isOpus) {
+                av_opt_set(ctx->priv_data, "vbr", "on", 0);
+                av_opt_set(ctx->priv_data, "application", "audio", 0);
             }
             ctx->time_base = AVRational{1, ctx->sample_rate};
             if (fmtCtx->oformat->flags & AVFMT_GLOBALHEADER) {
@@ -554,6 +554,5 @@ bool AsyncWriter::PushMicAudio(AudioChunk&& chunk) {
     return true;
 }
 
-void AsyncWriter::WriterLoop() {}
 
 }  // namespace fr

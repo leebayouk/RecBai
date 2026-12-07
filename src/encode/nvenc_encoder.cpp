@@ -120,13 +120,13 @@ bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) 
     } else if (config_.rateControl == RateControlMode::CQP) {
         encCfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CONSTQP;
         if (config_.codec == VideoCodec::HEVC) {
-            encCfg.rcParams.constQP.qpIntra = std::max(15u, qp - 1u);
-            encCfg.rcParams.constQP.qpInterP = std::min(40u, qp + 2u);
-            encCfg.rcParams.constQP.qpInterB = std::min(42u, qp + 3u);
+            encCfg.rcParams.constQP.qpIntra = std::max(16u, qp);
+            encCfg.rcParams.constQP.qpInterP = std::min(42u, qp + 3u);
+            encCfg.rcParams.constQP.qpInterB = std::min(44u, qp + 4u);
         } else {
-            encCfg.rcParams.constQP.qpIntra = (qp > 16u) ? (qp - 2u) : 14u;
-            encCfg.rcParams.constQP.qpInterP = qp;
-            encCfg.rcParams.constQP.qpInterB = std::min(38u, qp + 1u);
+            encCfg.rcParams.constQP.qpIntra = std::max(15u, qp - 1u);
+            encCfg.rcParams.constQP.qpInterP = std::min(40u, qp + 1u);
+            encCfg.rcParams.constQP.qpInterB = std::min(42u, qp + 3u);
         }
     } else {
         encCfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_VBR;

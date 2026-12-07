@@ -394,8 +394,8 @@ CaptureResult DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFr
     }
     const int64_t nowUs = NowMicroseconds();
     if (noDesktopChange && !noMouseChange) {
-        // Static desktop/browser where only the cursor moved: cap cursor-only frames to ~24 FPS to keep files tiny.
-        if (lastMouseOnlyUs_ > 0 && (nowUs - lastMouseOnlyUs_) < 41'667LL) {
+        // Static desktop/browser where only the cursor moved: cap cursor-only frames to ~20 FPS to keep files tiny.
+        if (lastMouseOnlyUs_ > 0 && (nowUs - lastMouseOnlyUs_) < 50'000LL) {
             ReleaseFrame();
             return CaptureResult::Timeout;
         }

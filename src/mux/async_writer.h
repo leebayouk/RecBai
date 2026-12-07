@@ -48,8 +48,6 @@ public:
     }
 
 private:
-    void WriterLoop();
-
     WriterConfig config_{};
     SpscQueue<EncodedPacket> videoQueue_;
     SpscQueue<AudioChunk> audioQueue_;
