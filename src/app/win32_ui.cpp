@@ -597,17 +597,19 @@ LRESULT CALLBACK WhatsNewWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             st = static_cast<UiState*>(cs->lpCreateParams);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
             const UINT dpi = st ? st->dpi : 96u;
+            const int curW = (cs && cs->cx > 0) ? cs->cx : S(kWhatsNewWidth, dpi);
+            const int curH = (cs && cs->cy > 0) ? cs->cy : S(kWhatsNewHeight, dpi);
             ApplyDarkTitleBarAndMica(hwnd);
             if (st) {
-                st->whatsNewUsesDwmCorners = ApplyWindowRounding(hwnd, S(kWhatsNewWidth, dpi), S(kWhatsNewHeight, dpi), dpi);
+                st->whatsNewUsesDwmCorners = ApplyWindowRounding(hwnd, curW, curH, dpi);
             } else {
-                ApplyWindowRounding(hwnd, S(kWhatsNewWidth, dpi), S(kWhatsNewHeight, dpi), dpi);
+                ApplyWindowRounding(hwnd, curW, curH, dpi);
             }
 
             HWND okBtn = CreateWindowExW(
                 0, L"BUTTON", L"Got It",
                 WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
-                S(kWhatsNewWidth - 104, dpi), S(kWhatsNewHeight - 44, dpi), S(86, dpi), S(30, dpi), hwnd,
+                curW - S(104, dpi), curH - S(44, dpi), S(86, dpi), S(30, dpi), hwnd,
                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdWhatsNewCloseBtn)),
                 cs->hInstance, nullptr);
             if (st && st->font) {
@@ -755,7 +757,16 @@ void ShowWhatsNewWindow(UiState& st) {
     }
 
     const int ww = S(kWhatsNewWidth, st.dpi);
-    const int wh = S(kWhatsNewHeight, st.dpi);
+    int wh = S(kWhatsNewHeight, st.dpi);
+    if (HDC measureDc = GetDC(st.hwnd)) {
+        HGDIOBJ oldF = st.smallFont ? SelectObject(measureDc, st.smallFont) : nullptr;
+        RECT calcRc{0, 0, ww - S(64, st.dpi), 0};
+        DrawTextW(measureDc, kWhatsNewNotes, -1, &calcRc, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+        if (oldF) SelectObject(measureDc, oldF);
+        ReleaseDC(st.hwnd, measureDc);
+        const int neededH = S(76, st.dpi) + (calcRc.bottom - calcRc.top) + S(16, st.dpi) + S(58, st.dpi);
+        wh = std::clamp(neededH, S(220, st.dpi), S(540, st.dpi));
+    }
     RECT pr{};
     GetWindowRect(st.hwnd, &pr);
     const int x = pr.left + ((pr.right - pr.left) - ww) / 2;

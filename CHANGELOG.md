@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.0.45
+- Auto-sized the **What's New** popup height to fit the release notes cleanly without empty space.
+
 ## v1.0.44
 - Removed the unused **10-Bit HEVC** and **Split Audio (MKV)** options from the More panel and tightened the panel height.
 
