@@ -3477,12 +3477,12 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     st->settings.preferredGpuIndex = static_cast<int>(sel.adapterIndex);
                     UpdateGpuPillDisplay(*st);
                     SaveAppSettings(st->settings);
-                    const std::wstring msg = L"Encoder GPU switched to " + sel.name + L" (" +
-                                             VendorEncoderTag(sel.vendor) + L").";
-                    SetWindowTextW(st->statusLabel, msg.c_str());
+                    const std::wstring gpuMsg = L"Encoder GPU switched to " + sel.name + L" (" +
+                                                VendorEncoderTag(sel.vendor) + L").";
+                    SetWindowTextW(st->statusLabel, gpuMsg.c_str());
                 } else if (st->gpus.size() == 1) {
-                    const std::wstring msg = L"Single GPU detected: " + st->gpus[0].name + L".";
-                    SetWindowTextW(st->statusLabel, msg.c_str());
+                    const std::wstring gpuMsg = L"Single GPU detected: " + st->gpus[0].name + L".";
+                    SetWindowTextW(st->statusLabel, gpuMsg.c_str());
                 }
                 return 0;
             } else if (id == kIdUpdateBtn && code == BN_CLICKED) {
@@ -3544,8 +3544,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     gp.qualityPercent = st->settings.qualityPercent;
                     gp.autoStopMode = st->settings.autoStopMode;
                     SaveGameProfile(targetExe, gp);
-                    const std::wstring msg = L"Saved Auto-Profile for " + targetExe + L" in recbai.ini.";
-                    SetWindowTextW(st->statusLabel, msg.c_str());
+                    const std::wstring profMsg = L"Saved Auto-Profile for " + targetExe + L" in recbai.ini.";
+                    SetWindowTextW(st->statusLabel, profMsg.c_str());
                 }
             } else if (id == kIdVideoQualCombo && code == CBN_SELCHANGE) {
                 const int preset = static_cast<int>(SendMessageW(st->videoQualCombo, CB_GETCURSEL, 0, 0));
