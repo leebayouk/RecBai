@@ -132,6 +132,7 @@ struct UiState {
     bool handlingDpiChange = false;
     bool usesDwmCorners = false;
     bool aboutUsesDwmCorners = false;
+    bool whatsNewUsesDwmCorners = false;
     int logicalW = 528;
     int clientW = 528;
     int clientH = kSimpleHeight;
@@ -174,6 +175,7 @@ struct UiState {
     HICON logoIcon = nullptr;
     HICON logoIconLarge = nullptr;
     HWND aboutHwnd = nullptr;
+    HWND whatsNewHwnd = nullptr;
 
     // Simple Mode controls
     HWND modeCombo = nullptr;
@@ -343,9 +345,16 @@ bool EndsWithInsensitiveW(const std::wstring& s, const wchar_t* suffix) {
     return _wcsicmp(s.c_str() + (s.size() - len), suffix) == 0;
 }
 
-constexpr int kAboutWidth = 500;
-constexpr int kAboutHeight = 504;
+constexpr int kAboutWidth = 516;
+constexpr int kAboutHeight = 524;
 constexpr int kIdAboutCloseBtn = 201;
+constexpr int kIdAboutWhatsNewBtn = 202;
+
+constexpr int kWhatsNewWidth = 520;
+constexpr int kWhatsNewHeight = 440;
+constexpr int kIdWhatsNewCloseBtn = 203;
+
+void ShowWhatsNewWindow(UiState& st);
 
 LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto* st = reinterpret_cast<UiState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -362,6 +371,12 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 ApplyWindowRounding(hwnd, S(kAboutWidth, dpi), S(kAboutHeight, dpi), dpi);
             }
 
+            HWND whatsNewBtn = CreateWindowExW(
+                0, L"BUTTON", L"What's New",
+                WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
+                S(kAboutWidth - 208, dpi), S(kAboutHeight - 44, dpi), S(96, dpi), S(30, dpi), hwnd,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdAboutWhatsNewBtn)),
+                cs->hInstance, nullptr);
             HWND closeBtn = CreateWindowExW(
                 0, L"BUTTON", L"Close",
                 WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
@@ -369,6 +384,7 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdAboutCloseBtn)),
                 cs->hInstance, nullptr);
             if (st && st->font) {
+                SendMessageW(whatsNewBtn, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
                 SendMessageW(closeBtn, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
             }
             return 0;
@@ -393,6 +409,10 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 DestroyWindow(hwnd);
                 return 0;
             }
+            if (LOWORD(wParam) == kIdAboutWhatsNewBtn && HIWORD(wParam) == BN_CLICKED && st) {
+                ShowWhatsNewWindow(*st);
+                return 0;
+            }
             break;
         }
         case WM_DRAWITEM: {
@@ -401,13 +421,20 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 HDC hdc = dis->hDC;
                 const RECT& rc = dis->rcItem;
                 const bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+                const bool isPrimary = (dis->CtlID == kIdAboutCloseBtn);
+                const COLORREF fill = isPrimary
+                                          ? (pressed ? kColSurface : kColAccentBlue)
+                                          : (pressed ? kColSurface : kColBtnBg);
+                const COLORREF border = isPrimary ? kColAccentBlue : kColBtnBorder;
                 FillRect(hdc, &rc, st->bgBrush);
-                DrawRoundedRect(hdc, rc, S(8, st->dpi), pressed ? kColSurface : kColAccentBlue, kColAccentBlue);
+                DrawRoundedRect(hdc, rc, S(8, st->dpi), fill, border);
                 SetBkMode(hdc, TRANSPARENT);
                 SetTextColor(hdc, kColText);
-                HGDIOBJ oldF = SelectObject(hdc, st->boldFont ? st->boldFont : st->font);
+                HGDIOBJ oldF = SelectObject(hdc, isPrimary ? (st->boldFont ? st->boldFont : st->font) : st->font);
+                wchar_t btnText[64]{};
+                GetWindowTextW(dis->hwndItem, btnText, 64);
                 RECT txtRc = rc;
-                DrawTextW(hdc, L"Close", -1, &txtRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                DrawTextW(hdc, btnText, -1, &txtRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                 SelectObject(hdc, oldF);
                 return TRUE;
             }
@@ -492,18 +519,18 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             RECT hBody{d(32), d(190), cw - d(32), ch - d(66)};
             DrawTextW(
                 hdc,
-                L"\u2022 Pure C++20 & Native Win32 \u2014 zero Electron/WebView bloat, 0% idle CPU, and cached Dark Mica rendering.\n"
-                L"\u2022 Zero-Copy Direct3D 11 Pipeline \u2014 DXGI Desktop Duplication & WGC keep frames in GPU VRAM with hardware BGRA\u2192NV12 scaling.\n"
-                L"\u2022 Direct GPU Encoding \u2014 AMD AMF (CQP + VBAQ + 4-Ref), NVIDIA NVENC (Spatial & Temporal AQ), and HW MFT for HEVC/H.264/AV1.\n"
-                L"\u2022 Smooth 60 FPS Pacing & Cursor \u2014 1 ms recording timer, VSync-aware frame pacing, and cached hardware cursor compositing.\n"
+                L"\u2022 Pure C++20 & Native Win32 \u2014 zero Electron/WebView bloat, 0% idle CPU, Per-Monitor DPI v2, and native DWM Dark Mica.\n"
+                L"\u2022 Zero-Copy Direct3D 11 Pipeline \u2014 DXGI Desktop Duplication & WGC keep frames in GPU VRAM with hardware BGRA\u2192NV12/P010 scaling.\n"
+                L"\u2022 Direct GPU Encoding \u2014 NVIDIA NVENC (Direct + Optimus Cross-GPU), AMD AMF (8-surface pool), and Intel QSV/MFT for HEVC/H.264/AV1.\n"
+                L"\u2022 High-FPS Pacing & GPU Cursor \u2014 30\u2013165 FPS with adaptive low-latency presets, 1 ms timer, and pure-GPU cursor compositing.\n"
                 L"\u2022 Real-Time Audio & Clean Mic \u2014 WASAPI game loopback + mic mixer with noise gate, auto-leveler, soft-limiter, and live VU meters.\n"
-                L"\u2022 Fast-Seek MP4/MKV & Custom Hotkeys \u2014 4s closed-GOP +faststart MP4, Opus MKV, Auto-Stop limits, and click-to-bind hotkeys.",
+                L"\u2022 Fast-Seek MP4/MKV & Hotkeys \u2014 5s closed-GOP +faststart MP4, Opus/Split-Audio MKV, Discord Auto-Stop, F11/F12 hotkeys, and GitHub auto-updater.",
                 -1, &hBody, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
 
-            // Footer note aligned dead-center with the Close button
+            // Footer note aligned dead-center with the What's New & Close buttons
             SelectObject(hdc, st->smallFont);
             SetTextColor(hdc, kColMuted);
-            RECT footRc{d(20), ch - d(44), cw - d(116), ch - d(14)};
+            RECT footRc{d(20), ch - d(44), cw - d(216), ch - d(14)};
             DrawTextW(hdc, L"Built together by leebayouk & Gemini", -1, &footRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
             SelectObject(hdc, oldFont);
@@ -561,6 +588,188 @@ void ShowAboutWindow(UiState& st) {
         st.hwnd, nullptr, hInst, &st);
     if (st.aboutHwnd) {
         SetForegroundWindow(st.aboutHwnd);
+    }
+}
+
+LRESULT CALLBACK WhatsNewWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* st = reinterpret_cast<UiState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (msg) {
+        case WM_CREATE: {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+            st = static_cast<UiState*>(cs->lpCreateParams);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
+            const UINT dpi = st ? st->dpi : 96u;
+            ApplyDarkTitleBarAndMica(hwnd);
+            if (st) {
+                st->whatsNewUsesDwmCorners = ApplyWindowRounding(hwnd, S(kWhatsNewWidth, dpi), S(kWhatsNewHeight, dpi), dpi);
+            } else {
+                ApplyWindowRounding(hwnd, S(kWhatsNewWidth, dpi), S(kWhatsNewHeight, dpi), dpi);
+            }
+
+            HWND okBtn = CreateWindowExW(
+                0, L"BUTTON", L"Got It",
+                WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
+                S(kWhatsNewWidth - 104, dpi), S(kWhatsNewHeight - 44, dpi), S(86, dpi), S(30, dpi), hwnd,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdWhatsNewCloseBtn)),
+                cs->hInstance, nullptr);
+            if (st && st->font) {
+                SendMessageW(okBtn, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
+            }
+            return 0;
+        }
+        case WM_NCHITTEST: {
+            POINT pt{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+            ScreenToClient(hwnd, &pt);
+            if (pt.y >= 0 && pt.y < S(56, st ? st->dpi : 96u)) {
+                return HTCAPTION;
+            }
+            return HTCLIENT;
+        }
+        case WM_KEYDOWN: {
+            if (wParam == VK_ESCAPE || wParam == VK_RETURN) {
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            break;
+        }
+        case WM_COMMAND: {
+            if (LOWORD(wParam) == kIdWhatsNewCloseBtn && HIWORD(wParam) == BN_CLICKED) {
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            break;
+        }
+        case WM_DRAWITEM: {
+            auto* dis = reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
+            if (dis && st) {
+                HDC hdc = dis->hDC;
+                const RECT& rc = dis->rcItem;
+                const bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+                FillRect(hdc, &rc, st->bgBrush);
+                DrawRoundedRect(hdc, rc, S(8, st->dpi), pressed ? kColSurface : kColAccentBlue, kColAccentBlue);
+                SetBkMode(hdc, TRANSPARENT);
+                SetTextColor(hdc, kColText);
+                HGDIOBJ oldF = SelectObject(hdc, st->boldFont ? st->boldFont : st->font);
+                RECT txtRc = rc;
+                DrawTextW(hdc, L"Got It", -1, &txtRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                SelectObject(hdc, oldF);
+                return TRUE;
+            }
+            break;
+        }
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            if (!st) break;
+            PAINTSTRUCT ps{};
+            HDC hdcScreen = BeginPaint(hwnd, &ps);
+            RECT cr{};
+            GetClientRect(hwnd, &cr);
+            const int cw = cr.right - cr.left;
+            const int ch = cr.bottom - cr.top;
+
+            HDC hdc = CreateCompatibleDC(hdcScreen);
+            HBITMAP bmp = CreateCompatibleBitmap(hdcScreen, cw, ch);
+            HGDIOBJ oldBmp = SelectObject(hdc, bmp);
+
+            FillRect(hdc, &cr, st->bgBrush);
+            SetBkMode(hdc, TRANSPARENT);
+
+            const UINT dpi = st->dpi;
+            auto d = [dpi](int v) noexcept { return S(v, dpi); };
+
+            if (!st->whatsNewUsesDwmCorners) {
+                HPEN bPen = CreatePen(PS_SOLID, 1, kColCardBorder);
+                HGDIOBJ oldBr = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                HGDIOBJ oldPn = SelectObject(hdc, bPen);
+                RoundRect(hdc, 0, 0, cw, ch, d(kWindowRadius), d(kWindowRadius));
+                SelectObject(hdc, oldBr);
+                SelectObject(hdc, oldPn);
+                DeleteObject(bPen);
+            }
+
+            if (st->logoIconLarge) {
+                DrawIconEx(hdc, d(20), d(16), st->logoIconLarge, d(32), d(32), 0, nullptr, DI_NORMAL);
+            }
+            HGDIOBJ oldFont = SelectObject(hdc, st->brandFont);
+            SetTextColor(hdc, kColText);
+            const std::wstring titleStr = L"What's New in RecBai v" + Utf8ToWide(kAppVersion);
+            RECT titleRc{d(62), d(14), cw - d(20), d(38)};
+            DrawTextW(hdc, titleStr.c_str(), -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+            SelectObject(hdc, st->smallFont);
+            SetTextColor(hdc, kColMuted);
+            RECT subRc{d(62), d(36), cw - d(20), d(54)};
+            DrawTextW(hdc, L"Latest patches, encoder upgrades, and fixes", -1, &subRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+            RECT cardRc{d(18), d(64), cw - d(18), ch - d(58)};
+            DrawRoundedRect(hdc, cardRc, d(12), kColCard, kColCardBorder);
+
+            SelectObject(hdc, st->smallFont);
+            SetTextColor(hdc, kColText);
+            RECT bodyRc{d(32), d(76), cw - d(32), ch - d(68)};
+            DrawTextW(hdc, kWhatsNewNotes, -1, &bodyRc, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+
+            SelectObject(hdc, st->smallFont);
+            SetTextColor(hdc, kColMuted);
+            RECT footRc{d(20), ch - d(44), cw - d(116), ch - d(14)};
+            DrawTextW(hdc, L"View anytime via Logo \u2192 What's New", -1, &footRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+            SelectObject(hdc, oldFont);
+            BitBlt(hdcScreen, 0, 0, cw, ch, hdc, 0, 0, SRCCOPY);
+            SelectObject(hdc, oldBmp);
+            DeleteObject(bmp);
+            DeleteDC(hdc);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_DESTROY: {
+            if (st && st->whatsNewHwnd == hwnd) {
+                st->whatsNewHwnd = nullptr;
+            }
+            return 0;
+        }
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+void ShowWhatsNewWindow(UiState& st) {
+    if (st.whatsNewHwnd && IsWindow(st.whatsNewHwnd)) {
+        SetForegroundWindow(st.whatsNewHwnd);
+        return;
+    }
+
+    static bool classRegistered = false;
+    constexpr wchar_t kWhatsNewClass[] = L"RecBaiWhatsNewWindow";
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    if (!classRegistered) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = WhatsNewWndProc;
+        wc.hInstance = hInst;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.lpszClassName = kWhatsNewClass;
+        wc.hIcon = st.logoIconLarge;
+        wc.hIconSm = st.logoIcon;
+        if (RegisterClassExW(&wc)) {
+            classRegistered = true;
+        }
+    }
+
+    const int ww = S(kWhatsNewWidth, st.dpi);
+    const int wh = S(kWhatsNewHeight, st.dpi);
+    RECT pr{};
+    GetWindowRect(st.hwnd, &pr);
+    const int x = pr.left + ((pr.right - pr.left) - ww) / 2;
+    const int y = pr.top + ((pr.bottom - pr.top) - wh) / 2;
+
+    st.whatsNewHwnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW, kWhatsNewClass, L"What's New in RecBai",
+        WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
+        x, y, ww, wh,
+        st.hwnd, nullptr, hInst, &st);
+    if (st.whatsNewHwnd) {
+        SetForegroundWindow(st.whatsNewHwnd);
     }
 }
 
@@ -2707,6 +2916,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 if (st->timerFont) DeleteObject(st->timerFont);
                 if (st->smallFont) DeleteObject(st->smallFont);
                 if (st->aboutHwnd && IsWindow(st->aboutHwnd)) DestroyWindow(st->aboutHwnd);
+                if (st->whatsNewHwnd && IsWindow(st->whatsNewHwnd)) DestroyWindow(st->whatsNewHwnd);
                 if (st->logoIcon) DestroyIcon(st->logoIcon);
                 if (st->logoIconLarge) DestroyIcon(st->logoIconLarge);
                 if (st->trayIconRec) DestroyIcon(st->trayIconRec);
@@ -2771,6 +2981,12 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow, bool startMinimized) {
     } else {
         ShowWindow(hwnd, nCmdShow);
         UpdateWindow(hwnd);
+        const std::wstring curVer = Utf8ToWide(kAppVersion);
+        if (state.settings.lastSeenVersion != curVer) {
+            state.settings.lastSeenVersion = curVer;
+            SaveAppSettings(state.settings);
+            ShowWhatsNewWindow(state);
+        }
     }
 
     MSG msg{};

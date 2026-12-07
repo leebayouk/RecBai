@@ -1,78 +1,55 @@
-<div align="center">
-
 # RecBai
 
-### Sharp Recordings. Tiny Files. Zero Lag.
-
-**An ultra-lightweight native Windows 10/11 screen & game recorder powered directly by your GPU.**
-
-![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64)-0078D6?style=flat-square&logo=windows)
-![Language](https://img.shields.io/badge/Built%20With-C%2B%2B20%20%26%20Win32-68217A?style=flat-square)
-![GPU](https://img.shields.io/badge/GPU-AMD%20AMF%20%7C%20NVIDIA%20NVENC-10B981?style=flat-square)
-![License](https://img.shields.io/badge/License-MIT-3B82F6?style=flat-square)
-![Release](https://img.shields.io/github/v/release/leebayouk/RecBai?style=flat-square&label=Latest%20Release&color=8B5CF6)
-
-[Download Latest Release](../../releases/latest) · [Quick Start](#quick-start) · [Features](#features) · [Build from Source](#building-from-source)
-
-<br>
-
-<img src="assets/preview.png" alt="RecBai Dark Mica UI Preview" width="540">
-
-</div>
-
-> **Latest Release — [v1.0.30](../../releases/latest):**
-> Restores ultra-small **Constant QP (CQP) + True VFR Idle Saving** (tiny files while browsing/idle, full sharpness in games), plus **pre-allocated AMF surface pooling**, **pure-GPU D3D11 shader cursor compositing**, **cached GPU input views**, **10-Bit HEVC (`P010`)**, **Split Audio (MKV)**, **Audio Output & Mic device pickers**, **one-click Copy Clip** for Discord, **red/amber tray status badges**, and **custom click-to-bind hotkeys** (`F11` / `F12` defaults).
-
----
-
-## Why RecBai?
-
-Most screen recorders are bloated, confusing to configure, or drop your game FPS. **RecBai** is built from scratch in pure **C++20 & Native Win32** (no Electron, no WebView, no heavy frameworks) so you can open it, click **Start Recording**, and get crisp, tiny videos with practically zero performance impact.
-
-- **Crisp Quality, Tiny File Sizes** — Defaults to **80% Quality • HEVC • MP4** with **Constant QP (CQP)**, **True VFR idle skipping**, **4 reference frames**, **full quarter-pixel motion search**, and **VBAQ**—so static/browsing screens take almost zero space while games stay razor sharp.
-- **0% Idle CPU & Zero-Copy GPU Pipeline** — Frames stay in GPU VRAM with pre-allocated AMF surface pools, cached video processor views, and pure-GPU cursor blending so games stay rock-solid.
-- **Beginner-Friendly by Default** — Clean one-click layout with an intuitive **10%–100% Quality** slider (independently decoupled from Size & FPS), one-click **Copy** for Discord, and an expandable **More ▾** panel.
-- **Instant, Glitch-Free Seeking** — Standard `+faststart` MP4 files with 4-second closed-GOP IDR keyframes play and scrub smoothly in Windows Media Player, VLC, Discord, CapCut, and Premiere.
-
----
+Ultra-lightweight native Windows 10/11 screen and game recorder written in C++20 and Win32. Designed for zero-copy GPU capture, tiny sharp recordings, 0% idle CPU overhead, and simple one-click controls.
 
 ## Features
 
-| Feature | What It Does |
-| :--- | :--- |
-| **3 Capture Modes** | **Entire Screen**, **Active Game (Auto)** (no game injection), and **Specific Window**—with pure-GPU shader cursor compositing. |
-| **Direct GPU Encoding** | Hardware **AMD AMF** (CQP + VBAQ + 4 Reference Frames + Auto B-Frames + optional 10-Bit HEVC), **NVIDIA NVENC** (Spatial + Temporal AQ + 10-Bit HEVC), and Windows Hardware MFT supporting **HEVC**, **H.264**, and **AV1**. |
-| **Flexible Resolution & FPS** | Capture at **Native**, **1080p**, **900p Tiny**, **720p**, or **480p** across **30 / 48 / 60 / 75 / 90 / 120 FPS**. |
-| **Audio Mixer, Device Pickers & Split MKV** | Choose any Windows **Output** & **Mic** device, record `96k` AAC (MP4) or compact **Opus** (MKV) with optional **Split Audio (MKV)** (Game Track 1 + Mic Track 2), live **0–150%** volume sliders, real-time VU meters, and **Clean Mic** DSP. |
-| **Custom Hotkeys & One-Click Copy** | Click **Rec Key** or **Pause Key** in **More ▾** to bind any key or `Ctrl`/`Alt`/`Shift` combo (defaults: **`F11`** / **`F12`**), and click **Copy** after recording to paste straight into Discord (`Ctrl+V`). |
-| **Auto-Stop Limits** | Automatically stop recording by time (**30 / 60 / 90 / 120 sec**) or Discord file size (**20 MB / 25 MB / 50 MB / 100 MB / 1 GB**). |
-| **Modern Dark Mica UI** | Sleek rounded dark window on Windows 10 & 11, red/amber tray status icon, silent-to-recording chimes, **Hide on Record**, **Start with Windows**, and silent GitHub auto-updates. |
-
----
+- **Pure C++20 & Native Win32 UI:** No Electron or WebView bloat. Dark Mica interface with native Windows 11 DWM rounded corners, horizontal resizing, and full Per-Monitor DPI v2 scaling for dual-monitor setups.
+- **Zero-Copy Direct3D 11 Capture:**
+  - **Entire Screen:** DXGI Desktop Duplication with pure-GPU alpha-blended cursor compositing and idle cursor-only frame throttling.
+  - **Active Game (Auto):** Automatically tracks borderless/windowed games via Windows.Graphics.Capture (WGC) and switches to DXGI Desktop Duplication for exclusive fullscreen.
+  - **Specific Window:** Captures any selected window via WGC with clean content-size cropping.
+- **Direct Hardware GPU Encoding (HEVC, H.264, AV1):**
+  - **NVIDIA NVENC:** Zero-copy D3D11 on desktops and pipelined 2-slot cross-GPU staging on Optimus laptops, adaptive P3/P4/P5 presets, single-pass CQP, Spatial AQ, 10-bit HEVC, and RTX 40/50 AV1.
+  - **AMD AMF:** Pre-allocated 8-surface DX11 ring pool, adaptive 120–165 FPS low-latency speed presets, VBAQ, 4-ref frames, 10-bit HEVC, and RX 7000/9000 AV1.
+  - **Intel QSV / Media Foundation MFT:** Hardware MFT fallback with adapter LUID matching.
+  - **Header GPU Switcher:** Click the GPU pill in the header to switch encoder GPUs on multi-GPU / hybrid laptops.
+- **30 to 165 FPS Support:** Select `30`, `48`, `60`, `75`, `90`, `120`, `144`, or `165` FPS with 1 ms recording timer resolution and VSync-aware pacing.
+- **Compact High-Quality Output:**
+  - Bandicam-style 10%–100% quality slider (default `80%` / `QP 21`) with 5-second closed-GOP IDR intervals and `+faststart` MP4 or Opus MKV.
+  - **Auto-Stop Presets:** Time limits (`30s`–`120s`) and Discord file-size targets (`20 MB`, `25 MB`, `50 MB`, `100 MB`, `1 GB`).
+  - **One-Click Copy:** Copy the last saved recording directly to the Windows clipboard (`Ctrl+V` into Discord or Explorer).
+- **Real-Time Audio Mixer & Clean Mic DSP:**
+  - WASAPI system loopback + microphone capture with independent volume sliders (`0%`–`150%`) and live VU meters.
+  - Built-in **Clean Mic** noise gate, auto-leveler (AGC), and soft limiter.
+  - Optional **Split Audio (MKV)** writes Game Audio and Microphone as separate tracks.
+- **Reliable Global Hotkeys:** Defaults to `F11` (Start/Stop) and `F12` (Pause/Resume) with `MOD_NOREPEAT` and a low-level keyboard hook fallback so `F12` works reliably even when reserved by Windows. Click either hotkey button in **More** to rebind.
+- **Built-In GitHub Auto-Updater & What's New:** Checks GitHub Releases automatically on launch or manually via the header **Update** button, and displays a **What's New** summary once after each update (also available via Logo -> What's New).
 
 ## Quick Start
 
-1. Download **`RecBai-win64.zip`** from the **[Latest Release](../../releases/latest)** page.
-2. Extract the folder anywhere and double-click **`RecBai.exe`**.
-3. Click **● Start Recording** (or press **`F11`**).
-4. Click **Copy** to paste your clip directly into Discord (`Ctrl+V`), or **Videos** to open **`Videos\RecBai`**.
+1. Download the latest `RecBai-win64.zip` from [GitHub Releases](https://github.com/leebayouk/RecBai/releases/latest).
+2. Extract to any folder and run `RecBai.exe`.
+3. Press `F11` to start/stop recording and `F12` to pause/resume. Recordings save automatically to `Videos\RecBai`.
 
-### Default Hotkeys *(click to bind any custom key or combo in More ▾)*
+## System Requirements
 
-| Action | Default Key |
-| :--- | :--- |
-| **Start / Stop Recording** | `F11` |
-| **Pause / Resume** | `F12` |
-
----
+- Windows 10 (1903+) or Windows 11 (x64)
+- Direct3D 11 GPU with hardware video encoder (NVIDIA NVENC, AMD VCE/VCN, or Intel Quick Sync)
 
 ## Building from Source
 
-- **GitHub Actions (Recommended):** Push a version tag (e.g. `v1.0.30`) and `.github/workflows/release.yml` automatically compiles `RecBai.exe` with FFmpeg + AMD AMF and publishes `RecBai-win64.zip`.
-- **Local Build (Windows 10/11 x64 + Visual Studio + CMake + vcpkg):** Run **`build.bat`** or configure with `-DFR_USE_FFMPEG=ON`.
+Requires Visual Studio 2022 (MSVC x64), CMake 3.24+, FFmpeg dev libraries, AMD AMF headers, and NVIDIA Video Codec SDK headers (automated in `.github/workflows/release.yml`):
 
----
+```powershell
+cmake -S . -B build -A x64 `
+  -DFR_USE_FFMPEG=ON `
+  -DCMAKE_PREFIX_PATH="path/to/ffmpeg" `
+  -DAMF_SDK_DIR="path/to/AMF/amf/public/include" `
+  -DNVENC_SDK_DIR="path/to/nv-codec-headers/include/ffnvcodec"
+cmake --build build --config Release --parallel
+```
 
-## License
+## Changelog
 
-Released under the **[MIT License](LICENSE)**.
+See [CHANGELOG.md](CHANGELOG.md) for full release notes.

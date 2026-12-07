@@ -149,6 +149,10 @@ AppSettings LoadAppSettings() {
     if (s.outputDir.empty()) {
         s.outputDir = GetDefaultVideosDir();
     }
+
+    wchar_t verBuf[64]{};
+    GetPrivateProfileStringW(kSec, L"LastSeenVersion", L"", verBuf, 64, ini.c_str());
+    s.lastSeenVersion = verBuf;
     return s;
 }
 
@@ -196,6 +200,7 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"PreferredGpuIndex", s.preferredGpuIndex, ini);
     WriteInt(kSec, L"WindowWidth", s.windowWidth, ini);
     WritePrivateProfileStringW(kSec, L"OutputDir", s.outputDir.c_str(), ini.c_str());
+    WritePrivateProfileStringW(kSec, L"LastSeenVersion", s.lastSeenVersion.c_str(), ini.c_str());
 }
 
 }  // namespace fr

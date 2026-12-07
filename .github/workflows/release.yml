@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag (e.g. v1.0.36) to publish a GitHub Release"
+        description: "Release tag (e.g. v1.0.42) to publish a GitHub Release"
         required: false
         default: ""
 
@@ -31,7 +31,7 @@ jobs:
             $tag = "${{ github.ref_name }}"
           }
           $clean = $tag.TrimStart("v", "V")
-          if ([string]::IsNullOrWhiteSpace($clean)) { $clean = "1.0.36" }
+          if ([string]::IsNullOrWhiteSpace($clean)) { $clean = "1.0.42" }
           echo "version=$clean" >> $env:GITHUB_OUTPUT
           echo "tag=$tag" >> $env:GITHUB_OUTPUT
 
@@ -73,6 +73,7 @@ jobs:
           Copy-Item "$env:FFMPEG_DIR/bin/avutil-*.dll" dist/RecBai/
           Copy-Item "$env:FFMPEG_DIR/bin/swresample-*.dll" dist/RecBai/
           Copy-Item README.md dist/RecBai/
+          if (Test-Path CHANGELOG.md) { Copy-Item CHANGELOG.md dist/RecBai/ }
           Compress-Archive -Path dist/RecBai/* -DestinationPath RecBai-win64.zip -Force
           Get-ChildItem dist/RecBai
 

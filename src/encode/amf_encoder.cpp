@@ -184,6 +184,9 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
 
     const amf_int64 fpsNum = static_cast<amf_int64>(std::max(1u, config_.fpsNum));
     const amf_int64 fpsDen = static_cast<amf_int64>(std::max(1u, config_.fpsDen));
+    const bool ultraHighFps = (fpsNum >= 144);
+    const bool highFps = (fpsNum >= 100);
+    const amf_int64 targetRefs = ultraHighFps ? 1 : (highFps ? 2 : 4);
     const amf_int64 gop = std::max<amf_int64>(30, (fpsNum / fpsDen) * std::max<amf_int64>(1, config_.gopSeconds));
     const amf_int64 targetBps = static_cast<amf_int64>(config_.bitrateKbps) * 1000LL;
     const amf_int64 qp = static_cast<amf_int64>(std::clamp(config_.qp, 16u, 38u));
@@ -191,25 +194,33 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     amf::AMF_SURFACE_FORMAT initFmt = amf::AMF_SURFACE_NV12;
 
     if (config_.codec == VideoCodec::H264) {
-        comp->SetProperty(AMF_VIDEO_ENCODER_USAGE, AMF_VIDEO_ENCODER_USAGE_TRANSCONDING);
+        comp->SetProperty(AMF_VIDEO_ENCODER_USAGE,
+                          highFps ? AMF_VIDEO_ENCODER_USAGE_LOW_LATENCY
+                                  : AMF_VIDEO_ENCODER_USAGE_TRANSCONDING);
         comp->SetProperty(AMF_VIDEO_ENCODER_QUALITY_PRESET,
-                          (fpsNum >= 60) ? AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED
-                                         : AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY);
-        comp->SetProperty(AMF_VIDEO_ENCODER_ENABLE_VBAQ, true);
+                          highFps        ? AMF_VIDEO_ENCODER_QUALITY_PRESET_SPEED
+                          : (fpsNum >= 60) ? AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED
+                                           : AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY);
+        comp->SetProperty(AMF_VIDEO_ENCODER_ENABLE_VBAQ, !ultraHighFps);
         comp->SetProperty(AMF_VIDEO_ENCODER_FILLER_DATA_ENABLE, false);
         comp->SetProperty(AMF_VIDEO_ENCODER_ENFORCE_HRD, false);
         comp->SetProperty(AMF_VIDEO_ENCODER_MOTION_HALF_PIXEL, true);
-        comp->SetProperty(AMF_VIDEO_ENCODER_MOTION_QUARTERPIXEL, true);
+        comp->SetProperty(AMF_VIDEO_ENCODER_MOTION_QUARTERPIXEL, !ultraHighFps);
         comp->SetProperty(AMF_VIDEO_ENCODER_PROFILE, AMF_VIDEO_ENCODER_PROFILE_HIGH);
         comp->SetProperty(AMF_VIDEO_ENCODER_FRAMESIZE,
                           AMFConstructSize(config_.width, config_.height));
         comp->SetProperty(AMF_VIDEO_ENCODER_FRAMERATE, AMFConstructRate(static_cast<amf_uint32>(fpsNum), static_cast<amf_uint32>(fpsDen)));
         comp->SetProperty(AMF_VIDEO_ENCODER_IDR_PERIOD, gop);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEADER_INSERTION_SPACING, gop);
-        comp->SetProperty(AMF_VIDEO_ENCODER_MAX_NUM_REFRAMES, static_cast<amf_int64>(4));
-        comp->SetProperty(AMF_VIDEO_ENCODER_B_PIC_PATTERN, static_cast<amf_int64>(2));
-        comp->SetProperty(AMF_VIDEO_ENCODER_B_REFERENCE_ENABLE, true);
-        bFramesActive_ = true;
+        comp->SetProperty(AMF_VIDEO_ENCODER_MAX_NUM_REFRAMES, targetRefs);
+        if (highFps) {
+            comp->SetProperty(AMF_VIDEO_ENCODER_B_PIC_PATTERN, static_cast<amf_int64>(0));
+            bFramesActive_ = false;
+        } else {
+            comp->SetProperty(AMF_VIDEO_ENCODER_B_PIC_PATTERN, static_cast<amf_int64>(2));
+            comp->SetProperty(AMF_VIDEO_ENCODER_B_REFERENCE_ENABLE, true);
+            bFramesActive_ = true;
+        }
         comp->SetProperty(AMF_VIDEO_ENCODER_CABAC_ENABLE, AMF_VIDEO_ENCODER_CABAC);
         comp->SetProperty(AMF_VIDEO_ENCODER_DE_BLOCKING_FILTER, true);
         comp->SetProperty(AMF_VIDEO_ENCODER_B_PIC_DELTA_QP, static_cast<amf_int64>(2));
@@ -239,7 +250,9 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
             comp->SetProperty(AMF_VIDEO_ENCODER_PEAK_BITRATE, (targetBps * 3) / 2);
         }
     } else if (config_.codec == VideoCodec::HEVC) {
-        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_USAGE, AMF_VIDEO_ENCODER_HEVC_USAGE_TRANSCODING);
+        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_USAGE,
+                          highFps ? AMF_VIDEO_ENCODER_HEVC_USAGE_LOW_LATENCY
+                                  : AMF_VIDEO_ENCODER_HEVC_USAGE_TRANSCODING);
         if (config_.tenBit) {
             comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_PROFILE, AMF_VIDEO_ENCODER_HEVC_PROFILE_MAIN_10);
             comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_COLOR_BIT_DEPTH, static_cast<amf_int64>(AMF_COLOR_BIT_DEPTH_10));
@@ -251,20 +264,21 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         }
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_TIER, AMF_VIDEO_ENCODER_HEVC_TIER_HIGH);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET,
-                          (fpsNum >= 60) ? AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_BALANCED
-                                         : AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_QUALITY);
-        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_ENABLE_VBAQ, true);
+                          highFps        ? AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_SPEED
+                          : (fpsNum >= 60) ? AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_BALANCED
+                                           : AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_QUALITY);
+        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_ENABLE_VBAQ, !ultraHighFps);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_FILLER_DATA_ENABLE, false);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_ENFORCE_HRD, false);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_MOTION_HALF_PIXEL, true);
-        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_MOTION_QUARTERPIXEL, true);
+        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_MOTION_QUARTERPIXEL, !ultraHighFps);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_FRAMESIZE,
                           AMFConstructSize(config_.width, config_.height));
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_FRAMERATE, AMFConstructRate(static_cast<amf_uint32>(fpsNum), static_cast<amf_uint32>(fpsDen)));
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_GOP_SIZE, gop);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_NUM_GOPS_PER_IDR, static_cast<amf_int64>(1));
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_HEADER_INSERTION_MODE, AMF_VIDEO_ENCODER_HEVC_HEADER_INSERTION_MODE_IDR_ALIGNED);
-        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_MAX_NUM_REFRAMES, static_cast<amf_int64>(4));
+        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_MAX_NUM_REFRAMES, targetRefs);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_DE_BLOCKING_FILTER_DISABLE, false);
         // Embed exact BT.709 studio-range VUI into HEVC SPS for accurate colors in every player.
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_OUTPUT_COLOR_PROFILE, AMF_VIDEO_CONVERTER_COLOR_PROFILE_709);
@@ -295,8 +309,33 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         }
     } else if (config_.codec == VideoCodec::AV1) {
         comp->SetProperty(AMF_VIDEO_ENCODER_AV1_USAGE,
-                          config_.lowLatency ? AMF_VIDEO_ENCODER_AV1_USAGE_LOW_LATENCY
-                                             : AMF_VIDEO_ENCODER_AV1_USAGE_TRANSCODING);
+                          (config_.lowLatency || highFps) ? AMF_VIDEO_ENCODER_AV1_USAGE_LOW_LATENCY
+                                                          : AMF_VIDEO_ENCODER_AV1_USAGE_TRANSCODING);
+#ifdef AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET
+        comp->SetProperty(AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET,
+                          highFps        ? AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET_SPEED
+                          : (fpsNum >= 60) ? AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET_BALANCED
+                                           : AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET_QUALITY);
+#endif
+#ifdef AMF_VIDEO_ENCODER_AV1_FILLER_DATA
+        comp->SetProperty(AMF_VIDEO_ENCODER_AV1_FILLER_DATA, false);
+#endif
+#ifdef AMF_VIDEO_ENCODER_AV1_ENFORCE_HRD
+        comp->SetProperty(AMF_VIDEO_ENCODER_AV1_ENFORCE_HRD, false);
+#endif
+#ifdef AMF_VIDEO_ENCODER_AV1_HEADER_INSERTION_MODE
+        comp->SetProperty(AMF_VIDEO_ENCODER_AV1_HEADER_INSERTION_MODE,
+                          AMF_VIDEO_ENCODER_AV1_HEADER_INSERTION_MODE_KEY_FRAME_ALIGNED);
+#endif
+#ifdef AMF_VIDEO_ENCODER_AV1_OUTPUT_COLOR_PROFILE
+        comp->SetProperty(AMF_VIDEO_ENCODER_AV1_OUTPUT_COLOR_PROFILE, AMF_VIDEO_CONVERTER_COLOR_PROFILE_709);
+#endif
+#ifdef AMF_VIDEO_ENCODER_AV1_OUTPUT_COLOR_PRIMARIES
+        comp->SetProperty(AMF_VIDEO_ENCODER_AV1_OUTPUT_COLOR_PRIMARIES, AMF_COLOR_PRIMARIES_BT709);
+#endif
+#ifdef AMF_VIDEO_ENCODER_AV1_OUTPUT_TRANSFER_CHARACTERISTIC
+        comp->SetProperty(AMF_VIDEO_ENCODER_AV1_OUTPUT_TRANSFER_CHARACTERISTIC, AMF_COLOR_TRANSFER_CHARACTERISTIC_BT709);
+#endif
         comp->SetProperty(AMF_VIDEO_ENCODER_AV1_FRAMESIZE,
                           AMFConstructSize(config_.width, config_.height));
         comp->SetProperty(AMF_VIDEO_ENCODER_AV1_FRAMERATE, AMFConstructRate(static_cast<amf_uint32>(fpsNum), static_cast<amf_uint32>(fpsDen)));
@@ -304,8 +343,8 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         if (config_.rateControl == RateControlMode::CQP) {
             comp->SetProperty(AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD,
                               AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD_CONSTANT_QP);
-            comp->SetProperty(AMF_VIDEO_ENCODER_AV1_Q_INDEX_INTRA, std::max<amf_int64>(15, qp * 4));
-            comp->SetProperty(AMF_VIDEO_ENCODER_AV1_Q_INDEX_INTER, std::min<amf_int64>(240, qp * 4 + 8));
+            comp->SetProperty(AMF_VIDEO_ENCODER_AV1_Q_INDEX_INTRA, std::clamp<amf_int64>(qp * 4, 60, 220));
+            comp->SetProperty(AMF_VIDEO_ENCODER_AV1_Q_INDEX_INTER, std::clamp<amf_int64>(qp * 4 + 12, 68, 232));
         } else {
             comp->SetProperty(AMF_VIDEO_ENCODER_AV1_TARGET_BITRATE, targetBps);
         }
@@ -368,7 +407,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     }
 
     // Pre-allocate a 6-surface DX11 ring pool to eliminate per-frame AllocSurface() overhead.
-    constexpr size_t kAmfPoolSize = 6;
+    constexpr size_t kAmfPoolSize = 8;
     surfacePool_.reserve(kAmfPoolSize);
     for (size_t i = 0; i < kAmfPoolSize; ++i) {
         amf::AMFSurface* s = nullptr;

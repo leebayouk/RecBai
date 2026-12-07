@@ -238,7 +238,14 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
     } else if (config_.rateControl == RateControlMode::CQP) {
         encCfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CONSTQP;
         encCfg.rcParams.multiPass = NV_ENC_MULTI_PASS_DISABLED;  // Single-pass avoids wasted GPU work in CQP
-        if (config_.codec == VideoCodec::HEVC) {
+        if (config_.codec == VideoCodec::AV1) {
+            // AV1 uses 0..255 QIndex scale (roughly 4x H.264/HEVC QP).
+            const uint32_t qIdxI = std::clamp(qp * 4u, 60u, 220u);
+            const uint32_t qIdxP = std::clamp(qp * 4u + 12u, 68u, 232u);
+            encCfg.rcParams.constQP.qpIntra = qIdxI;
+            encCfg.rcParams.constQP.qpInterP = qIdxP;
+            encCfg.rcParams.constQP.qpInterB = std::min(240u, qIdxP + 8u);
+        } else if (config_.codec == VideoCodec::HEVC) {
             encCfg.rcParams.constQP.qpIntra = std::max(16u, qp);
             encCfg.rcParams.constQP.qpInterP = std::min(42u, qp + 3u);
             encCfg.rcParams.constQP.qpInterB = std::min(44u, qp + 4u);
@@ -274,11 +281,14 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
     }
 
     usingTenBit_ = false;
+    const uint32_t targetRefs = ultraHighFps ? 1u : (highFps ? 2u : 4u);
     if (config_.codec == VideoCodec::H264) {
         auto& h264 = encCfg.encodeCodecConfig.h264Config;
         encCfg.profileGUID = NV_ENC_H264_PROFILE_HIGH_GUID;
+        h264.level = NV_ENC_LEVEL_AUTOSELECT;
         h264.repeatSPSPPS = 1;
         h264.idrPeriod = encCfg.gopLength;
+        h264.maxNumRefFrames = targetRefs;
         h264.entropyCodingMode = NV_ENC_H264_ENTROPY_CODING_MODE_CABAC;
         h264.adaptiveTransformMode = NV_ENC_H264_ADAPTIVE_TRANSFORM_ENABLE;
         h264.h264VUIParameters.videoSignalTypePresentFlag = 1;
@@ -289,8 +299,11 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
         h264.h264VUIParameters.colourMatrix = static_cast<decltype(h264.h264VUIParameters.colourMatrix)>(1);
     } else if (config_.codec == VideoCodec::HEVC) {
         auto& hevc = encCfg.encodeCodecConfig.hevcConfig;
+        hevc.tier = NV_ENC_TIER_HEVC_HIGH;
+        hevc.level = NV_ENC_LEVEL_AUTOSELECT;
         hevc.repeatSPSPPS = 1;
         hevc.idrPeriod = encCfg.gopLength;
+        hevc.maxNumRefFramesInDPB = targetRefs;
         hevc.hevcVUIParameters.videoSignalTypePresentFlag = 1;
         hevc.hevcVUIParameters.videoFullRangeFlag = 0;
         hevc.hevcVUIParameters.colourDescriptionPresentFlag = 1;
@@ -306,6 +319,18 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
             hevc.pixelBitDepthMinus8 = 0;
         }
     }
+#ifdef NV_ENC_CODEC_AV1_GUID
+    else if (config_.codec == VideoCodec::AV1) {
+        auto& av1 = encCfg.encodeCodecConfig.av1Config;
+        av1.idrPeriod = encCfg.gopLength;
+        av1.repeatSeqHdr = 1;
+        av1.maxNumRefFramesInDPB = targetRefs;
+        av1.colorRange = 0;  // Studio swing (16-235) matching ColorConverter BT.709
+        av1.colorPrimaries = static_cast<decltype(av1.colorPrimaries)>(1);
+        av1.transferCharacteristics = static_cast<decltype(av1.transferCharacteristics)>(1);
+        av1.matrixCoefficients = static_cast<decltype(av1.matrixCoefficients)>(1);
+    }
+#endif
 
     NV_ENC_INITIALIZE_PARAMS initParams{};
     initParams.version = NV_ENC_INITIALIZE_PARAMS_VER;
@@ -530,7 +555,7 @@ bool NvencEncoder::EncodeNativeTexture(ID3D11Texture2D* encodeTex,
                 std::memcpy(pkt.data.data(), lock.bitstreamBufferPtr, lock.bitstreamSizeInBytes);
                 pkt.ptsUs = static_cast<int64_t>(lock.outputTimeStamp);
                 pkt.dtsUs = pkt.ptsUs;
-                pkt.keyframe = (lock.pictureType == NV_ENC_PIC_TYPE_IDR);
+                pkt.keyframe = (lock.pictureType == NV_ENC_PIC_TYPE_IDR || lock.pictureType == NV_ENC_PIC_TYPE_I);
                 outPackets.push_back(std::move(pkt));
             }
             api->nvEncUnlockBitstream(encoder_, bitstreamBuffer_);

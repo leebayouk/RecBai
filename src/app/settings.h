@@ -46,6 +46,7 @@ struct AppSettings {
     int windowWidth = 528;       // Persisted resizable window width (520..1200)
 
     std::wstring outputDir;
+    std::wstring lastSeenVersion;
 };
 
 std::wstring GetDefaultVideosDir();

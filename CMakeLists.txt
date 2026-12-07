@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(RecBai VERSION 1.0.40 LANGUAGES CXX)
+project(RecBai VERSION 1.0.42 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "RecBai targets Windows 10/11 (MSVC x64) with Direct3D 11, DXGI, and Windows.Graphics.Capture.")
@@ -14,7 +14,7 @@ set(RECBAI_GITHUB_REPO "" CACHE STRING "GitHub repo in owner/name format for aut
 
 set(NVENC_SDK_DIR "" CACHE PATH "Path to NVIDIA Video Codec SDK Interface directory containing nvEncodeAPI.h")
 set(AMF_SDK_DIR "" CACHE PATH "Path to AMD AMF public/include directory")
-option(FR_USE_FFMPEG "Enable FFmpeg libavformat/libavcodec muxing (MKV / crash-safe fragmented MP4 + AAC audio)" OFF)
+option(FR_USE_FFMPEG "Enable FFmpeg libavformat/libavcodec muxing (MP4 +faststart / MKV Opus + AAC audio)" OFF)
 
 add_executable(RecBai WIN32
     src/main.cpp
