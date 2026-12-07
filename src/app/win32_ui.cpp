@@ -5,6 +5,7 @@
 #include "app/version.h"
 #include "audio/wasapi_capture.h"
 #include "mux/quick_trim.h"
+#include "util/logger.h"
 #include "util/window_finder.h"
 
 #include <commctrl.h>
@@ -813,9 +814,6 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
             st = static_cast<UiState*>(cs->lpCreateParams);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
-            // Exclude from DXGI Desktop Duplication & WGC so the badge never appears in recorded video.
-            constexpr DWORD kWdaExcludeFromCapture = 0x00000011u;
-            SetWindowDisplayAffinity(hwnd, kWdaExcludeFromCapture);
             SetLayeredWindowAttributes(hwnd, 0, 228, LWA_ALPHA);
             const UINT dpi = st ? st->dpi : 96u;
             constexpr DWORD kDwmwaWindowCornerPreference = 33;
@@ -944,8 +942,19 @@ void ShowOrUpdateStatusOverlay(UiState& st, const std::wstring& text, COLORREF d
         SetWindowPos(st.overlayHwnd, HWND_TOPMOST, x, y, ow, oh, SWP_NOACTIVATE);
     }
     if (st.overlayHwnd) {
+        constexpr DWORD kWdaExcludeFromCapture = 0x00000011u;
+        DWORD curAffinity = 0;
+        const bool alreadyExcluded =
+            GetWindowDisplayAffinity(st.overlayHwnd, &curAffinity) && (curAffinity == kWdaExcludeFromCapture);
+        if (!alreadyExcluded) {
+            if (!SetWindowDisplayAffinity(st.overlayHwnd, kWdaExcludeFromCapture)) {
+                LogLine("WARN", "StatusOverlay: SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed (err=%lu).",
+                        static_cast<unsigned long>(GetLastError()));
+            }
+        }
         if (!IsWindowVisible(st.overlayHwnd)) {
             ShowWindow(st.overlayHwnd, SW_SHOWNOACTIVATE);
+            SetWindowDisplayAffinity(st.overlayHwnd, kWdaExcludeFromCapture);
         }
         InvalidateRect(st.overlayHwnd, nullptr, FALSE);
     }

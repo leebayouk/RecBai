@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.0.53
+- Fixed the In-Game Status Overlay appearing in recorded video by applying `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` after window creation and re-verifying it whenever the overlay is shown.
+
 ## v1.0.52
 - Fixed auto-stop telemetry summary being immediately overwritten by idle status text.
 - Fixed `WM_DESTROY` shutdown order so owned popups are destroyed before GDI fonts and brushes.
