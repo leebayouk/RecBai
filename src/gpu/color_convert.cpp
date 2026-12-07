@@ -1,7 +1,7 @@
 #include "gpu/color_convert.h"
+#include "util/logger.h"
 
 #include <algorithm>
-#include <cstdio>
 
 namespace fr {
 namespace {
@@ -13,7 +13,7 @@ uint32_t MakeEvenAtLeast2(uint32_t value) noexcept {
 
 }  // namespace
 
-bool ColorConverter::Initialize(D3DContext& gpu, uint32_t outputWidth, uint32_t outputHeight, bool tenBit) {
+bool ColorConverter::Initialize(D3DContext& gpu, uint32_t outputWidth, uint32_t outputHeight) {
     gpu_ = &gpu;
     outWidth_ = MakeEvenAtLeast2(outputWidth);
     outHeight_ = MakeEvenAtLeast2(outputHeight);
@@ -22,43 +22,25 @@ bool ColorConverter::Initialize(D3DContext& gpu, uint32_t outputWidth, uint32_t 
     lastCropW_ = 0;
     lastCropH_ = 0;
     poolIndex_ = 0;
-    isTenBit_ = tenBit;
 
-    auto createPool = [&](DXGI_FORMAT fmt) -> bool {
-        D3D11_TEXTURE2D_DESC texDesc{};
-        texDesc.Width = outWidth_;
-        texDesc.Height = outHeight_;
-        texDesc.MipLevels = 1;
-        texDesc.ArraySize = 1;
-        texDesc.Format = fmt;
-        texDesc.SampleDesc.Count = 1;
-        texDesc.Usage = D3D11_USAGE_DEFAULT;
-        texDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    D3D11_TEXTURE2D_DESC texDesc{};
+    texDesc.Width = outWidth_;
+    texDesc.Height = outHeight_;
+    texDesc.MipLevels = 1;
+    texDesc.ArraySize = 1;
+    texDesc.Format = DXGI_FORMAT_NV12;
+    texDesc.SampleDesc.Count = 1;
+    texDesc.Usage = D3D11_USAGE_DEFAULT;
+    texDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
 
-        for (size_t i = 0; i < kPoolSize; ++i) {
-            nv12Pool_[i].Reset();
-            outputViews_[i].Reset();
-            const HRESULT hr = gpu_->Device()->CreateTexture2D(&texDesc, nullptr, &nv12Pool_[i]);
-            if (FAILED(hr)) {
-                return false;
-            }
+    for (size_t i = 0; i < kPoolSize; ++i) {
+        nv12Pool_[i].Reset();
+        outputViews_[i].Reset();
+        const HRESULT hr = gpu_->Device()->CreateTexture2D(&texDesc, nullptr, &nv12Pool_[i]);
+        if (FAILED(hr)) {
+            LogLine("ERROR", "ColorConverter: CreateTexture2D(NV12) failed (0x%08X).", static_cast<unsigned>(hr));
+            return false;
         }
-        return true;
-    };
-
-    if (isTenBit_) {
-        if (!createPool(DXGI_FORMAT_P010) || !EnsureProcessor(outWidth_, outHeight_)) {
-            isTenBit_ = false;
-            inWidth_ = 0;
-            inHeight_ = 0;
-        } else {
-            return true;
-        }
-    }
-
-    if (!createPool(DXGI_FORMAT_NV12)) {
-        std::fprintf(stderr, "[ColorConverter] CreateTexture2D(NV12) failed.\n");
-        return false;
     }
     return EnsureProcessor(outWidth_, outHeight_);
 }
@@ -83,15 +65,13 @@ bool ColorConverter::EnsureProcessor(uint32_t inWidth, uint32_t inHeight) {
 
     HRESULT hr = gpu_->VideoDevice()->CreateVideoProcessorEnumerator(&contentDesc, &enumerator_);
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[ColorConverter] CreateVideoProcessorEnumerator failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
+        LogLine("ERROR", "ColorConverter: CreateVideoProcessorEnumerator failed (0x%08X).", static_cast<unsigned>(hr));
         return false;
     }
 
     hr = gpu_->VideoDevice()->CreateVideoProcessor(enumerator_.Get(), 0, &processor_);
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[ColorConverter] CreateVideoProcessor failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
+        LogLine("ERROR", "ColorConverter: CreateVideoProcessor failed (0x%08X).", static_cast<unsigned>(hr));
         return false;
     }
 
@@ -124,8 +104,7 @@ bool ColorConverter::EnsureProcessor(uint32_t inWidth, uint32_t inHeight) {
         hr = gpu_->VideoDevice()->CreateVideoProcessorOutputView(
             nv12Pool_[i].Get(), enumerator_.Get(), &outViewDesc, &outputViews_[i]);
         if (FAILED(hr)) {
-            std::fprintf(stderr, "[ColorConverter] CreateVideoProcessorOutputView failed: 0x%08X\n",
-                         static_cast<unsigned>(hr));
+            LogLine("ERROR", "ColorConverter: CreateVideoProcessorOutputView failed (0x%08X).", static_cast<unsigned>(hr));
             return false;
         }
     }
@@ -172,8 +151,7 @@ ID3D11Texture2D* ColorConverter::Convert(ID3D11Texture2D* bgraInput,
     HRESULT hr = gpu_->VideoDevice()->CreateVideoProcessorInputView(
         bgraInput, enumerator_.Get(), &inViewDesc, &inputView);
     if (FAILED(hr) || !inputView) {
-        std::fprintf(stderr, "[ColorConverter] CreateVideoProcessorInputView failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
+        LogLine("ERROR", "ColorConverter: CreateVideoProcessorInputView failed (0x%08X).", static_cast<unsigned>(hr));
         return nullptr;
     }
 
@@ -187,8 +165,7 @@ ID3D11Texture2D* ColorConverter::Convert(ID3D11Texture2D* bgraInput,
     hr = gpu_->VideoContext()->VideoProcessorBlt(
         processor_.Get(), outputViews_[slot].Get(), 0, 1, &stream);
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[ColorConverter] VideoProcessorBlt failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
+        LogLine("ERROR", "ColorConverter: VideoProcessorBlt failed (0x%08X).", static_cast<unsigned>(hr));
         return nullptr;
     }
 

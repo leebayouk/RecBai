@@ -73,7 +73,11 @@ struct WinHttpHandle {
     operator HINTERNET() const noexcept { return h; }
 };
 
-bool HttpGetToBuffer(const std::wstring& url, std::vector<uint8_t>& outData, std::string& outError, const std::function<void(int)>& onProgress = nullptr) {
+bool HttpGetToBuffer(const std::wstring& url,
+                     std::vector<uint8_t>& outData,
+                     std::string& outError,
+                     const std::function<bool()>& shouldAbort = nullptr,
+                     const std::function<void(int)>& onProgress = nullptr) {
     URL_COMPONENTSW comps{};
     comps.dwStructSize = sizeof(comps);
     wchar_t hostBuf[256]{};
@@ -163,6 +167,10 @@ bool HttpGetToBuffer(const std::wstring& url, std::vector<uint8_t>& outData, std
     }
 
     while (true) {
+        if (shouldAbort && shouldAbort()) {
+            outError = "Update deferred.";
+            return false;
+        }
         DWORD available = 0;
         if (!WinHttpQueryDataAvailable(request, &available)) {
             outError = "Connection dropped while downloading update.";
@@ -280,7 +288,7 @@ bool DownloadAndInstallUpdate(const std::string& downloadUrl, std::string& outEr
     }
 
     std::vector<uint8_t> zipBytes;
-    if (!HttpGetToBuffer(Utf8ToWide(downloadUrl), zipBytes, outError, onProgress)) {
+    if (!HttpGetToBuffer(Utf8ToWide(downloadUrl), zipBytes, outError, shouldAbort, onProgress)) {
         return false;
     }
 

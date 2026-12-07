@@ -9,7 +9,6 @@
 #include <mfreadwrite.h>
 
 #include <algorithm>
-#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -75,6 +74,20 @@ MfHwEncoder::~MfHwEncoder() {
     if (mfStarted_) {
         MFShutdown();
         mfStarted_ = false;
+    }
+}
+
+void MfHwEncoder::RefreshOutputStreamInfo() {
+    MFT_OUTPUT_STREAM_INFO streamInfo{};
+    if (encoder_ && SUCCEEDED(encoder_->GetOutputStreamInfo(outputStreamId_, &streamInfo))) {
+        outputProvidesSamples_ =
+            (streamInfo.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES |
+                                   MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0;
+        if (streamInfo.cbSize > 0) {
+            outputBufferSize_ = streamInfo.cbSize;
+        } else if (outputBufferSize_ == 0) {
+            outputBufferSize_ = config_.width * config_.height;
+        }
     }
 }
 
@@ -218,13 +231,7 @@ bool MfHwEncoder::TryInitializeCandidate(IMFActivate* activate, bool useD3dManag
         codecApi->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &var);
     }
 
-    MFT_OUTPUT_STREAM_INFO streamInfo{};
-    if (SUCCEEDED(encoder_->GetOutputStreamInfo(outputStreamId_, &streamInfo))) {
-        outputProvidesSamples_ =
-            (streamInfo.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES |
-                                   MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0;
-        outputBufferSize_ = streamInfo.cbSize > 0 ? streamInfo.cbSize : (config_.width * config_.height);
-    }
+    RefreshOutputStreamInfo();
 
     hr = encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
     if (FAILED(hr)) {
@@ -534,15 +541,7 @@ bool MfHwEncoder::PullSingleOutput(std::vector<EncodedPacket>& outPackets) {
             Microsoft::WRL::ComPtr<IMFMediaType> newType;
             if (SUCCEEDED(encoder_->GetOutputAvailableType(outputStreamId_, 0, &newType))) {
                 encoder_->SetOutputType(outputStreamId_, newType.Get(), 0);
-                MFT_OUTPUT_STREAM_INFO streamInfo{};
-                if (SUCCEEDED(encoder_->GetOutputStreamInfo(outputStreamId_, &streamInfo))) {
-                    outputProvidesSamples_ =
-                        (streamInfo.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES |
-                                               MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0;
-                    if (streamInfo.cbSize > 0) {
-                        outputBufferSize_ = streamInfo.cbSize;
-                    }
-                }
+                RefreshOutputStreamInfo();
             }
             continue;
         }

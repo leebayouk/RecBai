@@ -41,7 +41,6 @@ public:
     MmcssGuard(const MmcssGuard&) = delete;
     MmcssGuard& operator=(const MmcssGuard&) = delete;
 
-    bool IsActive() const noexcept { return handle_ != nullptr; }
 
 private:
     HANDLE handle_ = nullptr;

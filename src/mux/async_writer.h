@@ -17,10 +17,8 @@ struct WriterConfig {
     std::string outputPath;
     EncodeConfig video{};
     AudioFormat audio{};
-    AudioFormat micAudio{};
     uint32_t audioBitrateKbps = 96;
     bool enableAudio = true;
-    bool splitAudioTracks = false;  // When true (MKV + Mic + Game), writes Game Track 1 & Mic Track 2
 };
 
 // Event-driven asynchronous muxer / disk writer thread (zero busy-wait polling).
@@ -34,8 +32,6 @@ public:
 
     bool PushVideo(EncodedPacket&& packet);
     bool PushAudio(AudioChunk&& chunk);
-    bool PushMicAudio(AudioChunk&& chunk);
-    SpscQueue<AudioChunk>& AudioQueue() noexcept { return audioQueue_; }
 
     uint64_t VideoPacketsWritten() const noexcept {
         return videoWritten_.load(std::memory_order_relaxed);
@@ -51,7 +47,6 @@ private:
     WriterConfig config_{};
     SpscQueue<EncodedPacket> videoQueue_;
     SpscQueue<AudioChunk> audioQueue_;
-    SpscQueue<AudioChunk> micAudioQueue_;
 
     std::mutex wakeMutex_;
     std::condition_variable wakeCv_;

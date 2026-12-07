@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.0.52
+- Fixed auto-stop telemetry summary being immediately overwritten by idle status text.
+- Fixed `WM_DESTROY` shutdown order so owned popups are destroyed before GDI fonts and brushes.
+- Fixed async NVENC Optimus surface recreation race and slot index advancement on encode errors.
+- Fixed Quick-Trim button disabling while muxing, cleaned up empty files on trim failure, and tightened leading audio cutoff to 5 ms.
+- Added mid-stream abort checks to the GitHub updater download loop and routed all DXGI, WGC, D3D11, and ColorConverter errors to `recbai.log`.
+- Removed unused 10-bit HEVC, Split-Audio MKV, and helper dead code and deduplicated MFT stream info and DXGI adapter loops.
+
+## v1.0.51
+- Added **Auto-Naming by Active Game or Window** so recordings automatically use the detected game or window name as the filename prefix.
+- Added **Lossless Quick-Trim** (`Trim` button) using FFmpeg stream copy (`+faststart` MP4 / MKV) with Start/End sliders and zero re-encoding.
+- Added **Native WGC Frame-Rate Pacing** (`GraphicsCaptureSession::MinUpdateInterval` on Windows 11) so the OS throttles frame delivery directly to the selected FPS.
+
 ## v1.0.50
 - Removed the **Replay** and **Clip Key** controls from the More panel and tightened the panel height.
 - Expanded the **What's New** popup to display the 5 most recent updates.

@@ -2,7 +2,6 @@
 #include "util/logger.h"
 
 #include <algorithm>
-#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -132,7 +131,6 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     config_ = config;
     firstFrame_ = true;
     bFramesActive_ = false;
-    usingTenBit_ = false;
     dtsQueue_.clear();
     for (void* p : surfacePool_) {
         if (p) static_cast<amf::AMFSurface*>(p)->Release();
@@ -190,8 +188,6 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     const amf_int64 gop = std::max<amf_int64>(30, (fpsNum / fpsDen) * std::max<amf_int64>(1, config_.gopSeconds));
     const amf_int64 targetBps = static_cast<amf_int64>(config_.bitrateKbps) * 1000LL;
     const amf_int64 qp = static_cast<amf_int64>(std::clamp(config_.qp, 16u, 38u));
-
-    amf::AMF_SURFACE_FORMAT initFmt = amf::AMF_SURFACE_NV12;
 
     if (config_.codec == VideoCodec::H264) {
         comp->SetProperty(AMF_VIDEO_ENCODER_USAGE,
@@ -253,15 +249,8 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_USAGE,
                           highFps ? AMF_VIDEO_ENCODER_HEVC_USAGE_LOW_LATENCY
                                   : AMF_VIDEO_ENCODER_HEVC_USAGE_TRANSCODING);
-        if (config_.tenBit) {
-            comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_PROFILE, AMF_VIDEO_ENCODER_HEVC_PROFILE_MAIN_10);
-            comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_COLOR_BIT_DEPTH, static_cast<amf_int64>(AMF_COLOR_BIT_DEPTH_10));
-            initFmt = amf::AMF_SURFACE_P010;
-            usingTenBit_ = true;
-        } else {
-            comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_PROFILE, AMF_VIDEO_ENCODER_HEVC_PROFILE_MAIN);
-            comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_COLOR_BIT_DEPTH, static_cast<amf_int64>(AMF_COLOR_BIT_DEPTH_8));
-        }
+        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_PROFILE, AMF_VIDEO_ENCODER_HEVC_PROFILE_MAIN);
+        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_COLOR_BIT_DEPTH, static_cast<amf_int64>(AMF_COLOR_BIT_DEPTH_8));
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_TIER, AMF_VIDEO_ENCODER_HEVC_TIER_HIGH);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET,
                           highFps        ? AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_SPEED
@@ -350,15 +339,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         }
     }
 
-    res = comp->Init(initFmt, config_.width, config_.height);
-    if (res != AMF_OK && usingTenBit_ && config_.codec == VideoCodec::HEVC) {
-        // Retry 8-bit HEVC with 4 ref frames intact before degrading settings (e.g., Polaris RX 580).
-        usingTenBit_ = false;
-        initFmt = amf::AMF_SURFACE_NV12;
-        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_PROFILE, AMF_VIDEO_ENCODER_HEVC_PROFILE_MAIN);
-        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_COLOR_BIT_DEPTH, static_cast<amf_int64>(AMF_COLOR_BIT_DEPTH_8));
-        res = comp->Init(initFmt, config_.width, config_.height);
-    }
+    res = comp->Init(amf::AMF_SURFACE_NV12, config_.width, config_.height);
     if (res != AMF_OK && config_.rateControl == RateControlMode::QVBR) {
         // Stage 1 fallback: disable Pre-Analysis (unsupported on Polaris/older drivers) while keeping QVBR + 4-Ref.
         LogLine("WARN", "AmfEncoder: Init with PA failed (%d); retrying without Pre-Analysis.", static_cast<int>(res));
@@ -367,14 +348,12 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         } else if (config_.codec == VideoCodec::HEVC) {
             comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_PRE_ANALYSIS_ENABLE, false);
         }
-        res = comp->Init(initFmt, config_.width, config_.height);
+        res = comp->Init(amf::AMF_SURFACE_NV12, config_.width, config_.height);
     }
     if (res != AMF_OK) {
         // Stage 2 fallback: universal 8-bit NV12 + CQP + 1 Ref + 0 B-frames (guaranteed on Polaris through RDNA).
         LogLine("WARN", "AmfEncoder: Stage 1 fallback failed (%d); retrying with 8-bit CQP + 0 B-frames.", static_cast<int>(res));
         bFramesActive_ = false;
-        usingTenBit_ = false;
-        initFmt = amf::AMF_SURFACE_NV12;
         if (config_.codec == VideoCodec::H264) {
             comp->SetProperty(AMF_VIDEO_ENCODER_MAX_NUM_REFRAMES, static_cast<amf_int64>(1));
             comp->SetProperty(AMF_VIDEO_ENCODER_B_PIC_PATTERN, static_cast<amf_int64>(0));
@@ -391,7 +370,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
             comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_QP_I, std::max<amf_int64>(16, qp));
             comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_QP_P, std::min<amf_int64>(42, qp + 3));
         }
-        res = comp->Init(initFmt, config_.width, config_.height);
+        res = comp->Init(amf::AMF_SURFACE_NV12, config_.width, config_.height);
         if (res != AMF_OK) {
             LogLine("ERROR", "AmfEncoder: Init(%ux%u) failed (%d).",
                     config_.width, config_.height, static_cast<int>(res));
@@ -406,21 +385,21 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         }
     }
 
-    // Pre-allocate a 6-surface DX11 ring pool to eliminate per-frame AllocSurface() overhead.
+    // Pre-allocate an 8-surface DX11 ring pool to eliminate per-frame AllocSurface() overhead.
     constexpr size_t kAmfPoolSize = 8;
     surfacePool_.reserve(kAmfPoolSize);
     for (size_t i = 0; i < kAmfPoolSize; ++i) {
         amf::AMFSurface* s = nullptr;
-        if (ctx->AllocSurface(amf::AMF_MEMORY_DX11, initFmt,
+        if (ctx->AllocSurface(amf::AMF_MEMORY_DX11, amf::AMF_SURFACE_NV12,
                               static_cast<amf_int32>(config_.width),
                               static_cast<amf_int32>(config_.height), &s) == AMF_OK && s) {
             surfacePool_.push_back(s);
         }
     }
 
-    LogLine("INFO", "AmfEncoder initialized (%ux%u @ %u fps, codec=%d, 10bit=%d, pool=%zu).",
+    LogLine("INFO", "AmfEncoder initialized (%ux%u @ %u fps, codec=%d, pool=%zu).",
             config_.width, config_.height, config_.fpsNum,
-            static_cast<int>(config_.codec), usingTenBit_ ? 1 : 0, surfacePool_.size());
+            static_cast<int>(config_.codec), surfacePool_.size());
     return true;
 }
 
@@ -456,8 +435,7 @@ bool AmfEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     }
 
     if (!surface) {
-        const amf::AMF_SURFACE_FORMAT fmt = usingTenBit_ ? amf::AMF_SURFACE_P010 : amf::AMF_SURFACE_NV12;
-        const AMF_RESULT allocRes = ctx->AllocSurface(amf::AMF_MEMORY_DX11, fmt,
+        const AMF_RESULT allocRes = ctx->AllocSurface(amf::AMF_MEMORY_DX11, amf::AMF_SURFACE_NV12,
                                                       static_cast<amf_int32>(config_.width),
                                                       static_cast<amf_int32>(config_.height),
                                                       &surface);

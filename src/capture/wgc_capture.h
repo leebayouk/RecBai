@@ -30,7 +30,7 @@ public:
 
     static bool SupportsBorderless() noexcept;
 
-    bool InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCursor = true);
+    bool InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCursor = true, uint32_t targetFps = 0);
 
     CaptureResult AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFrame) override;
     void ReleaseFrame() override;
@@ -46,6 +46,7 @@ private:
     D3DContext* gpu_ = nullptr;
     HWND hwnd_ = nullptr;
     bool captureCursor_ = true;
+    uint32_t targetFps_ = 0;
 
     std::atomic<uint32_t> width_{0};
     std::atomic<uint32_t> height_{0};

@@ -2,7 +2,6 @@
 #include "util/clock.h"
 
 #include <shellapi.h>
-#include <cstdio>
 #include <memory>
 
 namespace fr {
@@ -56,10 +55,12 @@ bool IsUsableGameWindow(HWND hwnd) noexcept {
 
 bool GameCaptureSource::Initialize(D3DContext& gpu,
                                    uint32_t fallbackMonitorIndex,
-                                   bool captureCursor) {
+                                   bool captureCursor,
+                                   uint32_t targetFps) {
     gpu_ = &gpu;
     monitorIndex_ = fallbackMonitorIndex;
     captureCursor_ = captureCursor;
+    targetFps_ = targetFps;
     currentHwnd_ = nullptr;
     usingDxgi_ = false;
     lastProbeUs_ = 0;
@@ -84,7 +85,7 @@ bool GameCaptureSource::SwitchToDxgi() {
 
 bool GameCaptureSource::SwitchToWgc(HWND hwnd) {
     auto wgc = std::make_unique<WgcCapture>();
-    if (!wgc->InitializeForWindow(*gpu_, hwnd, captureCursor_)) {
+    if (!wgc->InitializeForWindow(*gpu_, hwnd, captureCursor_, targetFps_)) {
         return false;
     }
     active_ = std::move(wgc);

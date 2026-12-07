@@ -17,7 +17,6 @@
 #include <wrl/implements.h>
 
 #include <algorithm>
-#include <cstdio>
 #include <cstring>
 #include <future>
 #include <string>
@@ -222,7 +221,6 @@ bool WasapiCapture::Start(bool loopback, ChunkCallback onChunk, const std::wstri
         CoTaskMemFree(mixFmt);
     }
 
-    dropped_.store(0, std::memory_order_relaxed);
     paused_.store(false, std::memory_order_release);
     running_.store(true, std::memory_order_release);
 

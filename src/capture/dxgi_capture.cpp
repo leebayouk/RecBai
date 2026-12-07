@@ -1,9 +1,9 @@
 #include "capture/dxgi_capture.h"
 #include "util/clock.h"
+#include "util/logger.h"
 
 #include <d3dcompiler.h>
 
-#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -61,8 +61,7 @@ bool DxgiCapture::CreateDuplication() {
     Microsoft::WRL::ComPtr<IDXGIOutput> output;
     HRESULT hr = gpu_->Adapter()->EnumOutputs(outputIndex_, &output);
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[DxgiCapture] EnumOutputs(%u) failed: 0x%08X\n",
-                     outputIndex_, static_cast<unsigned>(hr));
+        LogLine("ERROR", "DxgiCapture: EnumOutputs(%u) failed (0x%08X).", outputIndex_, static_cast<unsigned>(hr));
         return false;
     }
 
@@ -74,15 +73,13 @@ bool DxgiCapture::CreateDuplication() {
     Microsoft::WRL::ComPtr<IDXGIOutput1> output1;
     hr = output.As(&output1);
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[DxgiCapture] QueryInterface(IDXGIOutput1) failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
+        LogLine("ERROR", "DxgiCapture: QueryInterface(IDXGIOutput1) failed (0x%08X).", static_cast<unsigned>(hr));
         return false;
     }
 
     hr = output1->DuplicateOutput(gpu_->Device(), &duplication_);
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[DxgiCapture] DuplicateOutput failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
+        LogLine("ERROR", "DxgiCapture: DuplicateOutput failed (0x%08X).", static_cast<unsigned>(hr));
         return false;
     }
 
@@ -379,8 +376,7 @@ CaptureResult DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFr
         return CaptureResult::AccessLost;
     }
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[DxgiCapture] AcquireNextFrame failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
+        LogLine("ERROR", "DxgiCapture: AcquireNextFrame failed (0x%08X).", static_cast<unsigned>(hr));
         return CaptureResult::Error;
     }
 

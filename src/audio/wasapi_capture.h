@@ -1,7 +1,5 @@
 #pragma once
 
-#include "mux/spsc_queue.h"
-
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -51,14 +49,12 @@ public:
     void SetPaused(bool paused) noexcept { paused_.store(paused, std::memory_order_release); }
     const AudioFormat& Format() const noexcept { return format_; }
     bool UsingProcessLoopback() const noexcept { return usingProcessLoopback_.load(std::memory_order_acquire); }
-    uint64_t DroppedChunks() const noexcept { return dropped_.load(std::memory_order_relaxed); }
 
 private:
     AudioFormat format_{};
     std::atomic<bool> running_{false};
     std::atomic<bool> paused_{false};
     std::atomic<bool> usingProcessLoopback_{false};
-    std::atomic<uint64_t> dropped_{0};
     std::thread worker_;
 };
 

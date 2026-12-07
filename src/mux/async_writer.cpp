@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <chrono>
 #include <climits>
-#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <future>
@@ -249,7 +248,7 @@ struct AudioTrackState {
 }  // namespace
 
 AsyncWriter::AsyncWriter()
-    : videoQueue_(512), audioQueue_(1024), micAudioQueue_(1024) {}
+    : videoQueue_(512), audioQueue_(1024) {}
 
 AsyncWriter::~AsyncWriter() {
     Stop();
@@ -319,19 +318,13 @@ bool AsyncWriter::Start(const WriterConfig& config) {
         videoStream->codecpar->color_space = AVCOL_SPC_BT709;
         videoStream->codecpar->color_range = AVCOL_RANGE_MPEG;
 
-        AudioTrackState mainAudioTrack{};
-        AudioTrackState micAudioTrack{};
+        AudioTrackState audioTrack{};
         if (config_.enableAudio && config_.audio.sampleRate > 0) {
-            mainAudioTrack.Init(fmtCtx, config_.outputPath, config_.audio, config_.audioBitrateKbps,
-                                config_.splitAudioTracks ? "Game Audio" : "Audio");
-        }
-        if (config_.splitAudioTracks && config_.micAudio.sampleRate > 0) {
-            micAudioTrack.Init(fmtCtx, config_.outputPath, config_.micAudio, config_.audioBitrateKbps, "Microphone");
+            audioTrack.Init(fmtCtx, config_.outputPath, config_.audio, config_.audioBitrateKbps, "Audio");
         }
 
         auto cleanup = [&]() {
-            mainAudioTrack.Cleanup();
-            micAudioTrack.Cleanup();
+            audioTrack.Cleanup();
             if (fmtCtx) {
                 if (!(fmtCtx->oformat->flags & AVFMT_NOFILE) && fmtCtx->pb) {
                     avio_closep(&fmtCtx->pb);
@@ -437,7 +430,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
         bool fatalMuxError = false;
         while (!fatalMuxError &&
                (running_.load(std::memory_order_acquire) || !videoQueue_.Empty() ||
-                (headerWritten && (!audioQueue_.Empty() || !micAudioQueue_.Empty())))) {
+                (headerWritten && !audioQueue_.Empty()))) {
             bool didWork = false;
 
             EncodedPacket pkt{};
@@ -453,12 +446,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             if (headerWritten) {
                 AudioChunk chunk{};
                 while (audioQueue_.TryPop(chunk)) {
-                    mainAudioTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_);
-                    didWork = true;
-                }
-
-                while (micAudioQueue_.TryPop(chunk)) {
-                    micAudioTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_);
+                    audioTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_);
                     didWork = true;
                 }
             }
@@ -467,14 +455,13 @@ bool AsyncWriter::Start(const WriterConfig& config) {
                 std::unique_lock<std::mutex> lock(wakeMutex_);
                 wakeCv_.wait_for(lock, std::chrono::milliseconds(10), [this, headerWritten]() {
                     return !running_.load(std::memory_order_acquire) || !videoQueue_.Empty() ||
-                           (headerWritten && (!audioQueue_.Empty() || !micAudioQueue_.Empty()));
+                           (headerWritten && !audioQueue_.Empty());
                 });
             }
         }
 
         if (headerWritten) {
-            mainAudioTrack.Flush(fmtCtx, avPkt, bytesWritten_);
-            micAudioTrack.Flush(fmtCtx, avPkt, bytesWritten_);
+            audioTrack.Flush(fmtCtx, avPkt, bytesWritten_);
             av_write_trailer(fmtCtx);
         }
 
@@ -496,8 +483,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             audioOut.open(config_.outputPath + ".f32.pcm", std::ios::binary | std::ios::trunc);
         }
 
-        while (running_.load(std::memory_order_acquire) || !videoQueue_.Empty() ||
-               !audioQueue_.Empty() || !micAudioQueue_.Empty()) {
+        while (running_.load(std::memory_order_acquire) || !videoQueue_.Empty() || !audioQueue_.Empty()) {
             bool didWork = false;
             EncodedPacket pkt{};
             while (videoQueue_.TryPop(pkt)) {
@@ -517,14 +503,11 @@ bool AsyncWriter::Start(const WriterConfig& config) {
                 }
                 didWork = true;
             }
-            while (micAudioQueue_.TryPop(chunk)) {
-                didWork = true;
-            }
             if (!didWork && running_.load(std::memory_order_acquire)) {
                 std::unique_lock<std::mutex> lock(wakeMutex_);
                 wakeCv_.wait_for(lock, std::chrono::milliseconds(20), [this]() {
                     return !running_.load(std::memory_order_acquire) || !videoQueue_.Empty() ||
-                           !audioQueue_.Empty() || !micAudioQueue_.Empty();
+                           !audioQueue_.Empty();
                 });
             }
         }
@@ -566,13 +549,6 @@ bool AsyncWriter::PushAudio(AudioChunk&& chunk) {
     return true;
 }
 
-bool AsyncWriter::PushMicAudio(AudioChunk&& chunk) {
-    if (!micAudioQueue_.TryPush(std::move(chunk))) {
-        return false;
-    }
-    wakeCv_.notify_one();
-    return true;
-}
 
 
 }  // namespace fr

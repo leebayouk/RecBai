@@ -1,5 +1,6 @@
 #include "capture/wgc_capture.h"
 #include "util/clock.h"
+#include "util/logger.h"
 
 #include <windows.graphics.capture.interop.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
@@ -9,7 +10,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstdio>
 #include <memory>
 
 namespace fr {
@@ -56,16 +56,17 @@ void WgcCapture::Stop() {
     cbState_.reset();
 }
 
-bool WgcCapture::InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCursor) {
+bool WgcCapture::InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCursor, uint32_t targetFps) {
     Stop();
 
     gpu_ = &gpu;
     hwnd_ = hwnd;
     captureCursor_ = captureCursor;
+    targetFps_ = targetFps;
     cbState_ = std::make_shared<CallbackState>();
 
     if (!gpu_ || !hwnd_ || !IsWindow(hwnd_)) {
-        std::fprintf(stderr, "[WgcCapture] Invalid GPU context or HWND.\n");
+        LogLine("ERROR", "WgcCapture: Invalid GPU context or HWND.");
         return false;
     }
 
@@ -77,14 +78,13 @@ bool WgcCapture::InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCur
             winrt::guid_of<wgc::IGraphicsCaptureItem>(),
             winrt::put_abi(item_));
         if (FAILED(hr) || !item_) {
-            std::fprintf(stderr, "[WgcCapture] CreateForWindow failed: 0x%08X\n",
-                         static_cast<unsigned>(hr));
+            LogLine("ERROR", "WgcCapture: CreateForWindow failed (0x%08X).", static_cast<unsigned>(hr));
             return false;
         }
 
         poolSize_ = item_.Size();
         if (poolSize_.Width <= 0 || poolSize_.Height <= 0) {
-            std::fprintf(stderr, "[WgcCapture] Target window has zero dimensions.\n");
+            LogLine("ERROR", "WgcCapture: Target window has zero dimensions.");
             return false;
         }
 
@@ -117,6 +117,22 @@ bool WgcCapture::InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCur
             }
         } catch (...) {}
 
+        // Native Windows 11 WGC frame-rate pacing: let the OS throttle frame delivery directly to targetFps.
+        if (targetFps_ > 0) {
+            if constexpr (requires(wgc::GraphicsCaptureSession s, winrt::Windows::Foundation::TimeSpan ts) {
+                              s.MinUpdateInterval(ts);
+                          }) {
+                try {
+                    if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
+                            L"Windows.Graphics.Capture.GraphicsCaptureSession", L"MinUpdateInterval")) {
+                        // Slightly below exact 1/fps (95%) so VSync jitter never drops a frame.
+                        const int64_t ticks = 9'500'000LL / static_cast<int64_t>(targetFps_);
+                        session_.MinUpdateInterval(winrt::Windows::Foundation::TimeSpan{ticks});
+                    }
+                } catch (...) {}
+            }
+        }
+
         auto state = cbState_;
         closedToken_ = item_.Closed([state](auto&&, auto&&) {
             state->closed.store(true, std::memory_order_release);
@@ -134,8 +150,7 @@ bool WgcCapture::InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCur
         session_.StartCapture();
         return true;
     } catch (const winrt::hresult_error& err) {
-        std::fprintf(stderr, "[WgcCapture] WinRT error 0x%08X: %ls\n",
-                     static_cast<unsigned>(err.code().value), err.message().c_str());
+        LogLine("ERROR", "WgcCapture: WinRT error 0x%08X: %ls", static_cast<unsigned>(err.code().value), err.message().c_str());
         Stop();
         return false;
     }
@@ -145,7 +160,7 @@ bool WgcCapture::Recreate() {
     if (!gpu_ || !hwnd_) {
         return false;
     }
-    return InitializeForWindow(*gpu_, hwnd_, captureCursor_);
+    return InitializeForWindow(*gpu_, hwnd_, captureCursor_, targetFps_);
 }
 
 CaptureResult WgcCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFrame) {
@@ -229,8 +244,7 @@ CaptureResult WgcCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFra
         outFrame.height = activeH;
         return CaptureResult::Frame;
     } catch (const winrt::hresult_error& err) {
-        std::fprintf(stderr, "[WgcCapture] AcquireFrame WinRT error 0x%08X: %ls\n",
-                     static_cast<unsigned>(err.code().value), err.message().c_str());
+        LogLine("ERROR", "WgcCapture: AcquireFrame WinRT error 0x%08X: %ls", static_cast<unsigned>(err.code().value), err.message().c_str());
         ReleaseFrame();
         return (cbState_ && cbState_->closed.load(std::memory_order_acquire))
                    ? CaptureResult::Closed

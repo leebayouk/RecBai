@@ -23,7 +23,7 @@ Ultra-lightweight native Windows 10/11 screen and game recorder written in C++20
 - **Compact High-Quality Output:**
   - Bandicam-style 10%–100% quality slider (default `80%` / `QP 21`) with closed-GOP IDR intervals and `+faststart` MP4 or Opus MKV.
   - **Auto-Stop Presets:** Time limits (`30s`–`120s`) and Discord file-size targets (`20 MB`, `25 MB`, `50 MB`, `100 MB`, `1 GB`).
-  - **One-Click Copy:** Copy the last saved recording directly to the Windows clipboard (`Ctrl+V` into Discord or Explorer).
+  - **Auto-Naming & Lossless Quick-Trim:** Automatically names clips after the active game or window, lets you cut out start/end downtime in under a second via FFmpeg stream copy (**Trim**), and copies the saved video straight to your clipboard (**Copy**).
 - **Per-App Audio Capture & Clean Mic DSP:**
   - Optional **Game Audio Only (Per-App)** uses Windows 10/11 WASAPI Process Loopback to record only the active game and exclude Discord or browser sounds (with automatic system loopback fallback).
   - Real-time system + microphone mixer with independent volume sliders (`0%`–`150%`), live VU meters, and built-in **Clean Mic** noise gate, auto-leveler, and soft limiter.

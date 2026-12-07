@@ -17,7 +17,7 @@ namespace fr {
 // DXGI Desktop Duplication when exclusive fullscreen (D3D fullscreen) is active.
 class GameCaptureSource final : public ICaptureSource {
 public:
-    bool Initialize(D3DContext& gpu, uint32_t fallbackMonitorIndex = 0, bool captureCursor = true);
+    bool Initialize(D3DContext& gpu, uint32_t fallbackMonitorIndex = 0, bool captureCursor = true, uint32_t targetFps = 0);
 
     CaptureResult AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFrame) override;
     void ReleaseFrame() override;
@@ -35,6 +35,7 @@ private:
     D3DContext* gpu_ = nullptr;
     uint32_t monitorIndex_ = 0;
     bool captureCursor_ = true;
+    uint32_t targetFps_ = 0;
 
     HWND currentHwnd_ = nullptr;
     bool usingDxgi_ = false;

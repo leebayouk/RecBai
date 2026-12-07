@@ -28,6 +28,7 @@ public:
     const char* Name() const noexcept override { return "Media Foundation Hardware MFT (D3D11)"; }
 
 private:
+    void RefreshOutputStreamInfo();
     bool TryInitializeCandidate(IMFActivate* activate, bool useD3dManager);
     bool EnsureStagingTexture(ID3D11Texture2D* srcTex);
     bool ProcessAsyncEvents(std::vector<EncodedPacket>& outPackets, bool waitForNeedInput, bool waitForDrain);

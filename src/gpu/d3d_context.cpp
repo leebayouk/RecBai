@@ -1,11 +1,11 @@
 #include "gpu/d3d_context.h"
+#include "util/logger.h"
 
 #include <d3d11_4.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
 #include <winrt/base.h>
 
 #include <algorithm>
-#include <cstdio>
 #include <cwchar>
 #include <vector>
 
@@ -25,21 +25,36 @@ GpuVendor ClassifyVendor(uint32_t vendorId) noexcept {
     }
 }
 
+template <typename Fn>
+void ForEachAdapter(Fn&& fn) {
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory) {
+        return;
+    }
+    for (UINT i = 0; ; ++i) {
+        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+        if (factory->EnumAdapters1(i, &adapter) == DXGI_ERROR_NOT_FOUND) {
+            break;
+        }
+        if (adapter && !fn(i, adapter.Get())) {
+            break;
+        }
+    }
+}
+
 }  // namespace
 
 bool D3DContext::Initialize(uint32_t adapterIndex) {
     Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
     HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[D3DContext] CreateDXGIFactory1 failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
+        LogLine("ERROR", "D3DContext: CreateDXGIFactory1 failed (0x%08X).", static_cast<unsigned>(hr));
         return false;
     }
 
     hr = factory->EnumAdapters1(adapterIndex, &adapter_);
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[D3DContext] EnumAdapters1(%u) failed: 0x%08X\n",
-                     adapterIndex, static_cast<unsigned>(hr));
+        LogLine("ERROR", "D3DContext: EnumAdapters1(%u) failed (0x%08X).", adapterIndex, static_cast<unsigned>(hr));
         return false;
     }
 
@@ -74,7 +89,6 @@ bool D3DContext::Initialize(uint32_t adapterIndex) {
                            &achieved,
                            &context_);
     if (FAILED(hr)) {
-        // Retry without debug layer if Graphics Tools optional feature is not installed.
         flags &= ~D3D11_CREATE_DEVICE_DEBUG;
         hr = D3D11CreateDevice(adapter_.Get(),
                                D3D_DRIVER_TYPE_UNKNOWN,
@@ -88,13 +102,10 @@ bool D3DContext::Initialize(uint32_t adapterIndex) {
                                &context_);
     }
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[D3DContext] D3D11CreateDevice failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
+        LogLine("ERROR", "D3DContext: D3D11CreateDevice failed (0x%08X).", static_cast<unsigned>(hr));
         return false;
     }
 
-    // Use ID3D11Multithread (d3d11_4.h) so WGC's free-threaded pool, MF/NVENC/AMF,
-    // and the capture loop can safely share one ID3D11Device.
     Microsoft::WRL::ComPtr<ID3D11Multithread> multithread;
     if (SUCCEEDED(device_.As(&multithread))) {
         multithread->SetMultithreadProtected(TRUE);
@@ -102,96 +113,67 @@ bool D3DContext::Initialize(uint32_t adapterIndex) {
 
     hr = device_.As(&videoDevice_);
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[D3DContext] QueryInterface(ID3D11VideoDevice) failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
+        LogLine("ERROR", "D3DContext: QueryInterface(ID3D11VideoDevice) failed (0x%08X).", static_cast<unsigned>(hr));
         return false;
     }
 
     hr = context_.As(&videoContext_);
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[D3DContext] QueryInterface(ID3D11VideoContext) failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
+        LogLine("ERROR", "D3DContext: QueryInterface(ID3D11VideoContext) failed (0x%08X).", static_cast<unsigned>(hr));
         return false;
     }
 
     hr = device_.As(&dxgiDevice_);
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[D3DContext] QueryInterface(IDXGIDevice) failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
+        LogLine("ERROR", "D3DContext: QueryInterface(IDXGIDevice) failed (0x%08X).", static_cast<unsigned>(hr));
         return false;
     }
 
     winrt::com_ptr<IInspectable> inspectable;
     hr = CreateDirect3D11DeviceFromDXGIDevice(dxgiDevice_.Get(), inspectable.put());
     if (FAILED(hr)) {
-        std::fprintf(stderr, "[D3DContext] CreateDirect3D11DeviceFromDXGIDevice failed: 0x%08X\n",
-                     static_cast<unsigned>(hr));
+        LogLine("ERROR", "D3DContext: CreateDirect3D11DeviceFromDXGIDevice failed (0x%08X).", static_cast<unsigned>(hr));
         return false;
     }
     winrtDevice_ = inspectable.as<winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice>();
     return true;
 }
 
-
 int D3DContext::FindDisplayAdapterIndex(uint32_t outputIndex) {
-    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory) {
-        return -1;
-    }
-    for (UINT i = 0; ; ++i) {
-        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
-        if (factory->EnumAdapters1(i, &adapter) == DXGI_ERROR_NOT_FOUND) {
-            break;
-        }
-        if (!adapter) continue;
+    int found = -1;
+    ForEachAdapter([&](UINT i, IDXGIAdapter1* adapter) {
         Microsoft::WRL::ComPtr<IDXGIOutput> output;
         if (SUCCEEDED(adapter->EnumOutputs(outputIndex, &output)) && output) {
-            return static_cast<int>(i);
+            found = static_cast<int>(i);
+            return false;
         }
-    }
-    return -1;
+        return true;
+    });
+    return found;
 }
-
 
 int D3DContext::FindVendorAdapterIndex(GpuVendor vendor) {
-    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory) {
-        return -1;
-    }
-    for (UINT i = 0; ; ++i) {
-        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
-        if (factory->EnumAdapters1(i, &adapter) == DXGI_ERROR_NOT_FOUND) {
-            break;
-        }
-        if (!adapter) continue;
+    int found = -1;
+    ForEachAdapter([&](UINT i, IDXGIAdapter1* adapter) {
         DXGI_ADAPTER_DESC1 desc{};
-        if (SUCCEEDED(adapter->GetDesc1(&desc))) {
-            if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) continue;
-            if (ClassifyVendor(desc.VendorId) == vendor) {
-                return static_cast<int>(i);
-            }
+        if (SUCCEEDED(adapter->GetDesc1(&desc)) &&
+            (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0 &&
+            ClassifyVendor(desc.VendorId) == vendor) {
+            found = static_cast<int>(i);
+            return false;
         }
-    }
-    return -1;
+        return true;
+    });
+    return found;
 }
-
 
 std::vector<AdapterInfo> D3DContext::ListHardwareAdapters() {
     std::vector<AdapterInfo> list;
-    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory) {
-        return list;
-    }
-    for (UINT i = 0; ; ++i) {
-        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
-        if (factory->EnumAdapters1(i, &adapter) == DXGI_ERROR_NOT_FOUND) {
-            break;
-        }
-        if (!adapter) continue;
+    ForEachAdapter([&](UINT i, IDXGIAdapter1* adapter) {
         DXGI_ADAPTER_DESC1 desc{};
-        if (FAILED(adapter->GetDesc1(&desc))) continue;
-        if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) continue;
-        if (desc.VendorId == 0x1414) continue;  // Skip Microsoft Basic Render Driver
+        if (FAILED(adapter->GetDesc1(&desc))) return true;
+        if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) return true;
+        if (desc.VendorId == 0x1414) return true;  // Skip Microsoft Basic Render Driver
 
         AdapterInfo info{};
         info.adapterIndex = i;
@@ -201,24 +183,15 @@ std::vector<AdapterInfo> D3DContext::ListHardwareAdapters() {
         info.dedicatedVramBytes = desc.DedicatedVideoMemory;
         info.vendor = ClassifyVendor(desc.VendorId);
         list.push_back(std::move(info));
-    }
+        return true;
+    });
     return list;
 }
 
-
 std::vector<MonitorInfo> D3DContext::ListDisplayMonitors() {
     std::vector<MonitorInfo> list;
-    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory) {
-        return list;
-    }
     uint32_t displayNum = 1;
-    for (UINT a = 0; ; ++a) {
-        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
-        if (factory->EnumAdapters1(a, &adapter) == DXGI_ERROR_NOT_FOUND) {
-            break;
-        }
-        if (!adapter) continue;
+    ForEachAdapter([&](UINT a, IDXGIAdapter1* adapter) {
         for (UINT o = 0; ; ++o) {
             Microsoft::WRL::ComPtr<IDXGIOutput> output;
             if (adapter->EnumOutputs(o, &output) == DXGI_ERROR_NOT_FOUND) {
@@ -251,7 +224,8 @@ std::vector<MonitorInfo> D3DContext::ListDisplayMonitors() {
             list.push_back(std::move(info));
             ++displayNum;
         }
-    }
+        return true;
+    });
     return list;
 }
 

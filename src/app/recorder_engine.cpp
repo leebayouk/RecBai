@@ -48,14 +48,6 @@ RecorderEngine::~RecorderEngine() {
     Stop();
 }
 
-bool RecorderEngine::ProbeGpu(uint32_t adapterIndex, AdapterInfo& outInfo) {
-    D3DContext probe;
-    if (!probe.Initialize(adapterIndex)) {
-        return false;
-    }
-    outInfo = probe.Info();
-    return true;
-}
 
 void RecorderEngine::SetStatus(const std::wstring& text) {
     std::lock_guard<std::mutex> lock(statusMutex_);
@@ -200,14 +192,14 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             return;
         }
         auto wgc = std::make_unique<WgcCapture>();
-        if (!wgc->InitializeForWindow(gpu, config.targetWindow, config.captureCursor)) {
+        if (!wgc->InitializeForWindow(gpu, config.targetWindow, config.captureCursor, config.fps)) {
             finishWithError(L"Error: Windows.Graphics.Capture failed.");
             return;
         }
         capture = std::move(wgc);
     } else {
         auto game = std::make_unique<GameCaptureSource>();
-        if (!game->Initialize(gpu, config.monitorIndex, config.captureCursor)) {
+        if (!game->Initialize(gpu, config.monitorIndex, config.captureCursor, config.fps)) {
             finishWithError(L"Error: Game Capture initialization failed.");
             return;
         }
@@ -247,7 +239,6 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     encCfg.bitrateKbps = (config.rateControl == RateControlMode::QVBR) ? smartCapKbps : std::max(500u, config.bitrateKbps);
     encCfg.codec = config.codec;
     encCfg.lowLatency = false;
-    encCfg.tenBit = false;
 
     auto encoder = CreateHardwareEncoder(gpu, encCfg, config.encodeAdapterIndex);
     if (!encoder) {
@@ -256,7 +247,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     }
 
     ColorConverter converter;
-    if (!converter.Initialize(gpu, outW, outH, false)) {
+    if (!converter.Initialize(gpu, outW, outH)) {
         finishWithError(L"Error: Hardware BGRA->NV12 converter failed.");
         return;
     }
@@ -273,7 +264,6 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     WasapiCapture sysAudio;
     WasapiCapture micAudio;
     AudioFormat activeAudioFmt{};
-    AudioFormat micAudioFmt{};
     bool sysRunning = false;
     std::atomic<bool> micRunning{false};
 
@@ -323,16 +313,16 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             }
         }, config.micAudioDeviceId, 0);
         if (micOk) {
-            micAudioFmt = micAudio.Format();
+            const AudioFormat mf = micAudio.Format();
             if (sysRunning) {
                 mixer.Configure(activeAudioFmt.sampleRate, activeAudioFmt.channels,
-                                micAudioFmt.sampleRate, micAudioFmt.channels);
+                                mf.sampleRate, mf.channels);
             } else {
-                activeAudioFmt = micAudioFmt;
+                activeAudioFmt = mf;
             }
             micRunning.store(true, std::memory_order_release);
             LogLine("INFO", "WASAPI Microphone started (%u Hz, %u ch, cleanMic=%d).",
-                    micAudioFmt.sampleRate, micAudioFmt.channels, config.cleanMic ? 1 : 0);
+                    mf.sampleRate, mf.channels, config.cleanMic ? 1 : 0);
         } else {
             LogLine("WARN", "WASAPI Microphone failed to start.");
         }
@@ -345,10 +335,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     wCfg.outputPath = config.outputPath;
     wCfg.video = encCfg;
     wCfg.audio = activeAudioFmt;
-    wCfg.micAudio = micAudioFmt;
     wCfg.audioBitrateKbps = config.audioBitrateKbps;
     wCfg.enableAudio = anyAudio;
-    wCfg.splitAudioTracks = false;
     if (!writer.Start(wCfg)) {
         sysAudio.Stop();
         micAudio.Stop();

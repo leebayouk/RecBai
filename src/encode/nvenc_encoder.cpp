@@ -5,7 +5,6 @@
 #include <dxgi.h>
 
 #include <algorithm>
-#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -256,7 +255,6 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
         return false;
     }
 
-    const bool supports10Bit = QueryNvencCap(*api, encoder_, codecGuid, NV_ENC_CAPS_SUPPORT_10BIT_ENCODE) > 0;
     const bool supportsTempAq = QueryNvencCap(*api, encoder_, codecGuid, NV_ENC_CAPS_SUPPORT_TEMPORAL_AQ) > 0;
     const bool supportsAsync = QueryNvencCap(*api, encoder_, codecGuid, NV_ENC_CAPS_ASYNC_ENCODE_SUPPORT) > 0;
 
@@ -314,7 +312,6 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
             (supportsTempAq && !highFps && config_.rateControl != RateControlMode::CQP) ? 1 : 0;
     }
 
-    usingTenBit_ = false;
     const uint32_t targetRefs = ultraHighFps ? 1u : (highFps ? 2u : 4u);
     if (config_.codec == VideoCodec::H264) {
         auto& h264 = encCfg.encodeCodecConfig.h264Config;
@@ -344,14 +341,8 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
         hevc.hevcVUIParameters.colourPrimaries = static_cast<decltype(hevc.hevcVUIParameters.colourPrimaries)>(1);
         hevc.hevcVUIParameters.transferCharacteristics = static_cast<decltype(hevc.hevcVUIParameters.transferCharacteristics)>(1);
         hevc.hevcVUIParameters.colourMatrix = static_cast<decltype(hevc.hevcVUIParameters.colourMatrix)>(1);
-        if (config_.tenBit && supports10Bit) {
-            encCfg.profileGUID = NV_ENC_HEVC_PROFILE_MAIN10_GUID;
-            hevc.pixelBitDepthMinus8 = 2;
-            usingTenBit_ = true;
-        } else {
-            encCfg.profileGUID = NV_ENC_HEVC_PROFILE_MAIN_GUID;
-            hevc.pixelBitDepthMinus8 = 0;
-        }
+        encCfg.profileGUID = NV_ENC_HEVC_PROFILE_MAIN_GUID;
+        hevc.pixelBitDepthMinus8 = 0;
     }
 #ifdef NV_ENC_CODEC_AV1_GUID
     else if (config_.codec == VideoCodec::AV1) {
@@ -394,11 +385,6 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
     }
     if (st != NV_ENC_SUCCESS) {
         encCfg.rcParams.enableAQ = 0;
-        if (usingTenBit_) {
-            usingTenBit_ = false;
-            encCfg.profileGUID = NV_ENC_HEVC_PROFILE_MAIN_GUID;
-            encCfg.encodeCodecConfig.hevcConfig.pixelBitDepthMinus8 = 0;
-        }
         st = api->nvEncInitializeEncoder(encoder_, &initParams);
         if (st != NV_ENC_SUCCESS) {
             LogLine("WARN", "NvencEncoder: nvEncInitializeEncoder failed (%d) for codec %d.",
@@ -439,11 +425,10 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
         }
     }
 
-    LogLine("INFO", "NvencEncoder initialized (crossGpu=%d, async=%d, %ux%u @ %u fps, preset=%s, codec=%d, 10bit=%d, AQ=%d).",
+    LogLine("INFO", "NvencEncoder initialized (crossGpu=%d, async=%d, %ux%u @ %u fps, preset=%s, codec=%d, AQ=%d).",
             crossGpu_ ? 1 : 0, asyncMode_ ? 1 : 0, config_.width, config_.height, config_.fpsNum,
             ultraHighFps ? "P3-LL" : (highFps ? "P4-LL" : "P5-HQ"),
-            static_cast<int>(config_.codec), usingTenBit_ ? 1 : 0,
-            encCfg.rcParams.enableAQ ? 1 : 0);
+            static_cast<int>(config_.codec), encCfg.rcParams.enableAQ ? 1 : 0);
     return true;
 }
 
@@ -458,6 +443,16 @@ bool NvencEncoder::EnsureCrossGpuSurfaces(const D3D11_TEXTURE2D_DESC& srcDesc) {
 
     auto* api = static_cast<NV_ENCODE_API_FUNCTION_LIST*>(apiTable_);
     if (encoder_ && api) {
+        while (!pendingAsyncSlots_.empty()) {
+            const PendingAsyncFrame item = pendingAsyncSlots_.front();
+            pendingAsyncSlots_.pop_front();
+            if (asyncMode_ && item.slot < kBitstreamSlots && completionEvents_[item.slot]) {
+                WaitForSingleObject(completionEvents_[item.slot], 500);
+            }
+            if (item.mappedInput) {
+                api->nvEncUnmapInputResource(encoder_, item.mappedInput);
+            }
+        }
         for (auto& u : nvUploadTex_) {
             if (!u) continue;
             auto it = registeredResources_.find(u.Get());
@@ -532,8 +527,7 @@ ID3D11Texture2D* NvencEncoder::UploadStagingSlotToNv(size_t stagingSlot, size_t 
         return nullptr;
     }
 
-    const uint32_t bpp = (stagingDesc_.Format == DXGI_FORMAT_P010) ? 2u : 1u;
-    const uint32_t rowBytes = stagingDesc_.Width * bpp;
+    const uint32_t rowBytes = stagingDesc_.Width;
     const uint32_t totalRows = stagingDesc_.Height + (stagingDesc_.Height / 2u);
     const auto* srcBytes = static_cast<const uint8_t*>(srcMap.pData);
     auto* dstBytes = static_cast<uint8_t*>(dstMap.pData);
@@ -604,7 +598,7 @@ bool NvencEncoder::EncodeNativeTexture(ID3D11Texture2D* encodeTex,
         reg.resourceToRegister = encodeTex;
         reg.width = config_.width;
         reg.height = config_.height;
-        reg.bufferFormat = usingTenBit_ ? NV_ENC_BUFFER_FORMAT_YUV420_10BIT : NV_ENC_BUFFER_FORMAT_NV12;
+        reg.bufferFormat = NV_ENC_BUFFER_FORMAT_NV12;
         reg.bufferUsage = NV_ENC_INPUT_IMAGE;
         const NVENCSTATUS regSt = api->nvEncRegisterResource(encoder_, &reg);
         if (regSt != NV_ENC_SUCCESS) {
@@ -631,9 +625,6 @@ bool NvencEncoder::EncodeNativeTexture(ID3D11Texture2D* encodeTex,
     }
 
     const size_t slot = asyncMode_ ? asyncWriteIdx_ : 0u;
-    if (asyncMode_) {
-        asyncWriteIdx_ = (asyncWriteIdx_ + 1u) % kBitstreamSlots;
-    }
 
     NV_ENC_PIC_PARAMS pic{};
     pic.version = NV_ENC_PIC_PARAMS_VER;
@@ -661,6 +652,7 @@ bool NvencEncoder::EncodeNativeTexture(ID3D11Texture2D* encodeTex,
 
     if (encStatus == NV_ENC_SUCCESS) {
         if (asyncMode_) {
+            asyncWriteIdx_ = (asyncWriteIdx_ + 1u) % kBitstreamSlots;
             pendingAsyncSlots_.push_back(PendingAsyncFrame{slot, mapParams.mappedResource});
             if (pendingAsyncSlots_.size() >= kBitstreamSlots) {
                 const PendingAsyncFrame readyItem = pendingAsyncSlots_.front();

@@ -38,7 +38,6 @@ public:
     const char* Name() const noexcept override {
         return crossGpu_ ? "NVIDIA NVENC (Optimus Cross-GPU)" : "NVIDIA NVENC (Direct D3D11)";
     }
-    bool UsingTenBit() const noexcept override { return usingTenBit_; }
 
 private:
     struct PendingAsyncFrame {
@@ -64,7 +63,6 @@ private:
     bool asyncMode_ = false;
 
     EncodeConfig config_{};
-    bool usingTenBit_ = false;
     bool crossGpu_ = false;
     uint64_t framesSubmitted_ = 0;
     uint32_t errorLogCount_ = 0;

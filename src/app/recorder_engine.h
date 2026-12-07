@@ -33,7 +33,6 @@ struct RecorderConfig {
     bool enableMic = false;
     bool cleanMic = true;
     bool gameAudioOnly = false;    // Per-app WASAPI Process Loopback
-    bool splitAudioTracks = false;
     std::wstring sysAudioDeviceId;
     std::wstring micAudioDeviceId;
     uint32_t audioBitrateKbps = 96;
@@ -47,7 +46,6 @@ struct RecorderConfig {
     uint32_t bitrateKbps = 15000;
     uint32_t qp = 21;
     VideoCodec codec = VideoCodec::HEVC;
-    bool tenBitHevc = false;
 
     uint32_t autoStopSeconds = 0;  // 0 = disabled
     uint64_t autoStopBytes = 0;    // 0 = disabled
@@ -72,8 +70,6 @@ struct RecorderStats {
 class RecorderEngine {
 public:
     ~RecorderEngine();
-
-    static bool ProbeGpu(uint32_t adapterIndex, AdapterInfo& outInfo);
 
     bool Start(const RecorderConfig& config);
     void Stop();
