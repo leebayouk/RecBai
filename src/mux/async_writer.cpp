@@ -11,6 +11,7 @@
 #include <cstring>
 #include <fstream>
 #include <future>
+#include <string>
 #include <vector>
 
 #ifdef FR_ENABLE_FFMPEG

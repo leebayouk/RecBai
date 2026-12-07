@@ -3,6 +3,8 @@
 #include <dwmapi.h>
 #include <algorithm>
 #include <cwctype>
+#include <string>
+#include <vector>
 
 namespace fr {
 namespace {

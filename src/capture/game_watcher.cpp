@@ -3,6 +3,7 @@
 
 #include <shellapi.h>
 #include <cstdio>
+#include <memory>
 
 namespace fr {
 namespace {

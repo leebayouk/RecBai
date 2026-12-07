@@ -17,6 +17,7 @@
 #include <cmath>
 #include <memory>
 #include <vector>
+#include <string>
 
 namespace fr {
 
@@ -136,9 +137,12 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     };
 
     uint32_t activeAdapter = config.adapterIndex;
-    if (config.mode == CaptureMode::Fullscreen || config.mode == CaptureMode::Game) {
-        // On Optimus laptops where Windows forces the dGPU as Adapter 0, DXGI Desktop Duplication
-        // only works on the adapter that actually owns the display output (typically the iGPU).
+    if (config.mode == CaptureMode::Window && config.encodeAdapterIndex >= 0) {
+        // WGC window capture works on any GPU adapter, so run directly on the user's selected GPU (zero-copy).
+        activeAdapter = static_cast<uint32_t>(config.encodeAdapterIndex);
+    } else if (config.mode == CaptureMode::Fullscreen || config.mode == CaptureMode::Game) {
+        // On Optimus laptops, DXGI Desktop Duplication must run on the display-owning adapter (typically iGPU),
+        // while encoding runs on `config.encodeAdapterIndex` (e.g., dedicated GTX 1650 via cross-GPU NVENC).
         const int displayAdapter = D3DContext::FindDisplayAdapterIndex(config.monitorIndex);
         if (displayAdapter >= 0 && static_cast<uint32_t>(displayAdapter) != activeAdapter) {
             LogLine("INFO", "Optimus/Hybrid GPU detected: using display-owning adapter %d for DXGI capture.",
@@ -149,8 +153,12 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
 
     D3DContext gpu;
     if (!gpu.Initialize(activeAdapter)) {
-        finishWithError(L"Error: Failed to initialize Direct3D 11.");
-        return;
+        if (activeAdapter == config.adapterIndex || !gpu.Initialize(config.adapterIndex)) {
+            finishWithError(L"Error: Failed to initialize Direct3D 11.");
+            return;
+        }
+        LogLine("WARN", "Fallback to primary adapter %u after adapter %u failed D3D11 init.",
+                config.adapterIndex, activeAdapter);
     }
 
     std::unique_ptr<ICaptureSource> capture;
@@ -216,7 +224,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     encCfg.lowLatency = false;
     encCfg.tenBit = (config.tenBitHevc && config.codec == VideoCodec::HEVC);
 
-    auto encoder = CreateHardwareEncoder(gpu, encCfg);
+    auto encoder = CreateHardwareEncoder(gpu, encCfg, config.encodeAdapterIndex);
     if (!encoder) {
         finishWithError(L"Error: No hardware encoder available for selected codec.");
         return;
@@ -231,7 +239,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         // Release 10-bit session first so GPUs with strict concurrent encoder limits never fail fallback.
         encoder.reset();
         encCfg.tenBit = false;
-        encoder = CreateHardwareEncoder(gpu, encCfg);
+        encoder = CreateHardwareEncoder(gpu, encCfg, config.encodeAdapterIndex);
         if (!encoder) {
             finishWithError(L"Error: Failed to initialize 8-bit hardware encoder fallback.");
             return;

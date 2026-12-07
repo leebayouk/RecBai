@@ -5,6 +5,7 @@
 #include <winrt/base.h>
 
 #include <cstdio>
+#include <vector>
 
 namespace fr {
 namespace {
@@ -42,6 +43,7 @@ bool D3DContext::Initialize(uint32_t adapterIndex) {
 
     DXGI_ADAPTER_DESC1 desc{};
     adapter_->GetDesc1(&desc);
+    info_.adapterIndex = adapterIndex;
     info_.name = desc.Description;
     info_.vendorId = desc.VendorId;
     info_.deviceId = desc.DeviceId;
@@ -169,6 +171,36 @@ int D3DContext::FindVendorAdapterIndex(GpuVendor vendor) {
         }
     }
     return -1;
+}
+
+
+std::vector<AdapterInfo> D3DContext::ListHardwareAdapters() {
+    std::vector<AdapterInfo> list;
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory) {
+        return list;
+    }
+    for (UINT i = 0; ; ++i) {
+        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+        if (factory->EnumAdapters1(i, &adapter) == DXGI_ERROR_NOT_FOUND) {
+            break;
+        }
+        if (!adapter) continue;
+        DXGI_ADAPTER_DESC1 desc{};
+        if (FAILED(adapter->GetDesc1(&desc))) continue;
+        if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) continue;
+        if (desc.VendorId == 0x1414) continue;  // Skip Microsoft Basic Render Driver
+
+        AdapterInfo info{};
+        info.adapterIndex = i;
+        info.name = desc.Description;
+        info.vendorId = desc.VendorId;
+        info.deviceId = desc.DeviceId;
+        info.dedicatedVramBytes = desc.DedicatedVideoMemory;
+        info.vendor = ClassifyVendor(desc.VendorId);
+        list.push_back(std::move(info));
+    }
+    return list;
 }
 
 }  // namespace fr

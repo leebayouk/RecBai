@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 #ifdef FR_ENABLE_NVENC
 #include <nvEncodeAPI.h>

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag (e.g. v1.0.35) to publish a GitHub Release"
+        description: "Release tag (e.g. v1.0.36) to publish a GitHub Release"
         required: false
         default: ""
 
@@ -31,48 +31,32 @@ jobs:
             $tag = "${{ github.ref_name }}"
           }
           $clean = $tag.TrimStart("v", "V")
-          if ([string]::IsNullOrWhiteSpace($clean)) { $clean = "1.0.35" }
+          if ([string]::IsNullOrWhiteSpace($clean)) { $clean = "1.0.36" }
           echo "version=$clean" >> $env:GITHUB_OUTPUT
           echo "tag=$tag" >> $env:GITHUB_OUTPUT
 
-      - name: Cache vcpkg FFmpeg build
-        uses: actions/cache@v5
-        with:
-          path: |
-            ${{ github.workspace }}/vcpkg_installed
-            ${{ env.LOCALAPPDATA }}/vcpkg/archives
-          key: vcpkg-recbai-x64-${{ hashFiles('vcpkg.json') }}
-
-      - name: Checkout AMD AMF & NVIDIA NVENC SDK headers (open-source)
+      - name: Download prebuilt FFmpeg, AMD AMF, and NVIDIA NVENC headers
         shell: pwsh
         run: |
+          New-Item -ItemType Directory -Force -Path third_party | Out-Null
+          curl.exe -fsSL -o third_party/ffmpeg.zip "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl-shared.zip"
+          Expand-Archive -Path third_party/ffmpeg.zip -DestinationPath third_party/ffmpeg -Force
           git clone --depth 1 https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git third_party/AMF
           git clone --branch n12.1.14.0 --depth 1 https://github.com/FFmpeg/nv-codec-headers.git third_party/nv-codec-headers
 
-      - name: Configure CMake (MSVC x64 + FFmpeg + AMD AMF + Auto-Updater)
+      - name: Configure CMake (MSVC x64 + Prebuilt FFmpeg + AMF + NVENC)
         shell: pwsh
         run: |
-          $argsList = @(
-            "-S", ".",
-            "-B", "build",
-            "-A", "x64",
-            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake",
-            "-DVCPKG_TARGET_TRIPLET=x64-windows",
-            "-DRECBAI_VERSION=${{ steps.ver.outputs.version }}",
-            "-DRECBAI_GITHUB_REPO=${{ github.repository }}",
-            "-DFR_USE_FFMPEG=ON",
-            "-DAMF_SDK_DIR=$($PWD.Path)/third_party/AMF/amf/public/include"
-          )
-          if (Test-Path "third_party/nv-codec-headers/include/ffnvcodec/nvEncodeAPI.h") {
-            Write-Host "Found nv-codec-headers (n12.1.14.0) - enabling direct NVIDIA NVENC SDK"
-            $argsList += "-DNVENC_SDK_DIR=$($PWD.Path)/third_party/nv-codec-headers/include/ffnvcodec"
-          } elseif (Test-Path "third_party/nvenc/nvEncodeAPI.h") {
-            Write-Host "Found third_party/nvenc/nvEncodeAPI.h - enabling direct NVENC SDK"
-            $argsList += "-DNVENC_SDK_DIR=$($PWD.Path)/third_party/nvenc"
-          } else {
-            Write-Host "Direct NVENC SDK header not present - NVIDIA GPUs will use built-in Media Foundation NVENC MFT"
-          }
-          cmake @argsList
+          $ffmpegDir = (Get-ChildItem third_party/ffmpeg -Directory | Select-Object -First 1).FullName
+          echo "FFMPEG_DIR=$ffmpegDir" >> $env:GITHUB_ENV
+
+          cmake -S . -B build -A x64 `
+            "-DCMAKE_PREFIX_PATH=$ffmpegDir" `
+            "-DRECBAI_VERSION=${{ steps.ver.outputs.version }}" `
+            "-DRECBAI_GITHUB_REPO=${{ github.repository }}" `
+            "-DFR_USE_FFMPEG=ON" `
+            "-DAMF_SDK_DIR=$($PWD.Path)/third_party/AMF/amf/public/include" `
+            "-DNVENC_SDK_DIR=$($PWD.Path)/third_party/nv-codec-headers/include/ffnvcodec"
 
       - name: Build Release x64
         shell: pwsh
@@ -84,7 +68,10 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist/RecBai | Out-Null
           Copy-Item build/Release/RecBai.exe dist/RecBai/
-          Copy-Item build/Release/*.dll dist/RecBai/ -ErrorAction SilentlyContinue
+          Copy-Item "$env:FFMPEG_DIR/bin/avcodec-*.dll" dist/RecBai/
+          Copy-Item "$env:FFMPEG_DIR/bin/avformat-*.dll" dist/RecBai/
+          Copy-Item "$env:FFMPEG_DIR/bin/avutil-*.dll" dist/RecBai/
+          Copy-Item "$env:FFMPEG_DIR/bin/swresample-*.dll" dist/RecBai/
           Copy-Item README.md dist/RecBai/
           Compress-Archive -Path dist/RecBai/* -DestinationPath RecBai-win64.zip -Force
           Get-ChildItem dist/RecBai

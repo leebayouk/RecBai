@@ -9,10 +9,12 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace fr {
 
 struct AdapterInfo {
+    uint32_t adapterIndex = 0;
     std::wstring name;
     uint32_t vendorId = 0;
     uint32_t deviceId = 0;
@@ -27,6 +29,7 @@ public:
     bool Initialize(uint32_t adapterIndex = 0);
     static int FindDisplayAdapterIndex(uint32_t outputIndex = 0);
     static int FindVendorAdapterIndex(GpuVendor vendor);
+    static std::vector<AdapterInfo> ListHardwareAdapters();
 
     ID3D11Device* Device() const noexcept { return device_.Get(); }
     ID3D11DeviceContext* ImmediateContext() const noexcept { return context_.Get(); }

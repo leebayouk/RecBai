@@ -22,6 +22,7 @@ enum class CaptureMode {
 struct RecorderConfig {
     CaptureMode mode = CaptureMode::Fullscreen;
     uint32_t adapterIndex = 0;
+    int encodeAdapterIndex = -1;  // -1 = Auto/dedicated GPU, >=0 = user-toggled GPU
     uint32_t monitorIndex = 0;
     HWND targetWindow = nullptr;
     bool captureCursor = true;

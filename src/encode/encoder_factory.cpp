@@ -9,7 +9,43 @@
 namespace fr {
 namespace {
 
-std::unique_ptr<IVideoEncoder> TryCreateForConfig(D3DContext& gpu, const EncodeConfig& cfg) {
+std::unique_ptr<IVideoEncoder> TryCreateForConfig(D3DContext& gpu,
+                                                  const EncodeConfig& cfg,
+                                                  int preferredEncodeAdapter) {
+    const uint32_t captureIdx = gpu.Info().adapterIndex;
+
+    // 1. User explicitly selected a GPU via the header GPU toggle pill.
+    if (preferredEncodeAdapter >= 0) {
+        const auto adapters = D3DContext::ListHardwareAdapters();
+        for (const auto& ad : adapters) {
+            if (static_cast<int>(ad.adapterIndex) == preferredEncodeAdapter) {
+                if (ad.adapterIndex == captureIdx) {
+                    // Same GPU as capture: zero-copy native path
+                    if (ad.vendor == GpuVendor::Nvidia) {
+                        auto nvenc = std::make_unique<NvencEncoder>();
+                        if (nvenc->Initialize(gpu.Device(), cfg)) return nvenc;
+                    } else if (ad.vendor == GpuVendor::Amd) {
+                        auto amf = std::make_unique<AmfEncoder>();
+                        if (amf->Initialize(gpu.Device(), cfg)) return amf;
+                    }
+                    auto mf = std::make_unique<MfHwEncoder>();
+                    if (mf->Initialize(gpu.Device(), cfg)) return mf;
+                    return nullptr;
+                } else {
+                    // Different GPU from display capture (e.g., Optimus Intel UHD -> NVIDIA GTX 1650)
+                    if (ad.vendor == GpuVendor::Nvidia) {
+                        auto nvenc = std::make_unique<NvencEncoder>();
+                        if (nvenc->InitializeCrossGpu(gpu.Device(), ad.adapterIndex, cfg)) {
+                            return nvenc;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    // 2. Auto mode (or fallback if preferred GPU failed).
     if (gpu.Info().vendor == GpuVendor::Nvidia) {
         auto nvenc = std::make_unique<NvencEncoder>();
         if (nvenc->Initialize(gpu.Device(), cfg)) {
@@ -20,9 +56,8 @@ std::unique_ptr<IVideoEncoder> TryCreateForConfig(D3DContext& gpu, const EncodeC
         if (amf->Initialize(gpu.Device(), cfg)) {
             return amf;
         }
-    } else {
-        // Hybrid / Optimus laptop (e.g., Intel UHD display + NVIDIA GTX 1650 dGPU):
-        // Utilize the dedicated NVIDIA NVENC silicon directly for sharp quality & tiny files!
+    } else if (preferredEncodeAdapter < 0) {
+        // Hybrid / Optimus laptop in Auto mode: prefer dedicated NVIDIA NVENC silicon.
         const int nvIdx = D3DContext::FindVendorAdapterIndex(GpuVendor::Nvidia);
         if (nvIdx >= 0) {
             auto nvenc = std::make_unique<NvencEncoder>();
@@ -41,8 +76,10 @@ std::unique_ptr<IVideoEncoder> TryCreateForConfig(D3DContext& gpu, const EncodeC
 
 }  // namespace
 
-std::unique_ptr<IVideoEncoder> CreateHardwareEncoder(D3DContext& gpu, EncodeConfig& config) {
-    if (auto enc = TryCreateForConfig(gpu, config)) {
+std::unique_ptr<IVideoEncoder> CreateHardwareEncoder(D3DContext& gpu,
+                                                     EncodeConfig& config,
+                                                     int preferredEncodeAdapter) {
+    if (auto enc = TryCreateForConfig(gpu, config, preferredEncodeAdapter)) {
         return enc;
     }
 
@@ -51,7 +88,7 @@ std::unique_ptr<IVideoEncoder> CreateHardwareEncoder(D3DContext& gpu, EncodeConf
         LogLine("WARN", "EncoderFactory: Requested codec %d unavailable; falling back to H.264.",
                 static_cast<int>(config.codec));
         config.codec = VideoCodec::H264;
-        if (auto enc = TryCreateForConfig(gpu, config)) {
+        if (auto enc = TryCreateForConfig(gpu, config, preferredEncodeAdapter)) {
             return enc;
         }
     }

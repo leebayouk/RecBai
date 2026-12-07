@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <cstring>
 #include <future>
+#include <string>
+#include <vector>
 
 namespace fr {
 namespace {

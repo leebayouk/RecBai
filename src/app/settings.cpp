@@ -140,6 +140,9 @@ AppSettings LoadAppSettings() {
     GetPrivateProfileStringW(kSec, L"MicAudioDeviceId", L"", devBuf, 256, ini.c_str());
     s.micAudioDeviceId = devBuf;
 
+    s.preferredGpuIndex = static_cast<int>(GetPrivateProfileIntW(kSec, L"PreferredGpuIndex", -1, ini.c_str()));
+    s.windowWidth = std::clamp<int>(GetPrivateProfileIntW(kSec, L"WindowWidth", 528, ini.c_str()), 520, 1200);
+
     wchar_t dirBuf[MAX_PATH]{};
     GetPrivateProfileStringW(kSec, L"OutputDir", L"", dirBuf, MAX_PATH, ini.c_str());
     s.outputDir = dirBuf;
@@ -190,6 +193,8 @@ void SaveAppSettings(const AppSettings& s) {
 
     WritePrivateProfileStringW(kSec, L"SysAudioDeviceId", s.sysAudioDeviceId.c_str(), ini.c_str());
     WritePrivateProfileStringW(kSec, L"MicAudioDeviceId", s.micAudioDeviceId.c_str(), ini.c_str());
+    WriteInt(kSec, L"PreferredGpuIndex", s.preferredGpuIndex, ini);
+    WriteInt(kSec, L"WindowWidth", s.windowWidth, ini);
     WritePrivateProfileStringW(kSec, L"OutputDir", s.outputDir.c_str(), ini.c_str());
 }
 

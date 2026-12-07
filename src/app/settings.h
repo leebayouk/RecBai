@@ -42,6 +42,9 @@ struct AppSettings {
 
     std::wstring sysAudioDeviceId;
     std::wstring micAudioDeviceId;
+    int preferredGpuIndex = -1;  // -1 = Auto (prefer dedicated GPU), >=0 = explicit DXGI adapter
+    int windowWidth = 528;       // Persisted resizable window width (520..1200)
+
     std::wstring outputDir;
 };
 

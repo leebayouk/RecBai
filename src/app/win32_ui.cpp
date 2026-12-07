@@ -37,10 +37,15 @@ constexpr UINT_PTR kStatsTimerId = 1;
 constexpr int kHotkeyIdRecord = 1001;
 constexpr int kHotkeyIdPause = 1002;
 
-constexpr int kClientWidth = 508;
+constexpr int kMinClientWidth = 520;
 constexpr int kSimpleHeight = 412;
 constexpr int kAdvancedHeight = 652;
+constexpr int kResizeBorder = 6;
 constexpr int kWindowRadius = 18;
+
+inline int S(int px, UINT dpi) noexcept {
+    return MulDiv(px, static_cast<int>(dpi > 0 ? dpi : 96u), 96);
+}
 
 // Modern Dark Mica palette
 constexpr COLORREF kColBg = RGB(18, 21, 28);
@@ -63,6 +68,7 @@ constexpr COLORREF kColPausedAmber = RGB(251, 191, 36);
 constexpr COLORREF kColMeterBg = RGB(16, 19, 26);
 
 enum ControlId : int {
+    kIdGpuPillBtn = 96,
     kIdLogoBtn = 97,
     kIdMinBtn = 98,
     kIdCloseBtn = 99,
@@ -121,16 +127,46 @@ struct UiState {
     int backW = 0;
     int backH = 0;
 
+    UINT dpi = 96;
+    bool handlingDpiChange = false;
+    int logicalW = 528;
+    int clientW = 528;
+    int clientH = kSimpleHeight;
+
     std::wstring gpuPillText = L"Detecting GPU...";
     std::wstring timerText = L"IDLE  00:00:00";
     std::wstring telemetryText = L"Ready  \u2022  Press F11 to record";
     float sysPeak = 0.0f;
     float micPeak = 0.0f;
 
+    // Detected hardware GPUs (toggleable via header GPU pill on laptops / multi-GPU PCs)
+    std::vector<AdapterInfo> gpus;
+    size_t selectedGpuListIdx = 0;
+
     // Frameless header buttons & About dialog
     HWND logoBtn = nullptr;
+    HWND gpuPillBtn = nullptr;
     HWND minBtn = nullptr;
     HWND closeBtn = nullptr;
+
+    // All labels stored so they scale and reposition cleanly on resize & WM_DPICHANGED
+    HWND recordLabel = nullptr;
+    HWND windowLabel = nullptr;
+    HWND qualityLabel = nullptr;
+    HWND fileLabel = nullptr;
+    HWND soundLabel = nullptr;
+    HWND sysVolLabel = nullptr;
+    HWND micVolLabel = nullptr;
+    HWND encoderLabel = nullptr;
+    HWND sizeLabel = nullptr;
+    HWND fpsLabel = nullptr;
+    HWND advQualityLabel = nullptr;
+    HWND autoStopLabel = nullptr;
+    HWND outputDevLabel = nullptr;
+    HWND micDevLabel = nullptr;
+    HWND hkRecLabel = nullptr;
+    HWND hkPauseLabel = nullptr;
+    HWND saveToLabel = nullptr;
     HICON logoIcon = nullptr;
     HICON logoIconLarge = nullptr;
     HWND aboutHwnd = nullptr;
@@ -211,9 +247,10 @@ uint32_t QualityPercentToQp(int pct) noexcept {
     return static_cast<uint32_t>(std::clamp(qp, 16, 38));
 }
 
-void ApplyWindowRounding(HWND hwnd, int width, int height) {
+void ApplyWindowRounding(HWND hwnd, int width, int height, UINT dpi = 96) {
     // True rounded corners on BOTH Windows 10 (CreateRoundRectRgn) and Windows 11 (DWM).
-    HRGN rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, kWindowRadius, kWindowRadius);
+    const int rad = S(kWindowRadius, dpi);
+    HRGN rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, rad, rad);
     if (rgn) {
         SetWindowRgn(hwnd, rgn, TRUE);  // Windows takes ownership of rgn
     }
@@ -297,13 +334,14 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
             st = static_cast<UiState*>(cs->lpCreateParams);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
+            const UINT dpi = st ? st->dpi : 96u;
             ApplyDarkTitleBarAndMica(hwnd);
-            ApplyWindowRounding(hwnd, kAboutWidth, kAboutHeight);
+            ApplyWindowRounding(hwnd, S(kAboutWidth, dpi), S(kAboutHeight, dpi), dpi);
 
             HWND closeBtn = CreateWindowExW(
                 0, L"BUTTON", L"Close",
                 WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
-                kAboutWidth - 104, kAboutHeight - 44, 86, 30, hwnd,
+                S(kAboutWidth - 104, dpi), S(kAboutHeight - 44, dpi), S(86, dpi), S(30, dpi), hwnd,
                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdAboutCloseBtn)),
                 cs->hInstance, nullptr);
             if (st && st->font) {
@@ -314,7 +352,7 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         case WM_NCHITTEST: {
             POINT pt{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
             ScreenToClient(hwnd, &pt);
-            if (pt.y >= 0 && pt.y < 56) {
+            if (pt.y >= 0 && pt.y < S(56, st ? st->dpi : 96u)) {
                 return HTCAPTION;
             }
             return HTCLIENT;
@@ -340,7 +378,7 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 const RECT& rc = dis->rcItem;
                 const bool pressed = (dis->itemState & ODS_SELECTED) != 0;
                 FillRect(hdc, &rc, st->bgBrush);
-                DrawRoundedRect(hdc, rc, 8, pressed ? kColSurface : kColAccentBlue, kColAccentBlue);
+                DrawRoundedRect(hdc, rc, S(8, st->dpi), pressed ? kColSurface : kColAccentBlue, kColAccentBlue);
                 SetBkMode(hdc, TRANSPARENT);
                 SetTextColor(hdc, kColText);
                 HGDIOBJ oldF = SelectObject(hdc, st->boldFont ? st->boldFont : st->font);
@@ -369,42 +407,45 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             FillRect(hdc, &cr, st->bgBrush);
             SetBkMode(hdc, TRANSPARENT);
 
+            const UINT dpi = st->dpi;
+            auto d = [dpi](int v) noexcept { return S(v, dpi); };
+
             // Outer rounded border
             HPEN bPen = CreatePen(PS_SOLID, 1, kColCardBorder);
             HGDIOBJ oldBr = SelectObject(hdc, GetStockObject(NULL_BRUSH));
             HGDIOBJ oldPn = SelectObject(hdc, bPen);
-            RoundRect(hdc, 0, 0, cw, ch, kWindowRadius, kWindowRadius);
+            RoundRect(hdc, 0, 0, cw, ch, d(kWindowRadius), d(kWindowRadius));
             SelectObject(hdc, oldBr);
             SelectObject(hdc, oldPn);
             DeleteObject(bPen);
 
             // Header with large icon + title
             if (st->logoIconLarge) {
-                DrawIconEx(hdc, 20, 16, st->logoIconLarge, 32, 32, 0, nullptr, DI_NORMAL);
+                DrawIconEx(hdc, d(20), d(16), st->logoIconLarge, d(32), d(32), 0, nullptr, DI_NORMAL);
             }
             HGDIOBJ oldFont = SelectObject(hdc, st->brandFont);
             SetTextColor(hdc, kColText);
             const std::wstring titleStr = L"RecBai v" + Utf8ToWide(kAppVersion);
-            RECT titleRc{62, 14, cw - 20, 38};
+            RECT titleRc{d(62), d(14), cw - d(20), d(38)};
             DrawTextW(hdc, titleStr.c_str(), -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
             SelectObject(hdc, st->smallFont);
             SetTextColor(hdc, kColMuted);
-            RECT subRc{62, 36, cw - 20, 54};
+            RECT subRc{d(62), d(36), cw - d(20), d(54)};
             DrawTextW(hdc, L"Zero-Copy GPU Screen & Game Recorder for Windows", -1, &subRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
             // Card 1: Created By
-            RECT credCard{18, 64, cw - 18, 146};
-            DrawRoundedRect(hdc, credCard, 12, kColCard, kColCardBorder);
+            RECT credCard{d(18), d(64), cw - d(18), d(146)};
+            DrawRoundedRect(hdc, credCard, d(12), kColCard, kColCardBorder);
 
             SelectObject(hdc, st->boldFont ? st->boldFont : st->font);
             SetTextColor(hdc, kColAccentPurple);
-            RECT cHead{32, 72, cw - 32, 92};
+            RECT cHead{d(32), d(72), cw - d(32), d(92)};
             DrawTextW(hdc, L"CREATED BY", -1, &cHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
             SelectObject(hdc, st->font);
             SetTextColor(hdc, kColText);
-            RECT cBody{32, 96, cw - 32, 140};
+            RECT cBody{d(32), d(96), cw - d(32), d(140)};
             DrawTextW(
                 hdc,
                 L"leebayouk  \u2014  Creator, Vision & Hardware Testing\n"
@@ -412,17 +453,17 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 -1, &cBody, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
 
             // Card 2: How We Made RecBai
-            RECT howCard{18, 156, cw - 18, ch - 58};
-            DrawRoundedRect(hdc, howCard, 12, kColCard, kColCardBorder);
+            RECT howCard{d(18), d(156), cw - d(18), ch - d(58)};
+            DrawRoundedRect(hdc, howCard, d(12), kColCard, kColCardBorder);
 
             SelectObject(hdc, st->boldFont ? st->boldFont : st->font);
             SetTextColor(hdc, kColAccentBlue);
-            RECT hHead{32, 166, cw - 32, 186};
+            RECT hHead{d(32), d(166), cw - d(32), d(186)};
             DrawTextW(hdc, L"HOW RECBAI WORKS", -1, &hHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
             SelectObject(hdc, st->smallFont);
             SetTextColor(hdc, kColText);
-            RECT hBody{32, 190, cw - 32, ch - 66};
+            RECT hBody{d(32), d(190), cw - d(32), ch - d(66)};
             DrawTextW(
                 hdc,
                 L"\u2022 Pure C++20 & Native Win32 \u2014 zero Electron/WebView bloat, 0% idle CPU, and cached Dark Mica rendering.\n"
@@ -436,7 +477,7 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             // Footer note aligned dead-center with the Close button
             SelectObject(hdc, st->smallFont);
             SetTextColor(hdc, kColMuted);
-            RECT footRc{20, ch - 44, cw - 116, ch - 14};
+            RECT footRc{d(20), ch - d(44), cw - d(116), ch - d(14)};
             DrawTextW(hdc, L"Built together by leebayouk & Gemini", -1, &footRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
             SelectObject(hdc, oldFont);
@@ -480,15 +521,17 @@ void ShowAboutWindow(UiState& st) {
         }
     }
 
+    const int aw = S(kAboutWidth, st.dpi);
+    const int ah = S(kAboutHeight, st.dpi);
     RECT pr{};
     GetWindowRect(st.hwnd, &pr);
-    const int x = pr.left + ((pr.right - pr.left) - kAboutWidth) / 2;
-    const int y = pr.top + ((pr.bottom - pr.top) - kAboutHeight) / 2;
+    const int x = pr.left + ((pr.right - pr.left) - aw) / 2;
+    const int y = pr.top + ((pr.bottom - pr.top) - ah) / 2;
 
     st.aboutHwnd = CreateWindowExW(
         WS_EX_TOOLWINDOW, kAboutClass, L"About RecBai",
         WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
-        x, y, kAboutWidth, kAboutHeight,
+        x, y, aw, ah,
         st.hwnd, nullptr, hInst, &st);
     if (st.aboutHwnd) {
         SetForegroundWindow(st.aboutHwnd);
@@ -680,8 +723,12 @@ int SelectedFormat(const UiState& st) {
 }
 
 void InvalidateLiveRegions(HWND hwnd) {
-    RECT timerRc{16, 46, kClientWidth - 16, 102};
-    RECT meterRc{16, 300, kClientWidth - 16, 316};
+    RECT cr{};
+    GetClientRect(hwnd, &cr);
+    const UINT dpi = GetDpiForWindow(hwnd);
+    const int cw = std::max(S(kMinClientWidth, dpi), static_cast<int>(cr.right - cr.left));
+    RECT timerRc{S(16, dpi), S(46, dpi), cw - S(16, dpi), S(102, dpi)};
+    RECT meterRc{S(16, dpi), S(300, dpi), cw - S(16, dpi), S(316, dpi)};
     InvalidateRect(hwnd, &timerRc, FALSE);
     InvalidateRect(hwnd, &meterRc, FALSE);
 }
@@ -717,6 +764,254 @@ void ApplyVideoQualityPresetToUi(UiState& st, int preset) {
 bool RegisterConfiguredHotkeys(UiState& st);
 void RefreshButtonLabels(UiState& st, bool recording, bool paused);
 
+const wchar_t* VendorEncoderTag(GpuVendor vendor) noexcept {
+    if (vendor == GpuVendor::Nvidia) return L"NVENC";
+    if (vendor == GpuVendor::Amd) return L"AMF";
+    return L"QSV / MFT";
+}
+
+void UpdateGpuPillDisplay(UiState& st) {
+    if (st.gpus.empty()) {
+        st.gpuPillText = L"D3D11 Probe Failed";
+    } else {
+        if (st.selectedGpuListIdx >= st.gpus.size()) {
+            st.selectedGpuListIdx = 0;
+        }
+        const auto& info = st.gpus[st.selectedGpuListIdx];
+        const wchar_t* tag = VendorEncoderTag(info.vendor);
+        wchar_t gpuText[256]{};
+        if (st.gpus.size() > 1) {
+            std::swprintf(gpuText, 256, L"%ls  \u2022  %ls  \u21C4", info.name.c_str(), tag);
+        } else {
+            std::swprintf(gpuText, 256, L"%ls  \u2022  %ls", info.name.c_str(), tag);
+        }
+        st.gpuPillText = gpuText;
+    }
+    if (st.gpuPillBtn) {
+        SetWindowTextW(st.gpuPillBtn, st.gpuPillText.c_str());
+        InvalidateRect(st.gpuPillBtn, nullptr, TRUE);
+    }
+}
+
+void RecreateFontsForDpi(UiState& st, UINT dpi) {
+    dpi = (dpi > 0) ? dpi : 96u;
+    if (st.font) { DeleteObject(st.font); st.font = nullptr; }
+    if (st.boldFont) { DeleteObject(st.boldFont); st.boldFont = nullptr; }
+    if (st.brandFont) { DeleteObject(st.brandFont); st.brandFont = nullptr; }
+    if (st.timerFont) { DeleteObject(st.timerFont); st.timerFont = nullptr; }
+    if (st.smallFont) { DeleteObject(st.smallFont); st.smallFont = nullptr; }
+
+    NONCLIENTMETRICSW ncm{};
+    ncm.cbSize = sizeof(ncm);
+    if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, dpi)) {
+        st.font = CreateFontIndirectW(&ncm.lfMessageFont);
+        ncm.lfMessageFont.lfWeight = FW_SEMIBOLD;
+        st.boldFont = CreateFontIndirectW(&ncm.lfMessageFont);
+    } else {
+        st.font = CreateFontW(-S(12, dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                              CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+        st.boldFont = CreateFontW(-S(12, dpi), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                  CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    }
+    st.brandFont = CreateFontW(-S(20, dpi), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    st.timerFont = CreateFontW(-S(22, dpi), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    st.smallFont = CreateFontW(-S(13, dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    if (st.logoIcon) { DestroyIcon(st.logoIcon); st.logoIcon = nullptr; }
+    if (st.logoIconLarge) { DestroyIcon(st.logoIconLarge); st.logoIconLarge = nullptr; }
+    st.logoIcon = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON,
+                                                S(20, dpi), S(20, dpi), LR_DEFAULTCOLOR));
+    st.logoIconLarge = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON,
+                                                     S(32, dpi), S(32, dpi), LR_DEFAULTCOLOR));
+
+    // Re-apply scaled fonts to all existing child controls (critical on WM_DPICHANGED)
+    if (st.hwnd) {
+        EnumChildWindows(st.hwnd, [](HWND child, LPARAM lp) -> BOOL {
+            const auto* s = reinterpret_cast<const UiState*>(lp);
+            HFONT f = s->font;
+            if (child == s->statusLabel) f = s->smallFont;
+            else if (child == s->qualityValLabel) f = s->boldFont;
+            if (f) SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(f), FALSE);
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&st));
+    }
+
+    const int cbSelH = S(18, dpi);
+    HWND combos[] = {
+        st.modeCombo, st.windowCombo, st.videoQualCombo, st.formatCombo,
+        st.audioQualCombo, st.codecCombo, st.resCombo, st.fpsCombo,
+        st.autoStopCombo, st.sysDevCombo, st.micDevCombo
+    };
+    for (HWND cb : combos) {
+        if (cb) {
+            SendMessageW(cb, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), cbSelH);
+        }
+    }
+}
+
+void LayoutControls(UiState& st, int cw, int ch) {
+    if (!st.hwnd || !st.modeCombo) return;
+    const UINT dpi = st.dpi;
+    auto d = [dpi](int v) noexcept { return S(v, dpi); };
+
+    cw = std::max(d(kMinClientWidth), cw);
+    st.clientW = cw;
+    st.clientH = ch;
+
+    HDWP hdwp = BeginDeferWindowPos(52);
+    auto move = [&](HWND h, int x, int y, int w, int hgt) {
+        if (!h) return;
+        const int cwSafe = std::max(1, w);
+        const int chSafe = std::max(1, hgt);
+        if (hdwp) {
+            hdwp = DeferWindowPos(hdwp, h, nullptr, x, y, cwSafe, chSafe, SWP_NOZORDER | SWP_NOACTIVATE);
+        } else {
+            SetWindowPos(h, nullptr, x, y, cwSafe, chSafe, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    };
+
+    // Header
+    move(st.logoBtn, d(16), d(10), d(28), d(28));
+    move(st.minBtn, cw - d(74), d(11), d(28), d(26));
+    move(st.closeBtn, cw - d(42), d(11), d(28), d(26));
+    const int pillX = d(178);
+    const int pillW = std::max(d(120), (cw - d(82)) - pillX);
+    move(st.gpuPillBtn, pillX, d(11), pillW, d(26));
+
+    const int innerRight = cw - d(30);
+    const int midX = cw / 2;
+
+    // Card 2: Capture & Video Quality
+    move(st.recordLabel, d(28), d(122), d(64), d(24));
+    move(st.modeCombo, d(96), d(122), innerRight - d(96), d(140));
+
+    move(st.windowLabel, d(28), d(154), d(64), d(24));
+    move(st.refreshBtn, innerRight - d(68), d(154), d(68), d(24));
+    move(st.windowCombo, d(96), d(154), (innerRight - d(74)) - d(96), d(200));
+
+    const int fileComboW = d(114);
+    const int fileLblW = d(36);
+    const int fileComboX = innerRight - fileComboW;
+    const int fileLblX = fileComboX - fileLblW - d(4);
+    move(st.qualityLabel, d(28), d(188), d(64), d(24));
+    move(st.formatCombo, fileComboX, d(188), fileComboW, d(120));
+    move(st.fileLabel, fileLblX, d(188), fileLblW, d(24));
+    move(st.videoQualCombo, d(96), d(188), std::max(d(120), fileLblX - d(10) - d(96)), d(160));
+
+    // Card 3: Audio Mixer & VU Meters
+    const int cleanW = d(94);
+    const int micChkW = d(98);
+    const int cleanX = innerRight - cleanW;
+    const int micChkX = cleanX - micChkW - d(6);
+    move(st.soundLabel, d(28), d(246), d(64), d(24));
+    move(st.cleanMicCheck, cleanX, d(247), cleanW, d(22));
+    move(st.micCheck, micChkX, d(247), micChkW, d(22));
+    move(st.audioQualCombo, d(96), d(246), std::max(d(120), micChkX - d(8) - d(96)), d(160));
+
+    const int valW = d(38);
+    const int sysValX = midX - valW - d(8);
+    move(st.sysVolLabel, d(28), d(278), d(64), d(22));
+    move(st.sysVolSlider, d(94), d(277), std::max(d(60), sysValX - d(4) - d(94)), d(24));
+    move(st.sysVolVal, sysValX, d(278), valW, d(22));
+
+    const int micLblX = midX + d(6);
+    const int micSliderX = micLblX + d(56);
+    const int micValX = innerRight - valW;
+    move(st.micVolLabel, micLblX, d(278), d(54), d(22));
+    move(st.micVolSlider, micSliderX, d(277), std::max(d(60), micValX - d(4) - micSliderX), d(24));
+    move(st.micVolVal, micValX, d(278), valW, d(22));
+
+    // Primary Action Bar
+    const int advBtnW = d(72);
+    const int dirBtnW = d(66);
+    const int copyBtnW = d(64);
+    const int pauseBtnW = d(96);
+    const int gap = d(6);
+    int rx = cw - d(16) - advBtnW;
+    move(st.toggleAdvBtn, rx, d(334), advBtnW, d(38));
+    rx -= (dirBtnW + gap);
+    move(st.openDirBtn, rx, d(334), dirBtnW, d(38));
+    rx -= (copyBtnW + gap);
+    move(st.copyClipBtn, rx, d(334), copyBtnW, d(38));
+    rx -= (pauseBtnW + gap);
+    move(st.pauseBtn, rx, d(334), pauseBtnW, d(38));
+    const int recBtnW = std::max(d(140), rx - gap - d(16));
+    move(st.recordBtn, d(16), d(334), recBtnW, d(38));
+
+    move(st.statusLabel, d(18), d(378), cw - d(36), d(20));
+
+    // Card 4: Advanced Panel
+    const int fpsW = d(72);
+    const int fpsLblW = d(30);
+    const int resW = d(114);
+    const int resLblW = d(34);
+    const int fpsX = innerRight - fpsW;
+    const int fpsLblX = fpsX - fpsLblW - d(4);
+    const int resX = fpsLblX - resW - d(10);
+    const int resLblX = resX - resLblW - d(4);
+    move(st.encoderLabel, d(28), d(410), d(56), d(24));
+    move(st.fpsCombo, fpsX, d(410), fpsW, d(180));
+    move(st.fpsLabel, fpsLblX, d(410), fpsLblW, d(24));
+    move(st.resCombo, resX, d(410), resW, d(140));
+    move(st.sizeLabel, resLblX, d(410), resLblW, d(24));
+    move(st.codecCombo, d(88), d(410), std::max(d(100), resLblX - d(10) - d(88)), d(120));
+
+    const int autoStopW = d(136);
+    const int autoStopLblW = d(68);
+    const int qValW = d(38);
+    const int autoStopX = innerRight - autoStopW;
+    const int autoStopLblX = autoStopX - autoStopLblW - d(4);
+    const int qValX = autoStopLblX - qValW - d(10);
+    move(st.advQualityLabel, d(28), d(444), d(56), d(24));
+    move(st.autoStopCombo, autoStopX, d(444), autoStopW, d(260));
+    move(st.autoStopLabel, autoStopLblX, d(444), autoStopLblW, d(24));
+    move(st.qualityValLabel, qValX, d(444), qValW, d(24));
+    move(st.qualitySlider, d(88), d(443), std::max(d(70), qValX - d(4) - d(88)), d(24));
+
+    // Checkboxes row 1: distribute evenly across card width so text never clips
+    const int chkSpan = innerRight - d(28);
+    const int c1W = d(70), c2W = d(62), c3W = d(126), c4W = d(166);
+    const int extraGap = std::max(d(6), (chkSpan - (c1W + c2W + c3W + c4W)) / 3);
+    int cx = d(28);
+    move(st.cursorCheck, cx, d(478), c1W, d(22)); cx += c1W + extraGap;
+    move(st.cueCheck, cx, d(478), c2W, d(22)); cx += c2W + extraGap;
+    move(st.minOnRecCheck, cx, d(478), c3W, d(22)); cx += c3W + extraGap;
+    move(st.startupCheck, cx, d(478), std::max(c4W, innerRight - cx), d(22));
+
+    move(st.tenBitCheck, d(28), d(508), d(126), d(22));
+    move(st.splitAudioCheck, midX + d(6), d(508), std::max(d(164), innerRight - (midX + d(6))), d(22));
+
+    // Audio devices row
+    move(st.outputDevLabel, d(28), d(538), d(50), d(24));
+    move(st.sysDevCombo, d(82), d(538), std::max(d(100), midX - d(10) - d(82)), d(200));
+    move(st.micDevLabel, midX + d(6), d(538), d(34), d(24));
+    move(st.micDevCombo, midX + d(44), d(538), std::max(d(100), innerRight - (midX + d(44))), d(200));
+
+    // Hotkeys row
+    move(st.hkRecLabel, d(28), d(572), d(60), d(24));
+    move(st.hkRecBtn, d(92), d(571), std::max(d(100), midX - d(14) - d(92)), d(26));
+    move(st.hkPauseLabel, midX + d(6), d(572), d(72), d(24));
+    move(st.hkPauseBtn, midX + d(82), d(571), std::max(d(100), innerRight - (midX + d(82))), d(26));
+
+    // Save To row
+    move(st.saveToLabel, d(28), d(606), d(56), d(24));
+    move(st.browseBtn, innerRight - d(68), d(606), d(68), d(24));
+    move(st.outputEdit, d(88), d(606), std::max(d(140), (innerRight - d(74)) - d(88)), d(24));
+
+    if (hdwp) {
+        EndDeferWindowPos(hdwp);
+    }
+}
+
 void ApplyAdvancedPanelVisibility(UiState& st, bool show) {
     if (!show && st.listeningHotkey != 0) {
         st.listeningHotkey = 0;
@@ -730,9 +1025,13 @@ void ApplyAdvancedPanelVisibility(UiState& st, bool show) {
     }
     SetWindowTextW(st.toggleAdvBtn, show ? L"Simple \u25B4" : L"More \u25BE");
 
-    const int targetH = show ? kAdvancedHeight : kSimpleHeight;
-    SetWindowPos(st.hwnd, nullptr, 0, 0, kClientWidth, targetH, SWP_NOMOVE | SWP_NOZORDER);
-    ApplyWindowRounding(st.hwnd, kClientWidth, targetH);
+    const int curW = S(std::max(kMinClientWidth, st.logicalW), st.dpi);
+    const int targetH = S(show ? kAdvancedHeight : kSimpleHeight, st.dpi);
+    st.clientW = curW;
+    st.clientH = targetH;
+    SetWindowPos(st.hwnd, nullptr, 0, 0, curW, targetH, SWP_NOMOVE | SWP_NOZORDER);
+    ApplyWindowRounding(st.hwnd, curW, targetH, st.dpi);
+    LayoutControls(st, curW, targetH);
     InvalidateRect(st.hwnd, nullptr, TRUE);
 }
 
@@ -833,6 +1132,7 @@ void UpdateControlEnabledState(UiState& st, bool recording) {
     const bool sysAudioOn = (SendMessageW(st.audioQualCombo, CB_GETCURSEL, 0, 0) > 0);
     const bool micOn = (SendMessageW(st.micCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
 
+    if (st.gpuPillBtn) EnableWindow(st.gpuPillBtn, !recording);
     EnableWindow(st.modeCombo, !recording);
     EnableWindow(st.windowCombo, !recording && isWindowMode);
     EnableWindow(st.refreshBtn, !recording && isWindowMode);
@@ -1082,6 +1382,7 @@ void ToggleRecording(UiState& st) {
         cfg.mode = CaptureMode::Fullscreen;
     }
 
+    cfg.encodeAdapterIndex = st.settings.preferredGpuIndex;
     cfg.codec = SelectedCodec(st);
     if (st.settings.resolution == 1) {
         cfg.outWidth = 1920; cfg.outHeight = 1080;
@@ -1358,67 +1659,73 @@ void PaintMainWindow(HWND hwnd, UiState& st) {
     FillRect(hdc, &clientRc, st.bgBrush);
     SetBkMode(hdc, TRANSPARENT);
 
+    const UINT dpi = st.dpi;
+    auto d = [dpi](int v) noexcept { return S(v, dpi); };
+
     // Rounded outer frame border matching SetWindowRgn
     HPEN borderPen = CreatePen(PS_SOLID, 1, kColCardBorder);
     HGDIOBJ oldNullBr = SelectObject(hdc, GetStockObject(NULL_BRUSH));
     HGDIOBJ oldBPen = SelectObject(hdc, borderPen);
-    RoundRect(hdc, 0, 0, cw, ch, kWindowRadius, kWindowRadius);
+    RoundRect(hdc, 0, 0, cw, ch, d(kWindowRadius), d(kWindowRadius));
     SelectObject(hdc, oldNullBr);
     SelectObject(hdc, oldBPen);
     DeleteObject(borderPen);
 
-    // 1. Brand Header (Clickable Logo + "RecBai vX.Y.Z" + GPU Pill)
+    const int midX = cw / 2;
+    const int cardRad = d(12);
+
+    // 1. Brand Header (Clickable Logo + "RecBai vX.Y.Z"; GPU Pill is an interactive button)
     HGDIOBJ oldFont = SelectObject(hdc, st.brandFont);
     SetTextColor(hdc, kColText);
-    RECT brandRc{50, 10, 126, 38};
+    RECT brandRc{d(50), d(10), d(126), d(38)};
     DrawTextW(hdc, L"RecBai", -1, &brandRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     SelectObject(hdc, st.smallFont);
     SetTextColor(hdc, kColMuted);
     const std::wstring verStr = L"v" + Utf8ToWide(kAppVersion);
-    RECT verRc{118, 14, 174, 38};
+    RECT verRc{d(118), d(14), d(174), d(38)};
     DrawTextW(hdc, verStr.c_str(), -1, &verRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-    RECT pillRc{178, 12, kClientWidth - 82, 36};
-    DrawRoundedRect(hdc, pillRc, 12, kColCard, kColCardBorder);
-    SetTextColor(hdc, kColText);
-    RECT pillTxt = pillRc;
-    pillTxt.left += 10;
-    pillTxt.right -= 10;
-    DrawTextW(hdc, st.gpuPillText.c_str(), -1, &pillTxt, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-
     // 2. Unified Timer + Telemetry Card
-    RECT timerCard{16, 46, kClientWidth - 16, 100};
-    DrawRoundedRect(hdc, timerCard, 12, kColCard, kColCardBorder);
+    RECT timerCard{d(16), d(46), cw - d(16), d(100)};
+    DrawRoundedRect(hdc, timerCard, cardRad, kColCard, kColCardBorder);
 
     SelectObject(hdc, st.timerFont);
     const bool rec = st.engine.IsRecording();
     const bool paused = st.engine.IsPaused();
     SetTextColor(hdc, !rec ? kColMuted : (paused ? kColPausedAmber : kColRecRed));
-    RECT tLeft{30, 52, 240, 94};
+    RECT tLeft{d(30), d(52), d(244), d(94)};
     DrawTextW(hdc, st.timerText.c_str(), -1, &tLeft, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     SelectObject(hdc, st.smallFont);
     SetTextColor(hdc, kColMuted);
-    RECT tRight{240, 52, kClientWidth - 30, 94};
+    RECT tRight{d(244), d(52), cw - d(30), d(94)};
     DrawTextW(hdc, st.telemetryText.c_str(), -1, &tRight, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
     // 3. Capture & Video Quality Card
-    RECT capCard{16, 110, kClientWidth - 16, 224};
-    DrawRoundedRect(hdc, capCard, 12, kColCard, kColCardBorder);
+    RECT capCard{d(16), d(110), cw - d(16), d(224)};
+    DrawRoundedRect(hdc, capCard, cardRad, kColCard, kColCardBorder);
 
     // 4. Audio Mixer & VU Meters Card
-    RECT audCard{16, 234, kClientWidth - 16, 322};
-    DrawRoundedRect(hdc, audCard, 12, kColCard, kColCardBorder);
+    RECT audCard{d(16), d(234), cw - d(16), d(322)};
+    DrawRoundedRect(hdc, audCard, cardRad, kColCard, kColCardBorder);
 
-    DrawVuMeterBar(hdc, RECT{96, 304, 244, 312}, st.sysPeak);
-    DrawVuMeterBar(hdc, RECT{322, 304, 476, 312}, st.micPeak);
+    DrawVuMeterBar(hdc, RECT{d(96), d(304), midX - d(10), d(312)}, st.sysPeak);
+    DrawVuMeterBar(hdc, RECT{midX + d(64), d(304), cw - d(30), d(312)}, st.micPeak);
 
     // 5. Advanced Card
     if (st.settings.showAdvanced) {
-        RECT advCard{16, 398, kClientWidth - 16, kAdvancedHeight - 14};
-        DrawRoundedRect(hdc, advCard, 12, kColCard, kColCardBorder);
+        RECT advCard{d(16), d(398), cw - d(16), std::max(d(kAdvancedHeight - 14), ch - d(14))};
+        DrawRoundedRect(hdc, advCard, cardRad, kColCard, kColCardBorder);
     }
+
+    // Subtle bottom-right resize grip indicator
+    HPEN gripPen = CreatePen(PS_SOLID, 1, kColBtnBorder);
+    HGDIOBJ oldGripPen = SelectObject(hdc, gripPen);
+    MoveToEx(hdc, cw - d(13), ch - d(5), nullptr); LineTo(hdc, cw - d(5), ch - d(13));
+    MoveToEx(hdc, cw - d(9), ch - d(5), nullptr);  LineTo(hdc, cw - d(5), ch - d(9));
+    SelectObject(hdc, oldGripPen);
+    DeleteObject(gripPen);
 
     SelectObject(hdc, oldFont);
     BitBlt(hdcScreen, 0, 0, cw, ch, hdc, 0, 0, SRCCOPY);
@@ -1448,6 +1755,9 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis, const UiState& st) {
     } else if (dis->CtlID == kIdCloseBtn) {
         fill = pressed ? kColAccentRedDark : kColCard;
         border = kColCardBorder;
+    } else if (dis->CtlID == kIdGpuPillBtn) {
+        fill = pressed ? kColSurface : kColCard;
+        border = (!disabled && st.gpus.size() > 1) ? kColAccentBlue : kColCardBorder;
     } else if (dis->CtlID == kIdMinBtn || dis->CtlID == kIdLogoBtn) {
         fill = pressed ? kColSurface : kColCard;
         border = kColCardBorder;
@@ -1462,22 +1772,32 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis, const UiState& st) {
     const bool insideCard = (dis->CtlID == kIdRefreshBtn || dis->CtlID == kIdBrowseBtn ||
                              dis->CtlID == kIdHkRecBtn || dis->CtlID == kIdHkPauseBtn);
     FillRect(hdc, &rc, insideCard ? st.cardBrush : st.bgBrush);
-    DrawRoundedRect(hdc, rc, 8, fill, border);
+    const int radius = S((dis->CtlID == kIdGpuPillBtn) ? 12 : 8, st.dpi);
+    DrawRoundedRect(hdc, rc, radius, fill, border);
 
     if (dis->CtlID == kIdLogoBtn && st.logoIcon) {
-        const int ix = rc.left + ((rc.right - rc.left) - 20) / 2;
-        const int iy = rc.top + ((rc.bottom - rc.top) - 20) / 2;
-        DrawIconEx(hdc, ix, iy, st.logoIcon, 20, 20, 0, nullptr, DI_NORMAL);
+        const int icoSz = S(20, st.dpi);
+        const int ix = rc.left + ((rc.right - rc.left) - icoSz) / 2;
+        const int iy = rc.top + ((rc.bottom - rc.top) - icoSz) / 2;
+        DrawIconEx(hdc, ix, iy, st.logoIcon, icoSz, icoSz, 0, nullptr, DI_NORMAL);
         return;
     }
 
-    wchar_t text[64]{};
-    GetWindowTextW(dis->hwndItem, text, 64);
+    wchar_t text[160]{};
+    GetWindowTextW(dis->hwndItem, text, 160);
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, txt);
-    HGDIOBJ oldFont = SelectObject(hdc, isPrimary ? st.boldFont : st.font);
+    HFONT useFont = isPrimary ? st.boldFont : (dis->CtlID == kIdGpuPillBtn ? st.smallFont : st.font);
+    HGDIOBJ oldFont = SelectObject(hdc, useFont);
     RECT txtRc = rc;
-    DrawTextW(hdc, text, -1, &txtRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    if (dis->CtlID == kIdGpuPillBtn) {
+        const int pad = S(10, st.dpi);
+        txtRc.left += pad;
+        txtRc.right -= pad;
+        DrawTextW(hdc, text, -1, &txtRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    } else {
+        DrawTextW(hdc, text, -1, &txtRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
     SelectObject(hdc, oldFont);
 }
 
@@ -1486,11 +1806,14 @@ LRESULT HandleSliderCustomDraw(LPNMCUSTOMDRAW cd, HWND slider, COLORREF accent) 
         return CDRF_NOTIFYITEMDRAW;
     }
     if (cd->dwDrawStage == CDDS_ITEMPREPAINT) {
+        const UINT dpi = GetDpiForWindow(slider);
         if (cd->dwItemSpec == TBCD_CHANNEL) {
             RECT r = cd->rc;
             const int mid = (r.top + r.bottom) / 2;
-            RECT track{r.left, mid - 3, r.right, mid + 3};
-            DrawRoundedRect(cd->hdc, track, 4, kColMeterBg, kColCardBorder);
+            const int halfH = std::max(2, S(3, dpi));
+            const int rad = std::max(2, S(4, dpi));
+            RECT track{r.left, mid - halfH, r.right, mid + halfH};
+            DrawRoundedRect(cd->hdc, track, rad, kColMeterBg, kColCardBorder);
 
             RECT thumbRc{};
             SendMessageW(slider, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&thumbRc));
@@ -1500,13 +1823,13 @@ LRESULT HandleSliderCustomDraw(LPNMCUSTOMDRAW cd, HWND slider, COLORREF accent) 
                 static_cast<int>(track.right));
             if (thumbCenterX > track.left + 2) {
                 RECT filled{track.left, track.top, thumbCenterX, track.bottom};
-                DrawRoundedRect(cd->hdc, filled, 4, accent, accent);
+                DrawRoundedRect(cd->hdc, filled, rad, accent, accent);
             }
             return CDRF_SKIPDEFAULT;
         }
         if (cd->dwItemSpec == TBCD_THUMB) {
             RECT r = cd->rc;
-            DrawRoundedRect(cd->hdc, r, 6, kColText, kColCardBorder);
+            DrawRoundedRect(cd->hdc, r, std::max(3, S(6, dpi)), kColText, kColCardBorder);
             return CDRF_SKIPDEFAULT;
         }
     }
@@ -1515,26 +1838,15 @@ LRESULT HandleSliderCustomDraw(LPNMCUSTOMDRAW cd, HWND slider, COLORREF accent) 
 
 void CreateChildControls(UiState& st, HINSTANCE hInst) {
     st.settings = LoadAppSettings();
+    st.dpi = GetDpiForWindow(st.hwnd);
+    if (st.dpi == 0) st.dpi = 96u;
+    st.logicalW = std::clamp(st.settings.windowWidth, kMinClientWidth, 1200);
+    st.clientW = S(st.logicalW, st.dpi);
     st.bgBrush = CreateSolidBrush(kColBg);
     st.cardBrush = CreateSolidBrush(kColCard);
     st.surfaceBrush = CreateSolidBrush(kColSurface);
 
-    NONCLIENTMETRICSW ncm{};
-    ncm.cbSize = sizeof(ncm);
-    if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0)) {
-        st.font = CreateFontIndirectW(&ncm.lfMessageFont);
-        ncm.lfMessageFont.lfWeight = FW_SEMIBOLD;
-        st.boldFont = CreateFontIndirectW(&ncm.lfMessageFont);
-    }
-    st.brandFont = CreateFontW(-20, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-    st.timerFont = CreateFontW(-22, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-    st.smallFont = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    RecreateFontsForDpi(st, st.dpi);
 
     auto setFont = [&](HWND h, HFONT f) {
         if (f) SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(f), TRUE);
@@ -1593,26 +1905,26 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
         return sl;
     };
 
-    st.logoIcon = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON, 20, 20, LR_DEFAULTCOLOR));
-    st.logoIconLarge = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR));
+
 
     st.logoBtn = makeOwnerButton(L"", 16, 10, 28, 28, kIdLogoBtn);
-    st.minBtn = makeOwnerButton(L"\u2014", kClientWidth - 74, 11, 28, 26, kIdMinBtn);
-    st.closeBtn = makeOwnerButton(L"\u2715", kClientWidth - 42, 11, 28, 26, kIdCloseBtn);
+    st.gpuPillBtn = makeOwnerButton(L"Detecting GPU...", 178, 11, st.clientW - 260, 26, kIdGpuPillBtn);
+    st.minBtn = makeOwnerButton(L"\u2014", st.clientW - 74, 11, 28, 26, kIdMinBtn);
+    st.closeBtn = makeOwnerButton(L"\u2715", st.clientW - 42, 11, 28, 26, kIdCloseBtn);
 
     // ===== CARD 2: RECORDING SOURCE & VIDEO QUALITY =====
-    makeLabel(L"Record:", 28, 122, 64, 24);
+    st.recordLabel = makeLabel(L"Record:", 28, 122, 64, 24);
     st.modeCombo = makeCombo(96, 122, 382, 120, kIdModeCombo);
     SendMessageW(st.modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Entire Screen"));
     SendMessageW(st.modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Active Game (Auto)"));
     SendMessageW(st.modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Specific Window"));
     SendMessageW(st.modeCombo, CB_SETCURSEL, st.settings.captureMode, 0);
 
-    makeLabel(L"Window:", 28, 154, 64, 24);
+    st.windowLabel = makeLabel(L"Window:", 28, 154, 64, 24);
     st.windowCombo = makeCombo(96, 154, 308, 180, kIdWindowCombo);
     st.refreshBtn = makeOwnerButton(L"Refresh", 410, 154, 68, 24, kIdRefreshBtn);
 
-    makeLabel(L"Quality:", 28, 188, 64, 24);
+    st.qualityLabel = makeLabel(L"Quality:", 28, 188, 64, 24);
     st.videoQualCombo = makeCombo(96, 188, 214, 140, kIdVideoQualCombo);
     SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Low (45% \u2022 Tiny File)"));
     SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Medium (65% \u2022 Balanced)"));
@@ -1621,14 +1933,14 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Custom % (More)"));
     SendMessageW(st.videoQualCombo, CB_SETCURSEL, st.settings.videoQualityPreset, 0);
 
-    makeLabel(L"File:", 324, 188, 42, 24);
+    st.fileLabel = makeLabel(L"File:", 324, 188, 36, 24);
     st.formatCombo = makeCombo(370, 188, 108, 100, kIdFormatCombo);
     SendMessageW(st.formatCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"MP4 (Default)"));
     SendMessageW(st.formatCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"MKV (Safe)"));
     SendMessageW(st.formatCombo, CB_SETCURSEL, st.settings.outputFormat, 0);
 
     // ===== CARD 3: AUDIO MIXER & VU METERS =====
-    makeLabel(L"Sound:", 28, 246, 64, 24);
+    st.soundLabel = makeLabel(L"Sound:", 28, 246, 64, 24);
     st.audioQualCombo = makeCombo(96, 246, 178, 140, kIdAudioQualCombo);
     SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Off (Mute Game)"));
     SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Low (64k \u2022 Small)"));
@@ -1640,11 +1952,11 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     st.micCheck = makeCheck(L"Record Mic", 282, 247, 98, 22, kIdMicCheck, st.settings.enableMic);
     st.cleanMicCheck = makeCheck(L"Clean Mic", 386, 247, 94, 22, kIdCleanMicCheck, st.settings.cleanMic);
 
-    makeLabel(L"Game Vol:", 28, 278, 64, 22);
+    st.sysVolLabel = makeLabel(L"Game Vol:", 28, 278, 64, 22);
     st.sysVolSlider = makeSlider(94, 277, 114, 24, kIdSysVolSlider, 0, 150, st.settings.systemVolumePct);
     st.sysVolVal = makeLabel(L"100%", 210, 278, 36, 22, kIdSysVolVal);
 
-    makeLabel(L"Mic Vol:", 262, 278, 54, 22);
+    st.micVolLabel = makeLabel(L"Mic Vol:", 262, 278, 54, 22);
     st.micVolSlider = makeSlider(318, 277, 118, 24, kIdMicVolSlider, 0, 150, st.settings.micVolumePct);
     st.micVolVal = makeLabel(L"100%", 440, 278, 38, 22, kIdMicVolVal);
     UpdateVolumeLabels(st);
@@ -1659,14 +1971,14 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     st.statusLabel = makeLabel(L"Ready \u2014 Videos save automatically to Videos\\RecBai.", 18, 378, 474, 20, kIdStatusLabel, st.smallFont);
 
     // ===== CARD 4: MORE / ADVANCED PANEL =====
-    makeLabel(L"Encoder:", 28, 410, 56, 24, 0, nullptr, true);
+    st.encoderLabel = makeLabel(L"Encoder:", 28, 410, 56, 24, 0, nullptr, true);
     st.codecCombo = makeCombo(86, 410, 116, 100, kIdCodecCombo, true);
     SendMessageW(st.codecCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"HEVC (Sharp)"));
     SendMessageW(st.codecCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"H.264 (Classic)"));
     SendMessageW(st.codecCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"AV1 (Newest)"));
     SendMessageW(st.codecCombo, CB_SETCURSEL, st.settings.codec, 0);
 
-    makeLabel(L"Size:", 212, 410, 34, 24, 0, nullptr, true);
+    st.sizeLabel = makeLabel(L"Size:", 212, 410, 34, 24, 0, nullptr, true);
     st.resCombo = makeCombo(248, 410, 114, 120, kIdResCombo, true);
     SendMessageW(st.resCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Original"));
     SendMessageW(st.resCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"1080p HD"));
@@ -1675,7 +1987,7 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     SendMessageW(st.resCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"480p Small"));
     SendMessageW(st.resCombo, CB_SETCURSEL, st.settings.resolution, 0);
 
-    makeLabel(L"FPS:", 372, 410, 30, 24, 0, nullptr, true);
+    st.fpsLabel = makeLabel(L"FPS:", 372, 410, 30, 24, 0, nullptr, true);
     st.fpsCombo = makeCombo(406, 410, 72, 160, kIdFpsCombo, true);
     SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"30"));
     SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"48"));
@@ -1685,12 +1997,12 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"120"));
     SendMessageW(st.fpsCombo, CB_SETCURSEL, st.settings.fpsIndex, 0);
 
-    makeLabel(L"Quality:", 28, 444, 56, 24, 0, nullptr, true);
+    st.advQualityLabel = makeLabel(L"Quality:", 28, 444, 56, 24, 0, nullptr, true);
     st.qualitySlider = makeSlider(86, 443, 134, 24, kIdQualitySlider, 10, 100, st.settings.qualityPercent, true);
     st.qualityValLabel = makeLabel(L"80%", 224, 444, 38, 24, kIdQualityValLabel, st.boldFont, true);
     UpdateQualityLabel(st);
 
-    makeLabel(L"Auto-Stop:", 274, 444, 68, 24, 0, nullptr, true);
+    st.autoStopLabel = makeLabel(L"Auto-Stop:", 274, 444, 68, 24, 0, nullptr, true);
     st.autoStopCombo = makeCombo(346, 444, 132, 240, kIdAutoStopCombo, true);
     SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Off"));
     SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"30 sec"));
@@ -1712,7 +2024,7 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     st.tenBitCheck = makeCheck(L"10-Bit HEVC", 28, 508, 118, 22, kIdTenBitCheck, st.settings.tenBitHevc, true);
     st.splitAudioCheck = makeCheck(L"Split Audio (MKV)", 170, 508, 164, 22, kIdSplitAudioCheck, st.settings.splitAudioTracks, true);
 
-    makeLabel(L"Output:", 28, 538, 50, 24, 0, nullptr, true);
+    st.outputDevLabel = makeLabel(L"Output:", 28, 538, 50, 24, 0, nullptr, true);
     st.sysDevCombo = makeCombo(80, 538, 156, 180, kIdSysDevCombo, true);
     st.sysDevices = ListAudioDevices(true);
     SendMessageW(st.sysDevCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Default Output"));
@@ -1725,7 +2037,7 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     }
     SendMessageW(st.sysDevCombo, CB_SETCURSEL, sysSel, 0);
 
-    makeLabel(L"Mic:", 244, 538, 34, 24, 0, nullptr, true);
+    st.micDevLabel = makeLabel(L"Mic:", 244, 538, 34, 24, 0, nullptr, true);
     st.micDevCombo = makeCombo(280, 538, 198, 180, kIdMicDevCombo, true);
     st.micDevices = ListAudioDevices(false);
     SendMessageW(st.micDevCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Default Mic"));
@@ -1738,13 +2050,13 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     }
     SendMessageW(st.micDevCombo, CB_SETCURSEL, micSel, 0);
 
-    makeLabel(L"Rec Key:", 28, 572, 60, 24, 0, nullptr, true);
+    st.hkRecLabel = makeLabel(L"Rec Key:", 28, 572, 60, 24, 0, nullptr, true);
     st.hkRecBtn = makeOwnerButton(L"F11", 92, 571, 114, 26, kIdHkRecBtn, true);
 
-    makeLabel(L"Pause Key:", 226, 572, 72, 24, 0, nullptr, true);
+    st.hkPauseLabel = makeLabel(L"Pause Key:", 226, 572, 72, 24, 0, nullptr, true);
     st.hkPauseBtn = makeOwnerButton(L"F12", 302, 571, 114, 26, kIdHkPauseBtn, true);
 
-    makeLabel(L"Save To:", 28, 606, 56, 24, 0, nullptr, true);
+    st.saveToLabel = makeLabel(L"Save To:", 28, 606, 56, 24, 0, nullptr, true);
     const std::wstring defaultOut = MakeTimestampedPath(
         st.settings.outputDir, L"RecBai", st.settings.outputFormat, SelectedCodec(st));
     st.outputEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", defaultOut.c_str(),
@@ -1755,27 +2067,52 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     st.advControls.push_back(st.outputEdit);
     st.browseBtn = makeOwnerButton(L"Browse", 410, 606, 68, 24, kIdBrowseBtn, true);
 
-    AdapterInfo gpuInfo{};
-    if (RecorderEngine::ProbeGpu(0, gpuInfo)) {
-        if (gpuInfo.vendor != GpuVendor::Nvidia) {
-            const int nvIdx = D3DContext::FindVendorAdapterIndex(GpuVendor::Nvidia);
-            AdapterInfo nvInfo{};
-            if (nvIdx >= 0 && RecorderEngine::ProbeGpu(static_cast<uint32_t>(nvIdx), nvInfo)) {
-                gpuInfo = nvInfo;
+    st.gpus = D3DContext::ListHardwareAdapters();
+    st.selectedGpuListIdx = 0;
+    if (!st.gpus.empty()) {
+        bool foundSaved = false;
+        if (st.settings.preferredGpuIndex >= 0) {
+            for (size_t i = 0; i < st.gpus.size(); ++i) {
+                if (static_cast<int>(st.gpus[i].adapterIndex) == st.settings.preferredGpuIndex) {
+                    st.selectedGpuListIdx = i;
+                    foundSaved = true;
+                    break;
+                }
             }
         }
-        const wchar_t* tag = (gpuInfo.vendor == GpuVendor::Nvidia) ? L"NVENC"
-                           : (gpuInfo.vendor == GpuVendor::Amd)    ? L"AMF"
-                                                                   : L"QSV / MFT";
-        wchar_t gpuText[256]{};
-        std::swprintf(gpuText, 256, L"%ls  \u2022  %ls", gpuInfo.name.c_str(), tag);
-        st.gpuPillText = gpuText;
-    } else {
-        st.gpuPillText = L"D3D11 Probe Failed";
+        if (!foundSaved) {
+            // Default to dedicated NVIDIA/AMD GPU on Optimus / hybrid laptops.
+            for (size_t i = 0; i < st.gpus.size(); ++i) {
+                if (st.gpus[i].vendor == GpuVendor::Nvidia) {
+                    st.selectedGpuListIdx = i;
+                    break;
+                }
+            }
+            if (st.gpus[st.selectedGpuListIdx].vendor != GpuVendor::Nvidia) {
+                for (size_t i = 0; i < st.gpus.size(); ++i) {
+                    if (st.gpus[i].vendor == GpuVendor::Amd) {
+                        st.selectedGpuListIdx = i;
+                        break;
+                    }
+                }
+            }
+            st.settings.preferredGpuIndex = static_cast<int>(st.gpus[st.selectedGpuListIdx].adapterIndex);
+        }
     }
+    UpdateGpuPillDisplay(st);
 
     if (st.settings.videoQualityPreset < 4) {
         ApplyVideoQualityPresetToUi(st, st.settings.videoQualityPreset);
+    }
+
+    const int cbSelH = S(18, st.dpi);
+    HWND initCombos[] = {
+        st.modeCombo, st.windowCombo, st.videoQualCombo, st.formatCombo,
+        st.audioQualCombo, st.codecCombo, st.resCombo, st.fpsCombo,
+        st.autoStopCombo, st.sysDevCombo, st.micDevCombo
+    };
+    for (HWND cb : initCombos) {
+        if (cb) SendMessageW(cb, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), cbSelH);
     }
 
     PopulateWindowList(st);
@@ -1799,13 +2136,76 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             StartSilentAutoUpdateCheck(*st);
             return 0;
         }
+        case WM_NCCALCSIZE: {
+            if (wParam == TRUE) {
+                return 0;  // Remove standard non-client border while preserving WS_THICKFRAME resizing
+            }
+            break;
+        }
+        case WM_DPICHANGED: {
+            if (st) {
+                const UINT newDpi = HIWORD(wParam);
+                const auto* suggested = reinterpret_cast<const RECT*>(lParam);
+                if (newDpi > 0 && newDpi != st->dpi) {
+                    st->dpi = newDpi;
+                    RecreateFontsForDpi(*st, newDpi);
+                }
+                const int targetW = S(std::max(kMinClientWidth, st->logicalW), st->dpi);
+                const int targetH = S(st->settings.showAdvanced ? kAdvancedHeight : kSimpleHeight, st->dpi);
+                const int x = suggested ? suggested->left : 0;
+                const int y = suggested ? suggested->top : 0;
+                const UINT flags = (suggested ? 0u : SWP_NOMOVE) | SWP_NOZORDER | SWP_NOACTIVATE;
+                st->handlingDpiChange = true;
+                SetWindowPos(hwnd, nullptr, x, y, targetW, targetH, flags);
+                st->handlingDpiChange = false;
+                ApplyWindowRounding(hwnd, targetW, targetH, st->dpi);
+                LayoutControls(*st, targetW, targetH);
+                RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+            }
+            return 0;
+        }
+        case WM_GETMINMAXINFO: {
+            auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
+            if (mmi) {
+                const UINT dpi = st ? st->dpi : 96u;
+                const int fixedH = S((st && st->settings.showAdvanced) ? kAdvancedHeight : kSimpleHeight, dpi);
+                mmi->ptMinTrackSize.x = S(kMinClientWidth, dpi);
+                mmi->ptMinTrackSize.y = fixedH;
+                mmi->ptMaxTrackSize.x = S(1200, dpi);
+                mmi->ptMaxTrackSize.y = fixedH;
+            }
+            return 0;
+        }
         case WM_NCHITTEST: {
             POINT pt{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
             ScreenToClient(hwnd, &pt);
-            if (pt.y >= 0 && pt.y < 44 && pt.x > 46 && pt.x < (kClientWidth - 78)) {
+            RECT cr{};
+            GetClientRect(hwnd, &cr);
+            const int cw = cr.right - cr.left;
+            const int ch = cr.bottom - cr.top;
+            const UINT dpi = st ? st->dpi : 96u;
+            const int border = S(kResizeBorder, dpi);
+
+            if (pt.x < border) return HTLEFT;
+            if (pt.x >= cw - border) return HTRIGHT;
+            if (pt.x >= cw - S(16, dpi) && pt.y >= ch - S(16, dpi)) return HTRIGHT;
+
+            // Titlebar drag region (only outside logoBtn, gpuPillBtn, minBtn, closeBtn)
+            if (pt.y >= 0 && pt.y < S(44, dpi) && pt.x > S(46, dpi) && pt.x < S(176, dpi)) {
                 return HTCAPTION;
             }
             return HTCLIENT;
+        }
+        case WM_EXITSIZEMOVE: {
+            if (st) {
+                RECT cr{};
+                GetClientRect(hwnd, &cr);
+                const int logical = MulDiv(cr.right - cr.left, 96, static_cast<int>(st->dpi > 0 ? st->dpi : 96u));
+                st->logicalW = std::clamp(logical, kMinClientWidth, 1200);
+                st->settings.windowWidth = st->logicalW;
+                SaveAppSettings(st->settings);
+            }
+            return 0;
         }
         case WM_ERASEBKGND:
             return 1;
@@ -1904,6 +2304,22 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             const int code = HIWORD(wParam);
             if (id == kIdLogoBtn && code == BN_CLICKED) {
                 ShowAboutWindow(*st);
+                return 0;
+            } else if (id == kIdGpuPillBtn && code == BN_CLICKED) {
+                if (st->engine.IsRecording()) return 0;
+                if (st->gpus.size() > 1) {
+                    st->selectedGpuListIdx = (st->selectedGpuListIdx + 1) % st->gpus.size();
+                    const auto& sel = st->gpus[st->selectedGpuListIdx];
+                    st->settings.preferredGpuIndex = static_cast<int>(sel.adapterIndex);
+                    UpdateGpuPillDisplay(*st);
+                    SaveAppSettings(st->settings);
+                    const std::wstring msg = L"Encoder GPU switched to " + sel.name + L" (" +
+                                             VendorEncoderTag(sel.vendor) + L").";
+                    SetWindowTextW(st->statusLabel, msg.c_str());
+                } else if (st->gpus.size() == 1) {
+                    const std::wstring msg = L"Single GPU detected: " + st->gpus[0].name + L".";
+                    SetWindowTextW(st->statusLabel, msg.c_str());
+                }
                 return 0;
             } else if (id == kIdMinBtn && code == BN_CLICKED) {
                 ShowWindow(hwnd, SW_HIDE);
@@ -2076,11 +2492,24 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
         case WM_SIZE: {
-            if (st && wParam == SIZE_MINIMIZED) {
-                ShowWindow(hwnd, SW_HIDE);
-                return 0;
+            if (st) {
+                if (wParam == SIZE_MINIMIZED) {
+                    ShowWindow(hwnd, SW_HIDE);
+                    return 0;
+                }
+                const int cw = LOWORD(lParam);
+                const int ch = HIWORD(lParam);
+                if (cw > 0 && ch > 0) {
+                    if (!st->handlingDpiChange) {
+                        const int logical = MulDiv(cw, 96, static_cast<int>(st->dpi > 0 ? st->dpi : 96u));
+                        st->logicalW = std::clamp(logical, kMinClientWidth, 1200);
+                    }
+                    ApplyWindowRounding(hwnd, cw, ch, st->dpi);
+                    LayoutControls(*st, cw, ch);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
             }
-            break;
+            return 0;
         }
         case kWmTrayIcon: {
             if (lParam == WM_LBUTTONUP || lParam == WM_LBUTTONDBLCLK) {
@@ -2163,12 +2592,12 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow, bool startMinimized) {
     }
 
     UiState state{};
-    constexpr DWORD style = WS_POPUP | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+    constexpr DWORD style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     const std::wstring title = L"RecBai v" + Utf8ToWide(kAppVersion);
     HWND hwnd = CreateWindowExW(
         0, kClassName, title.c_str(),
         style, CW_USEDEFAULT, CW_USEDEFAULT,
-        kClientWidth, kSimpleHeight,
+        kMinClientWidth, kSimpleHeight,
         nullptr, nullptr, hInstance, &state);
     if (!hwnd) {
         return 1;

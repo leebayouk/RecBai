@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 #ifdef FR_ENABLE_AMF
 #include <components/VideoEncoderAV1.h>
