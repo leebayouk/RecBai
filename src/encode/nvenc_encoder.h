@@ -40,12 +40,14 @@ private:
     ID3D11Texture2D* TransferToNvDevice(ID3D11Texture2D* srcTex);
 
     HMODULE dll_ = nullptr;
+    void* apiTable_ = nullptr;  // Heap-allocated NV_ENCODE_API_FUNCTION_LIST owned by this instance
     void* encoder_ = nullptr;
     void* bitstreamBuffer_ = nullptr;
     EncodeConfig config_{};
     bool usingTenBit_ = false;
     bool crossGpu_ = false;
     uint64_t framesSubmitted_ = 0;
+    uint32_t errorLogCount_ = 0;
 
     // Cross-GPU Optimus resources (only populated when captureDevice != nvDevice)
     Microsoft::WRL::ComPtr<ID3D11Device> captureDevice_;
@@ -53,8 +55,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> captureStaging_;
     Microsoft::WRL::ComPtr<ID3D11Device> ownedNvDevice_;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> ownedNvContext_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> nvStagingTex_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> nvUploadTex_;
-    std::vector<uint8_t> stagingScratch_;
 
     std::unordered_map<ID3D11Texture2D*, void*> registeredResources_;
 };
