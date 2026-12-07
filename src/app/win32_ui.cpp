@@ -1757,9 +1757,16 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
 
     AdapterInfo gpuInfo{};
     if (RecorderEngine::ProbeGpu(0, gpuInfo)) {
+        if (gpuInfo.vendor != GpuVendor::Nvidia) {
+            const int nvIdx = D3DContext::FindVendorAdapterIndex(GpuVendor::Nvidia);
+            AdapterInfo nvInfo{};
+            if (nvIdx >= 0 && RecorderEngine::ProbeGpu(static_cast<uint32_t>(nvIdx), nvInfo)) {
+                gpuInfo = nvInfo;
+            }
+        }
         const wchar_t* tag = (gpuInfo.vendor == GpuVendor::Nvidia) ? L"NVENC"
                            : (gpuInfo.vendor == GpuVendor::Amd)    ? L"AMF"
-                                                                   : L"HW MFT";
+                                                                   : L"QSV / MFT";
         wchar_t gpuText[256]{};
         std::swprintf(gpuText, 256, L"%ls  \u2022  %ls", gpuInfo.name.c_str(), tag);
         st.gpuPillText = gpuText;

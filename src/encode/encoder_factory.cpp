@@ -4,6 +4,8 @@
 #include "encode/nvenc_encoder.h"
 #include "util/logger.h"
 
+#include <memory>
+
 namespace fr {
 namespace {
 
@@ -17,6 +19,16 @@ std::unique_ptr<IVideoEncoder> TryCreateForConfig(D3DContext& gpu, const EncodeC
         auto amf = std::make_unique<AmfEncoder>();
         if (amf->Initialize(gpu.Device(), cfg)) {
             return amf;
+        }
+    } else {
+        // Hybrid / Optimus laptop (e.g., Intel UHD display + NVIDIA GTX 1650 dGPU):
+        // Utilize the dedicated NVIDIA NVENC silicon directly for sharp quality & tiny files!
+        const int nvIdx = D3DContext::FindVendorAdapterIndex(GpuVendor::Nvidia);
+        if (nvIdx >= 0) {
+            auto nvenc = std::make_unique<NvencEncoder>();
+            if (nvenc->InitializeCrossGpu(gpu.Device(), static_cast<uint32_t>(nvIdx), cfg)) {
+                return nvenc;
+            }
         }
     }
 

@@ -1,8 +1,8 @@
 #include "encode/mf_hw_encoder.h"
 #include "util/logger.h"
 
-#include <initguid.h>
 #include <dxgi.h>
+#include <initguid.h>
 #include <strmif.h>
 #include <codecapi.h>
 #include <mferror.h>
@@ -86,6 +86,7 @@ bool MfHwEncoder::TryInitializeCandidate(IMFActivate* activate, bool useD3dManag
     isAsyncMft_ = false;
     useD3dManager_ = useD3dManager;
     pendingNeedInput_ = 0;
+    framesSubmitted_ = 0;
     inputStreamId_ = 0;
     outputStreamId_ = 0;
 
@@ -153,6 +154,7 @@ bool MfHwEncoder::TryInitializeCandidate(IMFActivate* activate, bool useD3dManag
     inType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
     inType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
     inType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+    inType->SetUINT32(MF_MT_DEFAULT_STRIDE, config_.width);
     MFSetAttributeSize(inType.Get(), MF_MT_FRAME_SIZE, config_.width, config_.height);
     MFSetAttributeRatio(inType.Get(), MF_MT_FRAME_RATE, config_.fpsNum, config_.fpsDen);
     MFSetAttributeRatio(inType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
@@ -193,6 +195,16 @@ bool MfHwEncoder::TryInitializeCandidate(IMFActivate* activate, bool useD3dManag
         var.vt = VT_UI4;
         var.ulVal = (config_.fpsNum / std::max(1u, config_.fpsDen)) * std::max(1u, config_.gopSeconds);
         codecApi->SetValue(&CODECAPI_AVEncMPVGOPSize, &var);
+
+        var.vt = VT_UI4;
+        var.ulVal = 70u;  // Higher compression efficiency on Intel QSV & NVIDIA MFT
+        codecApi->SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &var);
+
+        if (config_.codec == VideoCodec::H264) {
+            var.vt = VT_BOOL;
+            var.boolVal = VARIANT_TRUE;
+            codecApi->SetValue(&CODECAPI_AVEncH264CABACEnable, &var);
+        }
 
         if (config_.lowLatency) {
             var.vt = VT_BOOL;
@@ -407,22 +419,26 @@ bool MfHwEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
         if (FAILED(deviceContext_->Map(stagingTex_.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
             return false;
         }
+        D3D11_TEXTURE2D_DESC stDesc{};
+        stagingTex_->GetDesc(&stDesc);
         const uint32_t w = config_.width;
         const uint32_t h = config_.height;
+        const uint32_t copyW = std::min(w, stDesc.Width);
+        const uint32_t copyH = std::min(h, stDesc.Height);
         const uint32_t nv12Bytes = w * h + w * (h / 2u);
         hr = MFCreateMemoryBuffer(nv12Bytes, &inputBuffer);
         BYTE* dst = nullptr;
         if (SUCCEEDED(hr) && SUCCEEDED(inputBuffer->Lock(&dst, nullptr, nullptr)) && dst) {
             const auto* src = static_cast<const uint8_t*>(mapped.pData);
-            for (uint32_t row = 0; row < h; ++row) {
+            for (uint32_t row = 0; row < copyH; ++row) {
                 std::memcpy(dst + static_cast<size_t>(row) * w,
-                            src + static_cast<size_t>(row) * mapped.RowPitch, w);
+                            src + static_cast<size_t>(row) * mapped.RowPitch, copyW);
             }
             BYTE* dstUv = dst + static_cast<size_t>(w) * h;
-            const uint8_t* srcUv = src + static_cast<size_t>(h) * mapped.RowPitch;
-            for (uint32_t row = 0; row < h / 2u; ++row) {
+            const uint8_t* srcUv = src + static_cast<size_t>(stDesc.Height) * mapped.RowPitch;
+            for (uint32_t row = 0; row < copyH / 2u; ++row) {
                 std::memcpy(dstUv + static_cast<size_t>(row) * w,
-                            srcUv + static_cast<size_t>(row) * mapped.RowPitch, w);
+                            srcUv + static_cast<size_t>(row) * mapped.RowPitch, copyW);
             }
             inputBuffer->Unlock();
             inputBuffer->SetCurrentLength(nv12Bytes);
@@ -454,6 +470,7 @@ bool MfHwEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
         if (FAILED(hr)) {
             return false;
         }
+        ++framesSubmitted_;
         return ProcessAsyncEvents(outPackets, false, false);
     }
 
@@ -465,12 +482,13 @@ bool MfHwEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     if (FAILED(hr)) {
         return false;
     }
+    ++framesSubmitted_;
 
     return DrainSyncOutputs(outPackets);
 }
 
 bool MfHwEncoder::Flush(std::vector<EncodedPacket>& outPackets) {
-    if (!encoder_) {
+    if (!encoder_ || framesSubmitted_ == 0) {
         return true;
     }
     encoder_->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);

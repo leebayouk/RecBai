@@ -15,7 +15,7 @@ namespace fr {
 // without pinning external DXGI/WGC capture textures across frames.
 class ColorConverter {
 public:
-    static constexpr size_t kPoolSize = 4;
+    static constexpr size_t kPoolSize = 6;
 
     bool Initialize(D3DContext& gpu, uint32_t outputWidth, uint32_t outputHeight, bool tenBit = false);
 

@@ -26,6 +26,7 @@ class D3DContext {
 public:
     bool Initialize(uint32_t adapterIndex = 0);
     static int FindDisplayAdapterIndex(uint32_t outputIndex = 0);
+    static int FindVendorAdapterIndex(GpuVendor vendor);
 
     ID3D11Device* Device() const noexcept { return device_.Get(); }
     ID3D11DeviceContext* ImmediateContext() const noexcept { return context_.Get(); }

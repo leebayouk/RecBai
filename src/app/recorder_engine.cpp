@@ -136,7 +136,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     };
 
     uint32_t activeAdapter = config.adapterIndex;
-    if (config.mode == CaptureMode::Fullscreen) {
+    if (config.mode == CaptureMode::Fullscreen || config.mode == CaptureMode::Game) {
         // On Optimus laptops where Windows forces the dGPU as Adapter 0, DXGI Desktop Duplication
         // only works on the adapter that actually owns the display output (typically the iGPU).
         const int displayAdapter = D3DContext::FindDisplayAdapterIndex(config.monitorIndex);

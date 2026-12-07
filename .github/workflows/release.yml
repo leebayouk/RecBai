@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag (e.g. v1.0.33) to publish a GitHub Release"
+        description: "Release tag (e.g. v1.0.35) to publish a GitHub Release"
         required: false
         default: ""
 
@@ -31,7 +31,7 @@ jobs:
             $tag = "${{ github.ref_name }}"
           }
           $clean = $tag.TrimStart("v", "V")
-          if ([string]::IsNullOrWhiteSpace($clean)) { $clean = "1.0.33" }
+          if ([string]::IsNullOrWhiteSpace($clean)) { $clean = "1.0.35" }
           echo "version=$clean" >> $env:GITHUB_OUTPUT
           echo "tag=$tag" >> $env:GITHUB_OUTPUT
 
@@ -43,10 +43,11 @@ jobs:
             ${{ env.LOCALAPPDATA }}/vcpkg/archives
           key: vcpkg-recbai-x64-${{ hashFiles('vcpkg.json') }}
 
-      - name: Checkout AMD AMF SDK (open-source headers)
+      - name: Checkout AMD AMF & NVIDIA NVENC SDK headers (open-source)
         shell: pwsh
         run: |
           git clone --depth 1 https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git third_party/AMF
+          git clone --branch n12.1.14.0 --depth 1 https://github.com/FFmpeg/nv-codec-headers.git third_party/nv-codec-headers
 
       - name: Configure CMake (MSVC x64 + FFmpeg + AMD AMF + Auto-Updater)
         shell: pwsh
@@ -62,7 +63,10 @@ jobs:
             "-DFR_USE_FFMPEG=ON",
             "-DAMF_SDK_DIR=$($PWD.Path)/third_party/AMF/amf/public/include"
           )
-          if (Test-Path "third_party/nvenc/nvEncodeAPI.h") {
+          if (Test-Path "third_party/nv-codec-headers/include/ffnvcodec/nvEncodeAPI.h") {
+            Write-Host "Found nv-codec-headers (n12.1.14.0) - enabling direct NVIDIA NVENC SDK"
+            $argsList += "-DNVENC_SDK_DIR=$($PWD.Path)/third_party/nv-codec-headers/include/ffnvcodec"
+          } elseif (Test-Path "third_party/nvenc/nvEncodeAPI.h") {
             Write-Host "Found third_party/nvenc/nvEncodeAPI.h - enabling direct NVENC SDK"
             $argsList += "-DNVENC_SDK_DIR=$($PWD.Path)/third_party/nvenc"
           } else {

@@ -39,6 +39,7 @@ private:
     bool isAsyncMft_ = false;
     bool useD3dManager_ = true;
     uint32_t pendingNeedInput_ = 0;
+    uint64_t framesSubmitted_ = 0;
     UINT resetToken_ = 0;
 
     Microsoft::WRL::ComPtr<ID3D11Device> device_;

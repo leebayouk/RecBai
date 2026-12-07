@@ -148,4 +148,27 @@ int D3DContext::FindDisplayAdapterIndex(uint32_t outputIndex) {
     return -1;
 }
 
+
+int D3DContext::FindVendorAdapterIndex(GpuVendor vendor) {
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory) {
+        return -1;
+    }
+    for (UINT i = 0; ; ++i) {
+        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+        if (factory->EnumAdapters1(i, &adapter) == DXGI_ERROR_NOT_FOUND) {
+            break;
+        }
+        if (!adapter) continue;
+        DXGI_ADAPTER_DESC1 desc{};
+        if (SUCCEEDED(adapter->GetDesc1(&desc))) {
+            if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) continue;
+            if (ClassifyVendor(desc.VendorId) == vendor) {
+                return static_cast<int>(i);
+            }
+        }
+    }
+    return -1;
+}
+
 }  // namespace fr

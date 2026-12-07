@@ -1,4 +1,7 @@
 #include "encode/nvenc_encoder.h"
+#include "util/logger.h"
+
+#include <dxgi.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -37,6 +40,20 @@ GUID SelectCodecGuid(VideoCodec codec) noexcept {
     }
 }
 
+int QueryNvencCap(const NV_ENCODE_API_FUNCTION_LIST& fn,
+                  void* encoder,
+                  GUID codecGuid,
+                  NV_ENC_CAPS cap) noexcept {
+    NV_ENC_CAPS_PARAM param{};
+    param.version = NV_ENC_CAPS_PARAM_VER;
+    param.capsToQuery = cap;
+    int val = 0;
+    if (fn.nvEncGetEncodeCaps(encoder, codecGuid, &param, &val) == NV_ENC_SUCCESS) {
+        return val;
+    }
+    return 0;
+}
+
 }  // namespace
 
 NvencEncoder::~NvencEncoder() {
@@ -55,6 +72,12 @@ NvencEncoder::~NvencEncoder() {
         api.nvEncDestroyEncoder(encoder_);
         encoder_ = nullptr;
     }
+    nvUploadTex_.Reset();
+    ownedNvContext_.Reset();
+    ownedNvDevice_.Reset();
+    captureStaging_.Reset();
+    captureContext_.Reset();
+    captureDevice_.Reset();
     if (dll_) {
         FreeLibrary(dll_);
         dll_ = nullptr;
@@ -62,26 +85,96 @@ NvencEncoder::~NvencEncoder() {
 }
 
 bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
-    if (!device) {
+    crossGpu_ = false;
+    return InitOnDevice(device, config);
+}
+
+bool NvencEncoder::InitializeCrossGpu(ID3D11Device* captureDevice,
+                                      uint32_t nvidiaAdapterIndex,
+                                      const EncodeConfig& config) {
+    if (!captureDevice) return false;
+
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IDXGIAdapter1> nvAdapter;
+    if (FAILED(factory->EnumAdapters1(nvidiaAdapterIndex, &nvAdapter)) || !nvAdapter) {
+        return false;
+    }
+
+    constexpr D3D_FEATURE_LEVEL levels[] = {
+        D3D_FEATURE_LEVEL_11_1,
+        D3D_FEATURE_LEVEL_11_0,
+    };
+    D3D_FEATURE_LEVEL achieved = D3D_FEATURE_LEVEL_11_0;
+    const HRESULT hr = D3D11CreateDevice(
+        nvAdapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+        D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+        levels, 2, D3D11_SDK_VERSION,
+        &ownedNvDevice_, &achieved, &ownedNvContext_);
+    if (FAILED(hr) || !ownedNvDevice_ || !ownedNvContext_) {
+        LogLine("WARN", "NvencEncoder: Failed to create Optimus D3D11 device on adapter %u (0x%08X).",
+                nvidiaAdapterIndex, static_cast<unsigned>(hr));
+        return false;
+    }
+
+    captureDevice_ = captureDevice;
+    captureDevice_->GetImmediateContext(&captureContext_);
+    crossGpu_ = true;
+
+    if (!InitOnDevice(ownedNvDevice_.Get(), config)) {
+        ownedNvContext_.Reset();
+        ownedNvDevice_.Reset();
+        captureContext_.Reset();
+        captureDevice_.Reset();
+        crossGpu_ = false;
+        return false;
+    }
+    return true;
+}
+
+bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& config) {
+    if (!nvDevice) {
         return false;
     }
     config_ = config;
+    framesSubmitted_ = 0;
 
     dll_ = LoadLibraryW(L"nvEncodeAPI64.dll");
     if (!dll_) {
+        LogLine("WARN", "NvencEncoder: nvEncodeAPI64.dll not found.");
         return false;
+    }
+
+    using GetMaxVerFn = NVENCSTATUS(NVENCAPI*)(uint32_t*);
+    auto getMaxVer = reinterpret_cast<GetMaxVerFn>(
+        GetProcAddress(dll_, "NvEncodeAPIGetMaxSupportedVersion"));
+    if (getMaxVer) {
+        uint32_t driverMaxVer = 0;
+        if (getMaxVer(&driverMaxVer) == NV_ENC_SUCCESS) {
+            const uint32_t headerVer = (NVENCAPI_MAJOR_VERSION << 4) | NVENCAPI_MINOR_VERSION;
+            if (driverMaxVer < headerVer) {
+                LogLine("WARN", "NvencEncoder: NVIDIA driver NVENC API %u.%u is older than build %u.%u; update GPU driver.",
+                        driverMaxVer >> 4, driverMaxVer & 0xFu,
+                        NVENCAPI_MAJOR_VERSION, NVENCAPI_MINOR_VERSION);
+                return false;
+            }
+        }
     }
 
     using CreateInstanceFn = NVENCSTATUS(NVENCAPI*)(NV_ENCODE_API_FUNCTION_LIST*);
     auto createInstance = reinterpret_cast<CreateInstanceFn>(
         GetProcAddress(dll_, "NvEncodeAPICreateInstance"));
     if (!createInstance) {
+        LogLine("ERROR", "NvencEncoder: NvEncodeAPICreateInstance not found.");
         return false;
     }
 
     auto& api = GetApi();
     api.fn.version = NV_ENCODE_API_FUNCTION_LIST_VER;
     if (createInstance(&api.fn) != NV_ENC_SUCCESS) {
+        LogLine("ERROR", "NvencEncoder: NvEncodeAPICreateInstance failed.");
         return false;
     }
     api.loaded = true;
@@ -89,25 +182,34 @@ bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) 
     NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS sessionParams{};
     sessionParams.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
     sessionParams.deviceType = NV_ENC_DEVICE_TYPE_DIRECTX;
-    sessionParams.device = device;
+    sessionParams.device = nvDevice;
     sessionParams.apiVersion = NVENCAPI_VERSION;
 
-    if (api.fn.nvEncOpenEncodeSessionEx(&sessionParams, &encoder_) != NV_ENC_SUCCESS) {
+    NVENCSTATUS st = api.fn.nvEncOpenEncodeSessionEx(&sessionParams, &encoder_);
+    if (st != NV_ENC_SUCCESS || !encoder_) {
+        LogLine("WARN", "NvencEncoder: nvEncOpenEncodeSessionEx failed (%d).", static_cast<int>(st));
         return false;
     }
 
     const GUID codecGuid = SelectCodecGuid(config_.codec);
-    const GUID presetGuid = NV_ENC_PRESET_P5_GUID;
+    const GUID presetGuid = (config_.fpsNum > 60) ? NV_ENC_PRESET_P4_GUID : NV_ENC_PRESET_P5_GUID;
     const NV_ENC_TUNING_INFO tuning =
         config_.lowLatency ? NV_ENC_TUNING_INFO_LOW_LATENCY : NV_ENC_TUNING_INFO_HIGH_QUALITY;
 
     NV_ENC_PRESET_CONFIG presetCfg{};
     presetCfg.version = NV_ENC_PRESET_CONFIG_VER;
     presetCfg.presetCfg.version = NV_ENC_CONFIG_VER;
-    if (api.fn.nvEncGetEncodePresetConfigEx(encoder_, codecGuid, presetGuid, tuning, &presetCfg) !=
-        NV_ENC_SUCCESS) {
+    st = api.fn.nvEncGetEncodePresetConfigEx(encoder_, codecGuid, presetGuid, tuning, &presetCfg);
+    if (st != NV_ENC_SUCCESS) {
+        LogLine("WARN", "NvencEncoder: nvEncGetEncodePresetConfigEx failed (%d) for codec %d.",
+                static_cast<int>(st), static_cast<int>(config_.codec));
         return false;
     }
+
+    // Query real hardware capabilities (GTX 1050 Ti Pascal, GTX 1650 Volta/Turing, RTX).
+    const bool supports10Bit = QueryNvencCap(api.fn, encoder_, codecGuid, NV_ENC_CAPS_SUPPORT_10BIT_ENCODE) > 0;
+    const bool supportsTempAq = QueryNvencCap(api.fn, encoder_, codecGuid, NV_ENC_CAPS_SUPPORT_TEMPORAL_AQ) > 0;
+    const bool supportsWeightedPred = QueryNvencCap(api.fn, encoder_, codecGuid, NV_ENC_CAPS_SUPPORT_WEIGHTED_PREDICTION) > 0;
 
     NV_ENC_CONFIG encCfg = presetCfg.presetCfg;
     const uint32_t qp = std::clamp(config_.qp, 16u, 38u);
@@ -133,23 +235,47 @@ bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) 
         encCfg.rcParams.averageBitRate = config_.bitrateKbps * 1000u;
         encCfg.rcParams.maxBitRate = config_.bitrateKbps * 1500u;
     }
+
     encCfg.gopLength = (config_.fpsNum / std::max(1u, config_.fpsDen)) * std::max(1u, config_.gopSeconds);
+    encCfg.frameIntervalP = 1;  // Synchronous 1-in 1-out (VFR-safe monotonic DTS + zero B-frame buffer collision)
+
+    // Spatial AQ + Temporal AQ (where supported) significantly boost text/edge sharpness at tiny file sizes.
     encCfg.rcParams.enableAQ = 1;
     encCfg.rcParams.aqStrength = 8;
-    encCfg.rcParams.enableTemporalAQ = 1;
-    encCfg.frameIntervalP = 1;  // Synchronous 1-in 1-out (matches single bitstream buffer + VFR DTS)
-    if (config_.codec == VideoCodec::H264) {
-        encCfg.encodeCodecConfig.h264Config.repeatSPSPPS = 1;
-        encCfg.encodeCodecConfig.h264Config.idrPeriod = encCfg.gopLength;
-    } else if (config_.codec == VideoCodec::HEVC) {
-        encCfg.encodeCodecConfig.hevcConfig.repeatSPSPPS = 1;
-        encCfg.encodeCodecConfig.hevcConfig.idrPeriod = encCfg.gopLength;
-    }
+    encCfg.rcParams.enableTemporalAQ = (supportsTempAq && config_.rateControl != RateControlMode::CQP) ? 1 : 0;
+
     usingTenBit_ = false;
-    if (config_.codec == VideoCodec::HEVC && config_.tenBit) {
-        encCfg.profileGUID = NV_ENC_HEVC_PROFILE_MAIN10_GUID;
-        encCfg.encodeCodecConfig.hevcConfig.pixelBitDepthMinus8 = 2;
-        usingTenBit_ = true;
+    if (config_.codec == VideoCodec::H264) {
+        auto& h264 = encCfg.encodeCodecConfig.h264Config;
+        encCfg.profileGUID = NV_ENC_H264_PROFILE_HIGH_GUID;
+        h264.repeatSPSPPS = 1;
+        h264.idrPeriod = encCfg.gopLength;
+        h264.entropyCodingMode = NV_ENC_H264_ENTROPY_CODING_MODE_CABAC;
+        h264.adaptiveTransformMode = NV_ENC_H264_ADAPTIVE_TRANSFORM_ENABLE;
+        h264.h264VUIParameters.videoSignalTypePresentFlag = 1;
+        h264.h264VUIParameters.videoFullRangeFlag = 0;
+        h264.h264VUIParameters.colourDescriptionPresentFlag = 1;
+        h264.h264VUIParameters.colourPrimaries = static_cast<decltype(h264.h264VUIParameters.colourPrimaries)>(1);
+        h264.h264VUIParameters.transferCharacteristics = static_cast<decltype(h264.h264VUIParameters.transferCharacteristics)>(1);
+        h264.h264VUIParameters.colourMatrix = static_cast<decltype(h264.h264VUIParameters.colourMatrix)>(1);
+    } else if (config_.codec == VideoCodec::HEVC) {
+        auto& hevc = encCfg.encodeCodecConfig.hevcConfig;
+        hevc.repeatSPSPPS = 1;
+        hevc.idrPeriod = encCfg.gopLength;
+        hevc.hevcVUIParameters.videoSignalTypePresentFlag = 1;
+        hevc.hevcVUIParameters.videoFullRangeFlag = 0;
+        hevc.hevcVUIParameters.colourDescriptionPresentFlag = 1;
+        hevc.hevcVUIParameters.colourPrimaries = static_cast<decltype(hevc.hevcVUIParameters.colourPrimaries)>(1);
+        hevc.hevcVUIParameters.transferCharacteristics = static_cast<decltype(hevc.hevcVUIParameters.transferCharacteristics)>(1);
+        hevc.hevcVUIParameters.colourMatrix = static_cast<decltype(hevc.hevcVUIParameters.colourMatrix)>(1);
+        if (config_.tenBit && supports10Bit) {
+            encCfg.profileGUID = NV_ENC_HEVC_PROFILE_MAIN10_GUID;
+            hevc.pixelBitDepthMinus8 = 2;
+            usingTenBit_ = true;
+        } else {
+            encCfg.profileGUID = NV_ENC_HEVC_PROFILE_MAIN_GUID;
+            hevc.pixelBitDepthMinus8 = 0;
+        }
     }
 
     NV_ENC_INITIALIZE_PARAMS initParams{};
@@ -163,29 +289,107 @@ bool NvencEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) 
     initParams.frameRateNum = config_.fpsNum;
     initParams.frameRateDen = config_.fpsDen;
     initParams.enablePTD = 1;
+    initParams.enableWeightedPrediction = supportsWeightedPred ? 1 : 0;
     initParams.tuningInfo = tuning;
     initParams.encodeConfig = &encCfg;
 
-    if (api.fn.nvEncInitializeEncoder(encoder_, &initParams) != NV_ENC_SUCCESS) {
+    st = api.fn.nvEncInitializeEncoder(encoder_, &initParams);
+    if (st != NV_ENC_SUCCESS) {
+        // Fallback 1: disable weighted prediction & temporal AQ (older Pascal/Volta driver quirks).
+        initParams.enableWeightedPrediction = 0;
+        encCfg.rcParams.enableTemporalAQ = 0;
+        st = api.fn.nvEncInitializeEncoder(encoder_, &initParams);
+    }
+    if (st != NV_ENC_SUCCESS) {
+        // Fallback 2: disable AQ and 10-bit.
+        encCfg.rcParams.enableAQ = 0;
         if (usingTenBit_) {
             usingTenBit_ = false;
             encCfg.profileGUID = NV_ENC_HEVC_PROFILE_MAIN_GUID;
             encCfg.encodeCodecConfig.hevcConfig.pixelBitDepthMinus8 = 0;
-            if (api.fn.nvEncInitializeEncoder(encoder_, &initParams) != NV_ENC_SUCCESS) {
-                return false;
-            }
-        } else {
+        }
+        st = api.fn.nvEncInitializeEncoder(encoder_, &initParams);
+        if (st != NV_ENC_SUCCESS) {
+            LogLine("WARN", "NvencEncoder: nvEncInitializeEncoder failed (%d) for codec %d.",
+                    static_cast<int>(st), static_cast<int>(config_.codec));
             return false;
         }
     }
 
     NV_ENC_CREATE_BITSTREAM_BUFFER bsParams{};
     bsParams.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
-    if (api.fn.nvEncCreateBitstreamBuffer(encoder_, &bsParams) != NV_ENC_SUCCESS) {
+    st = api.fn.nvEncCreateBitstreamBuffer(encoder_, &bsParams);
+    if (st != NV_ENC_SUCCESS) {
+        LogLine("ERROR", "NvencEncoder: nvEncCreateBitstreamBuffer failed (%d).", static_cast<int>(st));
         return false;
     }
     bitstreamBuffer_ = bsParams.bitstreamBuffer;
+
+    LogLine("INFO", "NvencEncoder initialized (crossGpu=%d, %ux%u @ %u fps, codec=%d, 10bit=%d, AQ=%d, WP=%d).",
+            crossGpu_ ? 1 : 0, config_.width, config_.height, config_.fpsNum,
+            static_cast<int>(config_.codec), usingTenBit_ ? 1 : 0,
+            encCfg.rcParams.enableAQ ? 1 : 0, initParams.enableWeightedPrediction ? 1 : 0);
     return true;
+}
+
+ID3D11Texture2D* NvencEncoder::TransferToNvDevice(ID3D11Texture2D* srcTex) {
+    if (!captureDevice_ || !captureContext_ || !ownedNvDevice_ || !ownedNvContext_ || !srcTex) {
+        return nullptr;
+    }
+
+    D3D11_TEXTURE2D_DESC srcDesc{};
+    srcTex->GetDesc(&srcDesc);
+
+    if (!captureStaging_) {
+        D3D11_TEXTURE2D_DESC stDesc = srcDesc;
+        stDesc.Usage = D3D11_USAGE_STAGING;
+        stDesc.BindFlags = 0;
+        stDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        stDesc.MiscFlags = 0;
+        if (FAILED(captureDevice_->CreateTexture2D(&stDesc, nullptr, &captureStaging_)) || !captureStaging_) {
+            return nullptr;
+        }
+    }
+
+    if (!nvUploadTex_) {
+        D3D11_TEXTURE2D_DESC upDesc{};
+        upDesc.Width = srcDesc.Width;
+        upDesc.Height = srcDesc.Height;
+        upDesc.MipLevels = 1;
+        upDesc.ArraySize = 1;
+        upDesc.Format = srcDesc.Format;
+        upDesc.SampleDesc.Count = 1;
+        upDesc.Usage = D3D11_USAGE_DEFAULT;
+        upDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(ownedNvDevice_->CreateTexture2D(&upDesc, nullptr, &nvUploadTex_)) || !nvUploadTex_) {
+            return nullptr;
+        }
+    }
+
+    captureContext_->CopyResource(captureStaging_.Get(), srcTex);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(captureContext_->Map(captureStaging_.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+        return nullptr;
+    }
+
+    const uint32_t bpp = (srcDesc.Format == DXGI_FORMAT_P010) ? 2u : 1u;
+    const uint32_t rowBytes = srcDesc.Width * bpp;
+    const uint32_t totalRows = srcDesc.Height + (srcDesc.Height / 2u);
+    const size_t totalBytes = static_cast<size_t>(rowBytes) * totalRows;
+    if (stagingScratch_.size() != totalBytes) {
+        stagingScratch_.resize(totalBytes);
+    }
+
+    const auto* srcBytes = static_cast<const uint8_t*>(mapped.pData);
+    for (uint32_t row = 0; row < totalRows; ++row) {
+        std::memcpy(stagingScratch_.data() + static_cast<size_t>(row) * rowBytes,
+                    srcBytes + static_cast<size_t>(row) * mapped.RowPitch,
+                    rowBytes);
+    }
+    captureContext_->Unmap(captureStaging_.Get(), 0);
+
+    ownedNvContext_->UpdateSubresource(nvUploadTex_.Get(), 0, nullptr, stagingScratch_.data(), rowBytes, 0);
+    return nvUploadTex_.Get();
 }
 
 bool NvencEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
@@ -194,15 +398,21 @@ bool NvencEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     if (!encoder_ || !nv12Texture) {
         return false;
     }
+
+    ID3D11Texture2D* encodeTex = crossGpu_ ? TransferToNvDevice(nv12Texture) : nv12Texture;
+    if (!encodeTex) {
+        return false;
+    }
+
     auto& api = GetApi().fn;
 
     void* regResource = nullptr;
-    auto it = registeredResources_.find(nv12Texture);
+    auto it = registeredResources_.find(encodeTex);
     if (it == registeredResources_.end()) {
         NV_ENC_REGISTER_RESOURCE reg{};
         reg.version = NV_ENC_REGISTER_RESOURCE_VER;
         reg.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX;
-        reg.resourceToRegister = nv12Texture;
+        reg.resourceToRegister = encodeTex;
         reg.width = config_.width;
         reg.height = config_.height;
         reg.bufferFormat = usingTenBit_ ? NV_ENC_BUFFER_FORMAT_YUV420_10BIT : NV_ENC_BUFFER_FORMAT_NV12;
@@ -211,7 +421,7 @@ bool NvencEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
             return false;
         }
         regResource = reg.registeredResource;
-        registeredResources_.emplace(nv12Texture, regResource);
+        registeredResources_.emplace(encodeTex, regResource);
     } else {
         regResource = it->second;
     }
@@ -232,25 +442,31 @@ bool NvencEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     pic.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
     pic.outputBitstream = bitstreamBuffer_;
     pic.inputTimeStamp = static_cast<uint64_t>(ptsUs);
+    if (framesSubmitted_ == 0) {
+        pic.encodePicFlags = static_cast<uint32_t>(NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS);
+    }
 
     const NVENCSTATUS encStatus = api.nvEncEncodePicture(encoder_, &pic);
     api.nvEncUnmapInputResource(encoder_, mapParams.mappedResource);
     if (encStatus != NV_ENC_SUCCESS && encStatus != NV_ENC_ERR_NEED_MORE_INPUT) {
         return false;
     }
+    ++framesSubmitted_;
 
     if (encStatus == NV_ENC_SUCCESS) {
         NV_ENC_LOCK_BITSTREAM lock{};
         lock.version = NV_ENC_LOCK_BITSTREAM_VER;
         lock.outputBitstream = bitstreamBuffer_;
         if (api.nvEncLockBitstream(encoder_, &lock) == NV_ENC_SUCCESS) {
-            EncodedPacket pkt{};
-            pkt.data.resize(lock.bitstreamSizeInBytes);
-            std::memcpy(pkt.data.data(), lock.bitstreamBufferPtr, lock.bitstreamSizeInBytes);
-            pkt.ptsUs = static_cast<int64_t>(lock.outputTimeStamp);
-            pkt.dtsUs = pkt.ptsUs;
-            pkt.keyframe = (lock.pictureType == NV_ENC_PIC_TYPE_IDR);
-            outPackets.push_back(std::move(pkt));
+            if (lock.bitstreamSizeInBytes > 0 && lock.bitstreamBufferPtr) {
+                EncodedPacket pkt{};
+                pkt.data.resize(lock.bitstreamSizeInBytes);
+                std::memcpy(pkt.data.data(), lock.bitstreamBufferPtr, lock.bitstreamSizeInBytes);
+                pkt.ptsUs = static_cast<int64_t>(lock.outputTimeStamp);
+                pkt.dtsUs = pkt.ptsUs;
+                pkt.keyframe = (lock.pictureType == NV_ENC_PIC_TYPE_IDR);
+                outPackets.push_back(std::move(pkt));
+            }
             api.nvEncUnlockBitstream(encoder_, bitstreamBuffer_);
         }
     }
@@ -258,7 +474,7 @@ bool NvencEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
 }
 
 bool NvencEncoder::Flush(std::vector<EncodedPacket>& outPackets) {
-    if (!encoder_) {
+    if (!encoder_ || framesSubmitted_ == 0) {
         return true;
     }
     auto& api = GetApi().fn;
@@ -290,6 +506,7 @@ bool NvencEncoder::Flush(std::vector<EncodedPacket>& outPackets) {
 
 NvencEncoder::~NvencEncoder() = default;
 bool NvencEncoder::Initialize(ID3D11Device*, const EncodeConfig&) { return false; }
+bool NvencEncoder::InitializeCrossGpu(ID3D11Device*, uint32_t, const EncodeConfig&) { return false; }
 bool NvencEncoder::EncodeFrame(ID3D11Texture2D*, int64_t, std::vector<EncodedPacket>&) { return false; }
 bool NvencEncoder::Flush(std::vector<EncodedPacket>&) { return true; }
 
