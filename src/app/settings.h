@@ -23,8 +23,6 @@ struct AppSettings {
 
     bool enableMic = false;
     bool cleanMic = true;        // Built-in noise gate + gentle auto-leveler
-    bool splitAudioTracks = true;// Separate Game & Mic tracks in MKV
-    bool tenBitHevc = false;     // Optional 10-bit HEVC (P010 Main10) with 8-bit fallback
     int systemVolumePct = 100;   // 0..150%
     int micVolumePct = 100;      // 0..150%
 

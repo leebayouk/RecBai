@@ -14,8 +14,8 @@ Ultra-lightweight native Windows 10/11 screen and game recorder written in C++20
   - **Active Game (Auto):** Automatically tracks borderless/windowed games via Windows.Graphics.Capture (WGC) and switches to DXGI Desktop Duplication for exclusive fullscreen.
   - **Specific Window:** Captures any selected window via WGC with clean content-size cropping.
 - **Direct Hardware GPU Encoding (HEVC, H.264, AV1):**
-  - **NVIDIA NVENC:** Zero-copy D3D11 on desktops and pipelined 2-slot cross-GPU staging on Optimus laptops, adaptive P3/P4/P5 presets, single-pass CQP, Spatial AQ, 10-bit HEVC, and RTX 40/50 AV1.
-  - **AMD AMF:** Pre-allocated 8-surface DX11 ring pool, adaptive 120–165 FPS low-latency speed presets, VBAQ, 4-ref frames, 10-bit HEVC, and RX 7000/9000 AV1.
+  - **NVIDIA NVENC:** Zero-copy D3D11 on desktops and pipelined 2-slot cross-GPU staging on Optimus laptops, adaptive P3/P4/P5 presets, single-pass CQP, Spatial AQ, and RTX 40/50 AV1.
+  - **AMD AMF:** Pre-allocated 8-surface DX11 ring pool, adaptive 120–165 FPS low-latency speed presets, VBAQ, 4-ref frames, and RX 7000/9000 AV1.
   - **Intel QSV / Media Foundation MFT:** Hardware MFT fallback with adapter LUID matching.
   - **Header GPU Switcher:** Click the GPU pill in the header to switch encoder GPUs on multi-GPU / hybrid laptops.
 - **30 to 165 FPS Support:** Select `30`, `48`, `60`, `75`, `90`, `120`, `144`, or `165` FPS with 1 ms recording timer resolution and VSync-aware pacing.
@@ -26,7 +26,6 @@ Ultra-lightweight native Windows 10/11 screen and game recorder written in C++20
 - **Real-Time Audio Mixer & Clean Mic DSP:**
   - WASAPI system loopback + microphone capture with independent volume sliders (`0%`–`150%`) and live VU meters.
   - Built-in **Clean Mic** noise gate, auto-leveler (AGC), and soft limiter.
-  - Optional **Split Audio (MKV)** writes Game Audio and Microphone as separate tracks.
 - **Reliable Global Hotkeys:** Defaults to `F11` (Start/Stop) and `F12` (Pause/Resume) with `MOD_NOREPEAT` and a low-level keyboard hook fallback so `F12` works reliably even when reserved by Windows. Click either hotkey button in **More** to rebind.
 - **Built-In GitHub Auto-Updater & What's New:** Checks GitHub Releases automatically on launch or manually via the header **Update** button, and displays a **What's New** summary once after each update (also available via Logo -> What's New).
 

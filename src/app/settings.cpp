@@ -108,8 +108,6 @@ AppSettings LoadAppSettings() {
 
     s.enableMic = GetPrivateProfileIntW(kSec, L"EnableMic", 0, ini.c_str()) != 0;
     s.cleanMic = GetPrivateProfileIntW(kSec, L"CleanMic", 1, ini.c_str()) != 0;
-    s.splitAudioTracks = GetPrivateProfileIntW(kSec, L"SplitAudioTracks", 1, ini.c_str()) != 0;
-    s.tenBitHevc = GetPrivateProfileIntW(kSec, L"TenBitHevc", 0, ini.c_str()) != 0;
     s.systemVolumePct = std::clamp<int>(GetPrivateProfileIntW(kSec, L"SystemVolumePct", 100, ini.c_str()), 0, 150);
     s.micVolumePct = std::clamp<int>(GetPrivateProfileIntW(kSec, L"MicVolumePct", 100, ini.c_str()), 0, 150);
 
@@ -177,8 +175,6 @@ void SaveAppSettings(const AppSettings& s) {
 
     WriteInt(kSec, L"EnableMic", s.enableMic ? 1 : 0, ini);
     WriteInt(kSec, L"CleanMic", s.cleanMic ? 1 : 0, ini);
-    WriteInt(kSec, L"SplitAudioTracks", s.splitAudioTracks ? 1 : 0, ini);
-    WriteInt(kSec, L"TenBitHevc", s.tenBitHevc ? 1 : 0, ini);
     WriteInt(kSec, L"SystemVolumePct", s.systemVolumePct, ini);
     WriteInt(kSec, L"MicVolumePct", s.micVolumePct, ini);
 

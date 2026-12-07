@@ -1,6 +1,6 @@
 {
   "name": "recbai",
-  "version-string": "1.0.43",
+  "version-string": "1.0.44",
   "dependencies": [
     {
       "name": "ffmpeg",

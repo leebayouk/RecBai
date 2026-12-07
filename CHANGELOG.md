@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.0.44
+- Removed the unused **10-Bit HEVC** and **Split Audio (MKV)** options from the More panel and tightened the panel height.
+
 ## v1.0.43
 - Added a live mini progress bar beside the **Update** button in the header while downloading and installing updates.
 - Updated the **What's New** popup to show only the 2 most recent updates so entries never clip at the bottom.

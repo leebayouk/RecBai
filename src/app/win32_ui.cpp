@@ -40,7 +40,7 @@ constexpr int kHotkeyIdPause = 1002;
 
 constexpr int kMinClientWidth = 520;
 constexpr int kSimpleHeight = 412;
-constexpr int kAdvancedHeight = 652;
+constexpr int kAdvancedHeight = 622;
 constexpr int kResizeBorder = 6;
 constexpr int kWindowRadius = 18;
 
@@ -103,8 +103,6 @@ enum ControlId : int {
     kIdMinOnRecCheck = 128,
     kIdStartupCheck = 129,
     kIdAutoStopCombo = 130,
-    kIdTenBitCheck = 141,
-    kIdSplitAudioCheck = 142,
     kIdSysDevCombo = 143,
     kIdMicDevCombo = 144,
     kIdHkRecBtn = 134,
@@ -210,8 +208,6 @@ struct UiState {
     HWND minOnRecCheck = nullptr;
     HWND startupCheck = nullptr;
     HWND autoStopCombo = nullptr;
-    HWND tenBitCheck = nullptr;
-    HWND splitAudioCheck = nullptr;
     HWND sysDevCombo = nullptr;
     HWND micDevCombo = nullptr;
     HWND hkRecBtn = nullptr;
@@ -522,11 +518,11 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             DrawTextW(
                 hdc,
                 L"\u2022 Pure C++20 & Native Win32 \u2014 zero Electron/WebView bloat, 0% idle CPU, Per-Monitor DPI v2, and native DWM Dark Mica.\n"
-                L"\u2022 Zero-Copy Direct3D 11 Pipeline \u2014 DXGI Desktop Duplication & WGC keep frames in GPU VRAM with hardware BGRA\u2192NV12/P010 scaling.\n"
+                L"\u2022 Zero-Copy Direct3D 11 Pipeline \u2014 DXGI Desktop Duplication & WGC keep frames in GPU VRAM with hardware BGRA\u2192NV12 scaling.\n"
                 L"\u2022 Direct GPU Encoding \u2014 NVIDIA NVENC (Direct + Optimus Cross-GPU), AMD AMF (8-surface pool), and Intel QSV/MFT for HEVC/H.264/AV1.\n"
                 L"\u2022 High-FPS Pacing & GPU Cursor \u2014 30\u2013165 FPS with adaptive low-latency presets, 1 ms timer, and pure-GPU cursor compositing.\n"
                 L"\u2022 Real-Time Audio & Clean Mic \u2014 WASAPI game loopback + mic mixer with noise gate, auto-leveler, soft-limiter, and live VU meters.\n"
-                L"\u2022 Fast-Seek MP4/MKV & Hotkeys \u2014 5s closed-GOP +faststart MP4, Opus/Split-Audio MKV, Discord Auto-Stop, F11/F12 hotkeys, and GitHub auto-updater.",
+                L"\u2022 Fast-Seek MP4/MKV & Hotkeys \u2014 5s closed-GOP +faststart MP4, Opus MKV, Discord Auto-Stop, F11/F12 hotkeys, and GitHub auto-updater.",
                 -1, &hBody, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
 
             // Footer note aligned dead-center with the What's New & Close buttons
@@ -1226,25 +1222,22 @@ void LayoutControls(UiState& st, int cw, int ch) {
     move(st.minOnRecCheck, cx, d(478), c3W, d(22)); cx += c3W + extraGap;
     move(st.startupCheck, cx, d(478), std::max(c4W, innerRight - cx), d(22));
 
-    move(st.tenBitCheck, d(28), d(508), d(126), d(22));
-    move(st.splitAudioCheck, midX + d(6), d(508), std::max(d(164), innerRight - (midX + d(6))), d(22));
-
     // Audio devices row
-    move(st.outputDevLabel, d(28), d(538), d(50), d(24));
-    move(st.sysDevCombo, d(82), d(538), std::max(d(100), midX - d(10) - d(82)), d(200));
-    move(st.micDevLabel, midX + d(6), d(538), d(34), d(24));
-    move(st.micDevCombo, midX + d(44), d(538), std::max(d(100), innerRight - (midX + d(44))), d(200));
+    move(st.outputDevLabel, d(28), d(508), d(50), d(24));
+    move(st.sysDevCombo, d(82), d(508), std::max(d(100), midX - d(10) - d(82)), d(200));
+    move(st.micDevLabel, midX + d(6), d(508), d(34), d(24));
+    move(st.micDevCombo, midX + d(44), d(508), std::max(d(100), innerRight - (midX + d(44))), d(200));
 
     // Hotkeys row
-    move(st.hkRecLabel, d(28), d(572), d(60), d(24));
-    move(st.hkRecBtn, d(92), d(571), std::max(d(100), midX - d(14) - d(92)), d(26));
-    move(st.hkPauseLabel, midX + d(6), d(572), d(72), d(24));
-    move(st.hkPauseBtn, midX + d(82), d(571), std::max(d(100), innerRight - (midX + d(82))), d(26));
+    move(st.hkRecLabel, d(28), d(542), d(60), d(24));
+    move(st.hkRecBtn, d(92), d(541), std::max(d(100), midX - d(14) - d(92)), d(26));
+    move(st.hkPauseLabel, midX + d(6), d(542), d(72), d(24));
+    move(st.hkPauseBtn, midX + d(82), d(541), std::max(d(100), innerRight - (midX + d(82))), d(26));
 
     // Save To row
-    move(st.saveToLabel, d(28), d(606), d(56), d(24));
-    move(st.browseBtn, innerRight - d(68), d(606), d(68), d(24));
-    move(st.outputEdit, d(88), d(606), std::max(d(140), (innerRight - d(74)) - d(88)), d(24));
+    move(st.saveToLabel, d(28), d(576), d(56), d(24));
+    move(st.browseBtn, innerRight - d(68), d(576), d(68), d(24));
+    move(st.outputEdit, d(88), d(576), std::max(d(140), (innerRight - d(74)) - d(88)), d(24));
 
     if (hdwp) {
         EndDeferWindowPos(hdwp);
@@ -1289,8 +1282,6 @@ AppSettings ReadSettingsFromUi(const UiState& st) {
 
     s.enableMic = (SendMessageW(st.micCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
     s.cleanMic = (SendMessageW(st.cleanMicCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    s.tenBitHevc = (SendMessageW(st.tenBitCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    s.splitAudioTracks = (SendMessageW(st.splitAudioCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
     s.systemVolumePct = static_cast<int>(SendMessageW(st.sysVolSlider, TBM_GETPOS, 0, 0));
     s.micVolumePct = static_cast<int>(SendMessageW(st.micVolSlider, TBM_GETPOS, 0, 0));
 
@@ -1470,10 +1461,6 @@ void UpdateControlEnabledState(UiState& st, bool recording) {
     EnableWindow(st.cueCheck, !recording);
     EnableWindow(st.minOnRecCheck, !recording);
     EnableWindow(st.startupCheck, !recording);
-    const bool isHevc = (SendMessageW(st.codecCombo, CB_GETCURSEL, 0, 0) == 0);
-    const bool isMkv = (SendMessageW(st.formatCombo, CB_GETCURSEL, 0, 0) == 1);
-    EnableWindow(st.tenBitCheck, !recording && isHevc);
-    EnableWindow(st.splitAudioCheck, !recording && isMkv && sysAudioOn && micOn);
     EnableWindow(st.sysDevCombo, !recording && sysAudioOn);
     EnableWindow(st.micDevCombo, !recording && micOn);
     EnableWindow(st.hkRecBtn, !recording);
@@ -1780,14 +1767,11 @@ void ToggleRecording(UiState& st) {
         outW = MakeTimestampedPath(st.settings.outputDir, L"RecBai", st.settings.outputFormat, cfg.codec);
         SetWindowTextW(st.outputEdit, outW.c_str());
     }
-    const bool isMkvOutput = EndsWithInsensitiveW(outW, L".mkv") || (SelectedFormat(st) == 1);
-
-    cfg.tenBitHevc = (st.settings.tenBitHevc && cfg.codec == VideoCodec::HEVC);
+    cfg.tenBitHevc = false;
     cfg.enableSystemAudio = (st.settings.audioQualityPreset > 0);
     cfg.enableMic = st.settings.enableMic;
     cfg.cleanMic = st.settings.cleanMic;
-    cfg.splitAudioTracks = (isMkvOutput && st.settings.splitAudioTracks &&
-                            cfg.enableSystemAudio && cfg.enableMic);
+    cfg.splitAudioTracks = false;
     cfg.sysAudioDeviceId = st.settings.sysAudioDeviceId;
     cfg.micAudioDeviceId = st.settings.micAudioDeviceId;
     cfg.audioBitrateKbps = AudioPresetToBitrate(st.settings.audioQualityPreset);
@@ -2412,11 +2396,8 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     st.minOnRecCheck = makeCheck(L"Hide on Record", 170, 478, 126, 22, kIdMinOnRecCheck, st.settings.minimizeOnRecord, true);
     st.startupCheck = makeCheck(L"Start with Windows", 304, 478, 174, 22, kIdStartupCheck, st.settings.launchWithWindows, true);
 
-    st.tenBitCheck = makeCheck(L"10-Bit HEVC", 28, 508, 118, 22, kIdTenBitCheck, st.settings.tenBitHevc, true);
-    st.splitAudioCheck = makeCheck(L"Split Audio (MKV)", 170, 508, 164, 22, kIdSplitAudioCheck, st.settings.splitAudioTracks, true);
-
-    st.outputDevLabel = makeLabel(L"Output:", 28, 538, 50, 24, 0, nullptr, true);
-    st.sysDevCombo = makeCombo(80, 538, 156, 180, kIdSysDevCombo, true);
+    st.outputDevLabel = makeLabel(L"Output:", 28, 508, 50, 24, 0, nullptr, true);
+    st.sysDevCombo = makeCombo(80, 508, 156, 180, kIdSysDevCombo, true);
     st.sysDevices = ListAudioDevices(true);
     SendMessageW(st.sysDevCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Default Output"));
     int sysSel = 0;
@@ -2428,8 +2409,8 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     }
     SendMessageW(st.sysDevCombo, CB_SETCURSEL, sysSel, 0);
 
-    st.micDevLabel = makeLabel(L"Mic:", 244, 538, 34, 24, 0, nullptr, true);
-    st.micDevCombo = makeCombo(280, 538, 198, 180, kIdMicDevCombo, true);
+    st.micDevLabel = makeLabel(L"Mic:", 244, 508, 34, 24, 0, nullptr, true);
+    st.micDevCombo = makeCombo(280, 508, 198, 180, kIdMicDevCombo, true);
     st.micDevices = ListAudioDevices(false);
     SendMessageW(st.micDevCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Default Mic"));
     int micSel = 0;
@@ -2441,22 +2422,22 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     }
     SendMessageW(st.micDevCombo, CB_SETCURSEL, micSel, 0);
 
-    st.hkRecLabel = makeLabel(L"Rec Key:", 28, 572, 60, 24, 0, nullptr, true);
-    st.hkRecBtn = makeOwnerButton(L"F11", 92, 571, 114, 26, kIdHkRecBtn, true);
+    st.hkRecLabel = makeLabel(L"Rec Key:", 28, 542, 60, 24, 0, nullptr, true);
+    st.hkRecBtn = makeOwnerButton(L"F11", 92, 541, 114, 26, kIdHkRecBtn, true);
 
-    st.hkPauseLabel = makeLabel(L"Pause Key:", 226, 572, 72, 24, 0, nullptr, true);
-    st.hkPauseBtn = makeOwnerButton(L"F12", 302, 571, 114, 26, kIdHkPauseBtn, true);
+    st.hkPauseLabel = makeLabel(L"Pause Key:", 226, 542, 72, 24, 0, nullptr, true);
+    st.hkPauseBtn = makeOwnerButton(L"F12", 302, 541, 114, 26, kIdHkPauseBtn, true);
 
-    st.saveToLabel = makeLabel(L"Save To:", 28, 606, 56, 24, 0, nullptr, true);
+    st.saveToLabel = makeLabel(L"Save To:", 28, 576, 56, 24, 0, nullptr, true);
     const std::wstring defaultOut = MakeTimestampedPath(
         st.settings.outputDir, L"RecBai", st.settings.outputFormat, SelectedCodec(st));
     st.outputEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", defaultOut.c_str(),
                                     WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP,
-                                    88, 606, 316, 24, st.hwnd,
+                                    88, 576, 316, 24, st.hwnd,
                                     reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdOutputEdit)), hInst, nullptr);
     setFont(st.outputEdit, st.font);
     st.advControls.push_back(st.outputEdit);
-    st.browseBtn = makeOwnerButton(L"Browse", 410, 606, 68, 24, kIdBrowseBtn, true);
+    st.browseBtn = makeOwnerButton(L"Browse", 410, 576, 68, 24, kIdBrowseBtn, true);
 
     st.gpus = D3DContext::ListHardwareAdapters();
     st.selectedGpuListIdx = 0;
@@ -2806,8 +2787,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 st->settings = ReadSettingsFromUi(*st);
                 SaveAppSettings(st->settings);
             } else if ((id == kIdCursorCheck || id == kIdCueCheck ||
-                        id == kIdMinOnRecCheck || id == kIdTenBitCheck ||
-                        id == kIdSplitAudioCheck) &&
+                        id == kIdMinOnRecCheck) &&
                        code == BN_CLICKED) {
                 st->settings = ReadSettingsFromUi(*st);
                 SaveAppSettings(st->settings);
