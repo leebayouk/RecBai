@@ -16,6 +16,7 @@
 #include <wrl/client.h>
 #include <wrl/implements.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <future>
@@ -266,7 +267,7 @@ bool WasapiCapture::Start(bool loopback, ChunkCallback onChunk, const std::wstri
                 enumerator.Reset();
             };
 
-            const REFERENCE_TIME bufferDuration = 200'000;  // 20 ms
+            const REFERENCE_TIME bufferDuration = 100'000;  // 10 ms low-latency WASAPI period
             bool useEventMode = true;
             uint16_t channels = 2;
             uint16_t bitsPerSample = 32;
@@ -423,7 +424,7 @@ bool WasapiCapture::Start(bool loopback, ChunkCallback onChunk, const std::wstri
                         break;
                     }
                 } else {
-                    Sleep(10);
+                    Sleep(5);
                 }
 
                 UINT32 packetFrames = 0;
@@ -431,13 +432,25 @@ bool WasapiCapture::Start(bool loopback, ChunkCallback onChunk, const std::wstri
                     BYTE* data = nullptr;
                     UINT32 numFrames = 0;
                     DWORD flags = 0;
-                    if (FAILED(captureClient->GetBuffer(&data, &numFrames, &flags, nullptr, nullptr))) {
+                    UINT64 qpcPos100ns = 0;
+                    if (FAILED(captureClient->GetBuffer(&data, &numFrames, &flags, nullptr, &qpcPos100ns))) {
                         break;
                     }
 
                     if (numFrames > 0 && !paused_.load(std::memory_order_acquire) && cb) {
+                        const int64_t nowUs = NowMicroseconds();
+                        const int64_t pktDurUs = (static_cast<int64_t>(numFrames) * 1'000'000LL) /
+                                                 std::max<int64_t>(1, format_.sampleRate);
+                        int64_t chunkStartUs = nowUs - pktDurUs;
+                        if (qpcPos100ns > 0) {
+                            const int64_t hwUs = static_cast<int64_t>(qpcPos100ns / 10ULL);
+                            if (hwUs <= nowUs + 50'000LL && hwUs >= nowUs - 250'000LL) {
+                                chunkStartUs = hwUs;
+                            }
+                        }
+
                         AudioChunk chunk{};
-                        chunk.timestampUs = NowMicroseconds();
+                        chunk.timestampUs = chunkStartUs;
                         chunk.frameCount = numFrames;
                         const size_t sampleCount = static_cast<size_t>(numFrames) * channels;
                         chunk.samples.resize(sampleCount);

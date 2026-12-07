@@ -62,6 +62,7 @@ struct AudioTrackState {
     AVFrame* frame = nullptr;
     int channels = 2;
     int64_t samplesSent = 0;
+    bool started = false;
     std::vector<std::vector<float>> fifo;
     size_t fifoOffset = 0;
 
@@ -161,32 +162,52 @@ struct AudioTrackState {
                       AVFormatContext* fmtCtx,
                       AVPacket* avPkt,
                       std::atomic<uint64_t>& bytesWritten) {
-        if (!ctx || !frame || chunk.frameCount == 0) return;
-        if (firstPtsUs < 0 || chunk.timestampUs < firstPtsUs) return;
+        if (!ctx || !frame || chunk.frameCount == 0 || firstPtsUs < 0) return;
 
-        const size_t frames = chunk.frameCount;
+        size_t frames = chunk.frameCount;
         const size_t chCount = static_cast<size_t>(channels);
         if (chunk.samples.size() < frames * chCount) return;
 
-        // Keep audio wall-clock aligned with video if silence or dropped chunks caused a gap > 50 ms.
-        const int64_t relUs = chunk.timestampUs - firstPtsUs;
+        size_t startFrame = 0;
+        int64_t chunkPtsUs = chunk.timestampUs;
+        if (chunkPtsUs < firstPtsUs) {
+            const int64_t skipUs = firstPtsUs - chunkPtsUs;
+            const int64_t skipFrames = (skipUs * ctx->sample_rate) / 1'000'000LL;
+            if (skipFrames >= static_cast<int64_t>(frames)) {
+                return;
+            }
+            if (skipFrames > 0) {
+                startFrame = static_cast<size_t>(skipFrames);
+                frames -= startFrame;
+                chunkPtsUs = firstPtsUs;
+            }
+        }
+
+        // Tight A/V sync lock for rhythm games (5 ms initial alignment, +15 ms gap pad, -20 ms lag trim).
+        const int64_t relUs = chunkPtsUs - firstPtsUs;
         const int64_t expectedSamples = (relUs * ctx->sample_rate) / 1'000'000LL;
         const int64_t queuedSamples = samplesSent + static_cast<int64_t>(fifo[0].size() - fifoOffset);
         const int64_t gapSamples = expectedSamples - queuedSamples;
-        const int64_t maxAllowedGap = ctx->sample_rate / 20;  // 50 ms tolerance
+        const int64_t padThreshold = started ? (ctx->sample_rate / 66) : (ctx->sample_rate / 200);
         const int64_t maxFillSamples = static_cast<int64_t>(ctx->sample_rate) * 10LL;
-        if (gapSamples > maxAllowedGap && gapSamples <= maxFillSamples) {
+        if (gapSamples > padThreshold && gapSamples <= maxFillSamples) {
             const size_t pad = static_cast<size_t>(gapSamples);
             for (size_t c = 0; c < chCount; ++c) {
                 fifo[c].insert(fifo[c].end(), pad, 0.0f);
             }
+        } else if (started && gapSamples < -(ctx->sample_rate / 50)) {
+            const size_t trimFrames = std::min(frames, static_cast<size_t>(-gapSamples));
+            startFrame += trimFrames;
+            frames -= trimFrames;
         }
+        started = true;
+        if (frames == 0) return;
 
         for (size_t c = 0; c < chCount; ++c) {
             auto& chBuf = fifo[c];
             chBuf.reserve(chBuf.size() + frames);
             for (size_t i = 0; i < frames; ++i) {
-                chBuf.push_back(chunk.samples[i * chCount + c]);
+                chBuf.push_back(chunk.samples[(startFrame + i) * chCount + c]);
             }
         }
 
@@ -416,7 +437,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
         bool fatalMuxError = false;
         while (!fatalMuxError &&
                (running_.load(std::memory_order_acquire) || !videoQueue_.Empty() ||
-                !audioQueue_.Empty() || !micAudioQueue_.Empty())) {
+                (headerWritten && (!audioQueue_.Empty() || !micAudioQueue_.Empty())))) {
             bool didWork = false;
 
             EncodedPacket pkt{};
@@ -429,26 +450,24 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             }
             if (fatalMuxError) break;
 
-            AudioChunk chunk{};
-            while (audioQueue_.TryPop(chunk)) {
-                if (headerWritten) {
+            if (headerWritten) {
+                AudioChunk chunk{};
+                while (audioQueue_.TryPop(chunk)) {
                     mainAudioTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_);
+                    didWork = true;
                 }
-                didWork = true;
-            }
 
-            while (micAudioQueue_.TryPop(chunk)) {
-                if (headerWritten) {
+                while (micAudioQueue_.TryPop(chunk)) {
                     micAudioTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_);
+                    didWork = true;
                 }
-                didWork = true;
             }
 
             if (!didWork && running_.load(std::memory_order_acquire)) {
                 std::unique_lock<std::mutex> lock(wakeMutex_);
-                wakeCv_.wait_for(lock, std::chrono::milliseconds(20), [this]() {
+                wakeCv_.wait_for(lock, std::chrono::milliseconds(10), [this, headerWritten]() {
                     return !running_.load(std::memory_order_acquire) || !videoQueue_.Empty() ||
-                           !audioQueue_.Empty() || !micAudioQueue_.Empty();
+                           (headerWritten && (!audioQueue_.Empty() || !micAudioQueue_.Empty()));
                 });
             }
         }

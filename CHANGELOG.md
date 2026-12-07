@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.49
+- Optimized audio latency and A/V sync for rhythm games (such as Geometry Dash):
+  - Switched WASAPI capture to hardware `pu64QPCPosition` timestamps (with start-of-packet fallback) and halved the capture buffer period to `10 ms`.
+  - Preserved pre-keyframe audio packets in `AsyncWriter` and added sub-millisecond sample trimming on chunks straddling the first video frame.
+  - Tightened A/V sync lock to `5 ms` initial alignment and bidirectional drift correction (`+15 ms` gap pad / `-20 ms` lag trim), plus a `100 ms` mic FIFO cap.
+
 ## v1.0.48
 - Removed the Windows yellow capture border when recording by using borderless DXGI Desktop Duplication for borderless-fullscreen games and Windows 10, and requesting `GraphicsCaptureAccessKind::Borderless` for WGC on Windows 11.
 - Shrunk the top-right In-Game Status Overlay badge to a compact `98x22` px pill with a smaller semibold font.

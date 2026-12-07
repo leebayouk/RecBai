@@ -211,7 +211,7 @@ bool RecorderEngine::SaveReplayClip(const std::string& clipPath, uint64_t& outBy
         }
 
         for (const auto& a : replayAudio_) {
-            if (a.timestampUs >= clipStartPts) {
+            if (a.timestampUs + 50'000LL >= clipStartPts) {
                 audioSnap.push_back(a);
             }
         }

@@ -74,7 +74,7 @@ public:
             }
         }
 
-        const size_t maxSamples = static_cast<size_t>(targetRate_ / 4) * targetChannels_;
+        const size_t maxSamples = static_cast<size_t>(targetRate_ / 10) * targetChannels_;
         while (micFifo_.size() > maxSamples) {
             micFifo_.pop_front();
         }
