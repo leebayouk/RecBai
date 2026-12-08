@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.55
+- Upgraded **Quick-Trim** into a full **Review & Trim** popup (also toggleable via **Review & Trim Popup After Recording** in More, off by default):
+  - Added live FFmpeg frame-scrubbing video preview (BT.709 YUV/NV12 to BGRA scaled preview, zero extra DLLs).
+  - Added inline filename renaming, custom editable Start/End timestamp inputs (`SS.d`, `MM:SS.d`, `HH:MM:SS.d`), and replace-original lossless trim.
+  - Added one-click **Copy** and **Delete** buttons directly inside the review popup.
+
 ## v1.0.54
 - Added zero-memcpy DXGI shared-handle (`IDXGIKeyedMutex`) transfer for Optimus hybrid laptops with automatic 2-slot staging fallback.
 - Added Windows 11 WGC dirty-region tracking (`DirtyRegionMode::ReportOnly`) to skip encoding static window frames.

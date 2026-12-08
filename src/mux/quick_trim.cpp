@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -18,6 +19,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/mathematics.h>
+#include <libavutil/pixfmt.h>
 }
 #ifdef _MSC_VER
 #pragma warning(pop)
@@ -46,6 +48,112 @@ std::string FfmpegErr(int err) {
     char buf[AV_ERROR_MAX_STRING_SIZE]{};
     av_strerror(err, buf, sizeof(buf));
     return std::string(buf);
+}
+
+inline uint8_t ClampByte(int v) noexcept {
+    return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
+}
+
+// Fast BT.709 YUV -> top-down BGRA converter with aspect-preserving downscale (zero swscale dependency).
+bool ConvertFrameToBgraScaled(const AVFrame* f,
+                              int maxW,
+                              int maxH,
+                              std::vector<uint8_t>& outBgra,
+                              int& outW,
+                              int& outH) {
+    if (!f || f->width <= 0 || f->height <= 0 || maxW <= 0 || maxH <= 0) {
+        return false;
+    }
+
+    const int fmt = f->format;
+    const bool isYuv420p = (fmt == AV_PIX_FMT_YUV420P || fmt == AV_PIX_FMT_YUVJ420P);
+    const bool isNv12 = (fmt == AV_PIX_FMT_NV12);
+    const bool isYuv420p10 = (fmt == AV_PIX_FMT_YUV420P10LE);
+    const bool isP010 = (fmt == AV_PIX_FMT_P010LE);
+    const bool isBgra = (fmt == AV_PIX_FMT_BGRA);
+    if (!isYuv420p && !isNv12 && !isYuv420p10 && !isP010 && !isBgra) {
+        return false;
+    }
+
+    const double scaleW = static_cast<double>(maxW) / static_cast<double>(f->width);
+    const double scaleH = static_cast<double>(maxH) / static_cast<double>(f->height);
+    const double scale = std::min(1.0, std::min(scaleW, scaleH));
+    outW = std::max(2, static_cast<int>(std::lround(static_cast<double>(f->width) * scale)));
+    outH = std::max(2, static_cast<int>(std::lround(static_cast<double>(f->height) * scale)));
+
+    outBgra.resize(static_cast<size_t>(outW) * static_cast<size_t>(outH) * 4u);
+    const bool fullRange = (fmt == AV_PIX_FMT_YUVJ420P || f->color_range == AVCOL_RANGE_JPEG);
+
+    for (int dy = 0; dy < outH; ++dy) {
+        const int sy = std::min(f->height - 1, (dy * f->height) / outH);
+        const int cy = sy >> 1;
+        uint8_t* dstRow = outBgra.data() + static_cast<size_t>(dy) * static_cast<size_t>(outW) * 4u;
+
+        if (isBgra) {
+            const uint8_t* srcRow = f->data[0] + static_cast<size_t>(sy) * static_cast<size_t>(f->linesize[0]);
+            for (int dx = 0; dx < outW; ++dx) {
+                const int sx = std::min(f->width - 1, (dx * f->width) / outW);
+                std::memcpy(dstRow + dx * 4, srcRow + sx * 4, 4);
+                dstRow[dx * 4 + 3] = 255;
+            }
+            continue;
+        }
+
+        const uint8_t* yRow = f->data[0] + static_cast<size_t>(sy) * static_cast<size_t>(f->linesize[0]);
+        const uint8_t* uRow = f->data[1] + static_cast<size_t>(cy) * static_cast<size_t>(f->linesize[1]);
+        const uint8_t* vRow = (isYuv420p || isYuv420p10)
+                                  ? (f->data[2] + static_cast<size_t>(cy) * static_cast<size_t>(f->linesize[2]))
+                                  : nullptr;
+
+        for (int dx = 0; dx < outW; ++dx) {
+            const int sx = std::min(f->width - 1, (dx * f->width) / outW);
+            const int cx = sx >> 1;
+
+            int yVal = 0;
+            int uVal = 128;
+            int vVal = 128;
+
+            if (isYuv420p) {
+                yVal = yRow[sx];
+                uVal = uRow[cx];
+                vVal = vRow[cx];
+            } else if (isNv12) {
+                yVal = yRow[sx];
+                uVal = uRow[cx * 2];
+                vVal = uRow[cx * 2 + 1];
+            } else if (isYuv420p10) {
+                yVal = reinterpret_cast<const uint16_t*>(yRow)[sx] >> 2;
+                uVal = reinterpret_cast<const uint16_t*>(uRow)[cx] >> 2;
+                vVal = reinterpret_cast<const uint16_t*>(vRow)[cx] >> 2;
+            } else {  // P010LE
+                yVal = reinterpret_cast<const uint16_t*>(yRow)[sx] >> 8;
+                uVal = reinterpret_cast<const uint16_t*>(uRow)[cx * 2] >> 8;
+                vVal = reinterpret_cast<const uint16_t*>(uRow)[cx * 2 + 1] >> 8;
+            }
+
+            const int d = uVal - 128;
+            const int e = vVal - 128;
+            int r = 0, g = 0, b = 0;
+            if (fullRange) {
+                const int c = yVal * 256;
+                r = (c + 403 * e + 128) >> 8;
+                g = (c - 48 * d - 120 * e + 128) >> 8;
+                b = (c + 475 * d + 128) >> 8;
+            } else {
+                // BT.709 studio swing (16..235)
+                const int c = std::max(0, yVal - 16) * 298;
+                r = (c + 459 * e + 128) >> 8;
+                g = (c - 55 * d - 136 * e + 128) >> 8;
+                b = (c + 541 * d + 128) >> 8;
+            }
+
+            dstRow[dx * 4 + 0] = ClampByte(b);
+            dstRow[dx * 4 + 1] = ClampByte(g);
+            dstRow[dx * 4 + 2] = ClampByte(r);
+            dstRow[dx * 4 + 3] = 255;
+        }
+    }
+    return true;
 }
 #endif
 
@@ -316,6 +424,161 @@ bool LosslessTrimVideo(const std::string& inputPath,
     (void)startSec;
     (void)endSec;
     outError = "Quick-Trim requires an FFmpeg-enabled build.";
+    return false;
+#endif
+}
+
+VideoFramePreviewer::~VideoFramePreviewer() {
+    Close();
+}
+
+void VideoFramePreviewer::Close() {
+#ifdef FR_ENABLE_FFMPEG
+    if (pkt_) {
+        auto* p = static_cast<AVPacket*>(pkt_);
+        av_packet_free(&p);
+        pkt_ = nullptr;
+    }
+    if (frame_) {
+        auto* f = static_cast<AVFrame*>(frame_);
+        av_frame_free(&f);
+        frame_ = nullptr;
+    }
+    if (decCtx_) {
+        auto* c = static_cast<AVCodecContext*>(decCtx_);
+        avcodec_free_context(&c);
+        decCtx_ = nullptr;
+    }
+    if (fmtCtx_) {
+        auto* fc = static_cast<AVFormatContext*>(fmtCtx_);
+        avformat_close_input(&fc);
+        fmtCtx_ = nullptr;
+    }
+#endif
+    videoStreamIdx_ = -1;
+}
+
+bool VideoFramePreviewer::Open(const std::string& inputPath) {
+    Close();
+#ifdef FR_ENABLE_FFMPEG
+    if (inputPath.empty()) return false;
+
+    AVFormatContext* fc = nullptr;
+    if (avformat_open_input(&fc, inputPath.c_str(), nullptr, nullptr) < 0 || !fc) {
+        return false;
+    }
+    fmtCtx_ = fc;
+
+    if (avformat_find_stream_info(fc, nullptr) < 0) {
+        Close();
+        return false;
+    }
+
+    const AVCodec* decoder = nullptr;
+    const int vIdx = av_find_best_stream(fc, AVMEDIA_TYPE_VIDEO, -1, -1, &decoder, 0);
+    if (vIdx < 0 || !decoder) {
+        Close();
+        return false;
+    }
+    videoStreamIdx_ = vIdx;
+
+    AVCodecContext* dc = avcodec_alloc_context3(decoder);
+    if (!dc) {
+        Close();
+        return false;
+    }
+    decCtx_ = dc;
+
+    if (avcodec_parameters_to_context(dc, fc->streams[vIdx]->codecpar) < 0) {
+        Close();
+        return false;
+    }
+    dc->thread_count = 2;
+    if (avcodec_open2(dc, decoder, nullptr) < 0) {
+        Close();
+        return false;
+    }
+
+    frame_ = av_frame_alloc();
+    pkt_ = av_packet_alloc();
+    if (!frame_ || !pkt_) {
+        Close();
+        return false;
+    }
+    return true;
+#else
+    (void)inputPath;
+    return false;
+#endif
+}
+
+bool VideoFramePreviewer::DecodeFrameAt(double targetSec,
+                                        int maxW,
+                                        int maxH,
+                                        std::vector<uint8_t>& outBgra,
+                                        int& outW,
+                                        int& outH) {
+#ifdef FR_ENABLE_FFMPEG
+    if (!fmtCtx_ || !decCtx_ || !frame_ || !pkt_ || videoStreamIdx_ < 0) {
+        return false;
+    }
+    auto* fc = static_cast<AVFormatContext*>(fmtCtx_);
+    auto* dc = static_cast<AVCodecContext*>(decCtx_);
+    auto* f = static_cast<AVFrame*>(frame_);
+    auto* p = static_cast<AVPacket*>(pkt_);
+    const AVStream* st = fc->streams[videoStreamIdx_];
+
+    targetSec = std::max(0.0, targetSec);
+    const int64_t seekTs = av_rescale_q(
+        static_cast<int64_t>(targetSec * 1'000'000.0),
+        AVRational{1, 1'000'000},
+        st->time_base);
+
+    av_seek_frame(fc, videoStreamIdx_, seekTs, AVSEEK_FLAG_BACKWARD);
+    avcodec_flush_buffers(dc);
+
+    bool gotAnyFrame = false;
+    int decodedCount = 0;
+    constexpr int kMaxDecodeSteps = 200;
+
+    while (av_read_frame(fc, p) >= 0) {
+        if (p->stream_index != videoStreamIdx_) {
+            av_packet_unref(p);
+            continue;
+        }
+        const int sendRet = avcodec_send_packet(dc, p);
+        av_packet_unref(p);
+        if (sendRet < 0) {
+            continue;
+        }
+
+        while (avcodec_receive_frame(dc, f) == 0) {
+            gotAnyFrame = true;
+            ++decodedCount;
+            const int64_t ts = (f->best_effort_timestamp != AV_NOPTS_VALUE) ? f->best_effort_timestamp : f->pts;
+            const double frameSec = (ts != AV_NOPTS_VALUE) ? (static_cast<double>(ts) * av_q2d(st->time_base)) : targetSec;
+            if (frameSec >= targetSec - 0.02 || decodedCount >= kMaxDecodeSteps) {
+                return ConvertFrameToBgraScaled(f, maxW, maxH, outBgra, outW, outH);
+            }
+        }
+    }
+
+    // Flush decoder for short clips near EOF
+    avcodec_send_packet(dc, nullptr);
+    while (avcodec_receive_frame(dc, f) == 0) {
+        gotAnyFrame = true;
+    }
+    if (gotAnyFrame) {
+        return ConvertFrameToBgraScaled(f, maxW, maxH, outBgra, outW, outH);
+    }
+    return false;
+#else
+    (void)targetSec;
+    (void)maxW;
+    (void)maxH;
+    (void)outBgra;
+    (void)outW;
+    (void)outH;
     return false;
 #endif
 }

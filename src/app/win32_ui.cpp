@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -36,6 +37,7 @@ constexpr UINT kWmUpdateStatus = WM_APP + 2;
 constexpr UINT kWmApplyUpdateExit = WM_APP + 3;
 constexpr UINT kWmUpdateProgress = WM_APP + 4;
 constexpr UINT kWmTrimDone = WM_APP + 5;
+constexpr UINT kWmTrimPreviewReady = WM_APP + 6;
 constexpr UINT_PTR kStatsTimerId = 1;
 
 constexpr int kHotkeyIdRecord = 1001;
@@ -43,7 +45,7 @@ constexpr int kHotkeyIdPause = 1002;
 
 constexpr int kMinClientWidth = 520;
 constexpr int kSimpleHeight = 412;
-constexpr int kAdvancedHeight = 652;
+constexpr int kAdvancedHeight = 682;
 constexpr int kResizeBorder = 6;
 constexpr int kWindowRadius = 18;
 
@@ -109,6 +111,7 @@ enum ControlId : int {
     kIdShowOverlayCheck = 148,
     kIdAutoProfilesCheck = 150,
     kIdSaveProfileBtn = 151,
+    kIdPostRecPopupCheck = 152,
     kIdSysDevCombo = 143,
     kIdMicDevCombo = 144,
     kIdHkRecBtn = 134,
@@ -187,7 +190,22 @@ struct UiState {
     HWND overlayHwnd = nullptr;
     HWND trimHwnd = nullptr;
     double trimDurationSec = 0.0;
+    double trimStartSec = 0.0;
+    double trimEndSec = 0.0;
+    bool trimUpdating = false;
     std::wstring trimSourcePath;
+    VideoFramePreviewer trimPreviewer;
+    std::thread trimPreviewThread;
+    std::mutex trimPreviewMutex;
+    std::condition_variable trimPreviewCv;
+    bool trimPreviewStop = false;
+    bool trimPreviewHasRequest = false;
+    double trimPreviewReqSec = 0.0;
+    int trimPreviewMaxW = 456;
+    int trimPreviewMaxH = 256;
+    std::vector<uint8_t> trimPreviewBgra;
+    int trimPreviewW = 0;
+    int trimPreviewH = 0;
     std::wstring overlayText = L"REC  00:00";
     COLORREF overlayDotCol = kColAccentRed;
     RECT activeMonitorRect{0, 0, 1920, 1080};
@@ -227,6 +245,7 @@ struct UiState {
     HWND showOverlayCheck = nullptr;
     HWND autoProfilesCheck = nullptr;
     HWND saveProfileBtn = nullptr;
+    HWND postRecPopupCheck = nullptr;
     HWND sysDevCombo = nullptr;
     HWND micDevCombo = nullptr;
     HWND hkRecBtn = nullptr;
@@ -962,26 +981,120 @@ void ShowOrUpdateStatusOverlay(UiState& st, const std::wstring& text, COLORREF d
 }
 
 LRESULT HandleSliderCustomDraw(LPNMCUSTOMDRAW cd, HWND slider, COLORREF accent);
+bool CopyFileToClipboard(HWND hwnd, const std::wstring& filePath);
+void UpdateControlEnabledState(UiState& st, bool recording);
+void PlayCueBeepAsync(bool enabled, DWORD freqHz, DWORD durationMs, bool doubleBeep, DWORD delayMs);
 
-constexpr int kTrimWidth = 446;
-constexpr int kTrimHeight = 236;
+constexpr int kTrimWidth = 504;
+constexpr int kTrimHeight = 528;
+constexpr int kIdTrimNameEdit = 300;
+constexpr int kIdTrimExtLbl = 308;
 constexpr int kIdTrimStartSlider = 301;
 constexpr int kIdTrimEndSlider = 302;
-constexpr int kIdTrimStartLbl = 303;
-constexpr int kIdTrimEndLbl = 304;
+constexpr int kIdTrimStartEdit = 303;
+constexpr int kIdTrimEndEdit = 304;
 constexpr int kIdTrimInfoLbl = 305;
 constexpr int kIdTrimSaveBtn = 306;
 constexpr int kIdTrimCancelBtn = 307;
+constexpr int kIdTrimCopyBtn = 309;
+constexpr int kIdTrimDeleteBtn = 310;
 
 std::wstring FormatSecondsTenth(double sec) {
     if (sec < 0.0) sec = 0.0;
     const int totalTenths = static_cast<int>(std::lround(sec * 10.0));
-    const int mins = totalTenths / 600;
+    const int hrs = totalTenths / 36000;
+    const int mins = (totalTenths % 36000) / 600;
     const int secs = (totalTenths % 600) / 10;
     const int tenths = totalTenths % 10;
     wchar_t buf[32]{};
-    std::swprintf(buf, 32, L"%02d:%02d.%d", mins, secs, tenths);
+    if (hrs > 0) {
+        std::swprintf(buf, 32, L"%d:%02d:%02d.%d", hrs, mins, secs, tenths);
+    } else {
+        std::swprintf(buf, 32, L"%02d:%02d.%d", mins, secs, tenths);
+    }
     return buf;
+}
+
+bool ParseTimestampSec(const std::wstring& raw, double& outSec) {
+    std::wstring s;
+    for (wchar_t ch : raw) {
+        if (ch != L' ' && ch != L'\t') s.push_back(ch);
+    }
+    if (s.empty()) return false;
+
+    std::vector<std::wstring> parts;
+    size_t pos = 0;
+    while (pos <= s.size()) {
+        const size_t colon = s.find(L':', pos);
+        if (colon == std::wstring::npos) {
+            parts.push_back(s.substr(pos));
+            break;
+        }
+        parts.push_back(s.substr(pos, colon - pos));
+        pos = colon + 1;
+    }
+    if (parts.empty() || parts.size() > 3) return false;
+
+    auto parsePart = [](const std::wstring& tok, double& val) -> bool {
+        if (tok.empty()) return false;
+        wchar_t* endPtr = nullptr;
+        val = std::wcstod(tok.c_str(), &endPtr);
+        return endPtr && *endPtr == L'\0' && std::isfinite(val) && val >= 0.0;
+    };
+
+    double v0 = 0.0, v1 = 0.0, v2 = 0.0;
+    if (parts.size() == 1) {
+        if (!parsePart(parts[0], v0)) return false;
+        outSec = v0;
+        return true;
+    }
+    if (parts.size() == 2) {
+        if (!parsePart(parts[0], v0) || !parsePart(parts[1], v1)) return false;
+        outSec = v0 * 60.0 + v1;
+        return true;
+    }
+    if (!parsePart(parts[0], v0) || !parsePart(parts[1], v1) || !parsePart(parts[2], v2)) return false;
+    outSec = v0 * 3600.0 + v1 * 60.0 + v2;
+    return true;
+}
+
+std::wstring SanitizeRenameStem(const std::wstring& raw) {
+    std::wstring out;
+    out.reserve(raw.size());
+    for (wchar_t ch : raw) {
+        if (ch < 32 || ch == L'\\' || ch == L'/' || ch == L':' || ch == L'*' ||
+            ch == L'?' || ch == L'"' || ch == L'<' || ch == L'>' || ch == L'|') {
+            continue;
+        }
+        out.push_back(ch);
+    }
+    while (!out.empty() && (out.front() == L' ' || out.front() == L'.')) out.erase(out.begin());
+    while (!out.empty() && (out.back() == L' ' || out.back() == L'.')) out.pop_back();
+    if (out.size() > 120) out.resize(120);
+    return out;
+}
+
+void SplitFilePath(const std::wstring& fullPath,
+                   std::wstring& outDir,
+                   std::wstring& outStem,
+                   std::wstring& outExt) {
+    const size_t slash = fullPath.find_last_of(L"\\/");
+    std::wstring fileName;
+    if (slash != std::wstring::npos) {
+        outDir = fullPath.substr(0, slash);
+        fileName = fullPath.substr(slash + 1);
+    } else {
+        outDir.clear();
+        fileName = fullPath;
+    }
+    const size_t dot = fileName.find_last_of(L'.');
+    if (dot != std::wstring::npos && dot > 0) {
+        outStem = fileName.substr(0, dot);
+        outExt = fileName.substr(dot);
+    } else {
+        outStem = fileName;
+        outExt = L".mp4";
+    }
 }
 
 void JoinTrimThread(UiState& st) {
@@ -990,42 +1103,105 @@ void JoinTrimThread(UiState& st) {
     }
 }
 
-std::wstring MakeTrimmedOutputPath(const std::wstring& srcPath) {
-    const size_t dot = srcPath.find_last_of(L'.');
-    const size_t slash = srcPath.find_last_of(L"\\/");
-    std::wstring basePath = srcPath;
-    std::wstring ext = L".mp4";
-    if (dot != std::wstring::npos && (slash == std::wstring::npos || dot > slash)) {
-        basePath = srcPath.substr(0, dot);
-        ext = srcPath.substr(dot);
+void StopTrimPreviewWorker(UiState& st) {
+    {
+        std::lock_guard<std::mutex> lock(st.trimPreviewMutex);
+        st.trimPreviewStop = true;
+        st.trimPreviewHasRequest = false;
     }
-    std::wstring candidate = basePath + L"_trimmed" + ext;
-    if (GetFileAttributesW(candidate.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        return candidate;
+    st.trimPreviewCv.notify_all();
+    if (st.trimPreviewThread.joinable()) {
+        st.trimPreviewThread.join();
     }
-    for (int n = 2; n <= 99; ++n) {
-        candidate = basePath + L"_trimmed_" + std::to_wstring(n) + ext;
-        if (GetFileAttributesW(candidate.c_str()) == INVALID_FILE_ATTRIBUTES) {
-            return candidate;
-        }
+    st.trimPreviewer.Close();
+    {
+        std::lock_guard<std::mutex> lock(st.trimPreviewMutex);
+        st.trimPreviewStop = false;
+        st.trimPreviewBgra.clear();
+        st.trimPreviewW = 0;
+        st.trimPreviewH = 0;
     }
-    return basePath + L"_trimmed_new" + ext;
 }
 
-void UpdateTrimLabels(HWND dlg, const UiState& st) {
+void RequestTrimPreviewFrame(UiState& st, double sec) {
+    {
+        std::lock_guard<std::mutex> lock(st.trimPreviewMutex);
+        st.trimPreviewReqSec = std::clamp(sec, 0.0, std::max(0.0, st.trimDurationSec));
+        st.trimPreviewHasRequest = true;
+    }
+    st.trimPreviewCv.notify_one();
+}
+
+void StartTrimPreviewWorker(UiState& st, const std::wstring& srcPathW) {
+    StopTrimPreviewWorker(st);
+    const std::string srcUtf8 = WideToUtf8(srcPathW);
+    st.trimPreviewThread = std::thread([&st, srcUtf8]() {
+        if (!st.trimPreviewer.Open(srcUtf8)) {
+            return;
+        }
+        std::vector<uint8_t> localBgra;
+        while (true) {
+            double reqSec = 0.0;
+            int maxW = 456;
+            int maxH = 256;
+            {
+                std::unique_lock<std::mutex> lock(st.trimPreviewMutex);
+                st.trimPreviewCv.wait(lock, [&]() {
+                    return st.trimPreviewStop || st.trimPreviewHasRequest;
+                });
+                if (st.trimPreviewStop) break;
+                reqSec = st.trimPreviewReqSec;
+                maxW = st.trimPreviewMaxW;
+                maxH = st.trimPreviewMaxH;
+                st.trimPreviewHasRequest = false;
+            }
+
+            int fw = 0, fh = 0;
+            if (st.trimPreviewer.DecodeFrameAt(reqSec, maxW, maxH, localBgra, fw, fh)) {
+                {
+                    std::lock_guard<std::mutex> lock(st.trimPreviewMutex);
+                    if (st.trimPreviewStop) break;
+                    st.trimPreviewBgra.swap(localBgra);
+                    st.trimPreviewW = fw;
+                    st.trimPreviewH = fh;
+                }
+                if (st.trimHwnd && IsWindow(st.trimHwnd) && !st.shuttingDown.load(std::memory_order_acquire)) {
+                    PostMessageW(st.trimHwnd, kWmTrimPreviewReady, 0, 0);
+                }
+            }
+        }
+        st.trimPreviewer.Close();
+    });
+}
+
+void SyncTrimControlsFromTimes(HWND dlg, UiState& st, bool updateStartEdit, bool updateEndEdit) {
     HWND sSl = GetDlgItem(dlg, kIdTrimStartSlider);
     HWND eSl = GetDlgItem(dlg, kIdTrimEndSlider);
     if (!sSl || !eSl) return;
-    const int sPos = static_cast<int>(SendMessageW(sSl, TBM_GETPOS, 0, 0));
-    const int ePos = static_cast<int>(SendMessageW(eSl, TBM_GETPOS, 0, 0));
-    const double startSec = (static_cast<double>(sPos) / 1000.0) * st.trimDurationSec;
-    const double endSec = (static_cast<double>(ePos) / 1000.0) * st.trimDurationSec;
-    const double selSec = std::max(0.0, endSec - startSec);
 
-    SetWindowTextW(GetDlgItem(dlg, kIdTrimStartLbl), FormatSecondsTenth(startSec).c_str());
-    SetWindowTextW(GetDlgItem(dlg, kIdTrimEndLbl), FormatSecondsTenth(endSec).c_str());
-    const std::wstring info = L"Selection: " + FormatSecondsTenth(selSec) + L"  \u2022  Lossless stream copy";
+    const double dur = std::max(0.1, st.trimDurationSec);
+    st.trimStartSec = std::clamp(st.trimStartSec, 0.0, std::max(0.0, dur - 0.1));
+    st.trimEndSec = std::clamp(st.trimEndSec, std::min(dur, st.trimStartSec + 0.1), dur);
+
+    const int sPos = std::clamp(static_cast<int>(std::lround((st.trimStartSec / dur) * 1000.0)), 0, 995);
+    const int ePos = std::clamp(static_cast<int>(std::lround((st.trimEndSec / dur) * 1000.0)), sPos + 5, 1000);
+
+    st.trimUpdating = true;
+    SendMessageW(sSl, TBM_SETPOS, TRUE, sPos);
+    SendMessageW(eSl, TBM_SETPOS, TRUE, ePos);
+    InvalidateRect(sSl, nullptr, FALSE);
+    InvalidateRect(eSl, nullptr, FALSE);
+
+    if (updateStartEdit) {
+        SetWindowTextW(GetDlgItem(dlg, kIdTrimStartEdit), FormatSecondsTenth(st.trimStartSec).c_str());
+    }
+    if (updateEndEdit) {
+        SetWindowTextW(GetDlgItem(dlg, kIdTrimEndEdit), FormatSecondsTenth(st.trimEndSec).c_str());
+    }
+    const double selSec = std::max(0.0, st.trimEndSec - st.trimStartSec);
+    const std::wstring info = L"Selection: " + FormatSecondsTenth(selSec) + L"  \u2022  Lossless trim (replaces original)";
     SetWindowTextW(GetDlgItem(dlg, kIdTrimInfoLbl), info.c_str());
+    st.trimUpdating = false;
 }
 
 LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -1042,6 +1218,8 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             ApplyDarkTitleBarAndMica(hwnd);
             if (st) {
                 st->trimUsesDwmCorners = ApplyWindowRounding(hwnd, cw, ch, dpi);
+                st->trimPreviewMaxW = std::max(160, cw - d(48));
+                st->trimPreviewMaxH = d(256);
             } else {
                 ApplyWindowRounding(hwnd, cw, ch, dpi);
             }
@@ -1053,34 +1231,62 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             HFONT fNorm = st ? st->font : nullptr;
             HFONT fSmall = st ? st->smallFont : nullptr;
 
+            std::wstring dir, stem, ext;
+            if (st) SplitFilePath(st->trimSourcePath, dir, stem, ext);
+
+            // Row 1 inside Controls Card (y = 342): Name
+            HWND lName = CreateWindowExW(0, L"STATIC", L"Name:", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
+                                         d(28), d(344), d(46), d(24), hwnd, nullptr, hInst, nullptr);
+            HWND nameEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", stem.c_str(),
+                                            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP,
+                                            d(76), d(344), cw - d(144), d(24), hwnd,
+                                            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTrimNameEdit)), hInst, nullptr);
+            HWND extLbl = CreateWindowExW(0, L"STATIC", ext.c_str(), WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
+                                          cw - d(64), d(344), d(38), d(24), hwnd,
+                                          reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTrimExtLbl)), hInst, nullptr);
+
+            // Row 2 (y = 378): Start Slider + Custom Timestamp Edit
             HWND lStart = CreateWindowExW(0, L"STATIC", L"Start:", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
-                                          d(28), d(76), d(44), d(24), hwnd, nullptr, hInst, nullptr);
+                                          d(28), d(378), d(46), d(24), hwnd, nullptr, hInst, nullptr);
             HWND sSl = CreateWindowExW(0, TRACKBAR_CLASSW, nullptr,
                                        WS_CHILD | WS_VISIBLE | TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
-                                       d(74), d(76), cw - d(160), d(24), hwnd,
+                                       d(76), d(378), cw - d(182), d(24), hwnd,
                                        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTrimStartSlider)), hInst, nullptr);
-            HWND sVal = CreateWindowExW(0, L"STATIC", L"00:00.0", WS_CHILD | WS_VISIBLE | SS_RIGHT | SS_CENTERIMAGE,
-                                        cw - d(82), d(76), d(54), d(24), hwnd,
-                                        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTrimStartLbl)), hInst, nullptr);
+            HWND sEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"00:00.0",
+                                         WS_CHILD | WS_VISIBLE | ES_CENTER | ES_AUTOHSCROLL | WS_TABSTOP,
+                                         cw - d(100), d(378), d(72), d(24), hwnd,
+                                         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTrimStartEdit)), hInst, nullptr);
 
+            // Row 3 (y = 412): End Slider + Custom Timestamp Edit
             HWND lEnd = CreateWindowExW(0, L"STATIC", L"End:", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
-                                        d(28), d(112), d(44), d(24), hwnd, nullptr, hInst, nullptr);
+                                        d(28), d(412), d(46), d(24), hwnd, nullptr, hInst, nullptr);
             HWND eSl = CreateWindowExW(0, TRACKBAR_CLASSW, nullptr,
                                        WS_CHILD | WS_VISIBLE | TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
-                                       d(74), d(112), cw - d(160), d(24), hwnd,
+                                       d(76), d(412), cw - d(182), d(24), hwnd,
                                        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTrimEndSlider)), hInst, nullptr);
-            HWND eVal = CreateWindowExW(0, L"STATIC", L"00:00.0", WS_CHILD | WS_VISIBLE | SS_RIGHT | SS_CENTERIMAGE,
-                                        cw - d(82), d(112), d(54), d(24), hwnd,
-                                        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTrimEndLbl)), hInst, nullptr);
+            HWND eEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"00:00.0",
+                                         WS_CHILD | WS_VISIBLE | ES_CENTER | ES_AUTOHSCROLL | WS_TABSTOP,
+                                         cw - d(100), d(412), d(72), d(24), hwnd,
+                                         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTrimEndEdit)), hInst, nullptr);
 
-            HWND infoLbl = CreateWindowExW(0, L"STATIC", L"Selection: 00:00.0  \u2022  Lossless stream copy",
+            // Row 4 (y = 442): Info label
+            HWND infoLbl = CreateWindowExW(0, L"STATIC", L"Selection: 00:00.0  \u2022  Lossless trim (replaces original)",
                                            WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
-                                           d(28), d(148), cw - d(56), d(22), hwnd,
+                                           d(28), d(442), cw - d(56), d(20), hwnd,
                                            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTrimInfoLbl)), hInst, nullptr);
 
-            HWND saveBtn = CreateWindowExW(0, L"BUTTON", L"Save Trimmed",
+            // Bottom Action Bar
+            HWND delBtn = CreateWindowExW(0, L"BUTTON", L"Delete",
+                                          WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
+                                          d(18), ch - d(46), d(74), d(30), hwnd,
+                                          reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTrimDeleteBtn)), hInst, nullptr);
+            HWND copyBtn = CreateWindowExW(0, L"BUTTON", L"Copy",
                                            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
-                                           cw - d(216), ch - d(46), d(114), d(30), hwnd,
+                                           d(98), ch - d(46), d(70), d(30), hwnd,
+                                           reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTrimCopyBtn)), hInst, nullptr);
+            HWND saveBtn = CreateWindowExW(0, L"BUTTON", L"Save",
+                                           WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
+                                           cw - d(194), ch - d(46), d(92), d(30), hwnd,
                                            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTrimSaveBtn)), hInst, nullptr);
             HWND cancelBtn = CreateWindowExW(0, L"BUTTON", L"Cancel",
                                              WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
@@ -1088,15 +1294,20 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                                              reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTrimCancelBtn)), hInst, nullptr);
 
             SendMessageW(sSl, TBM_SETRANGE, TRUE, MAKELPARAM(0, 1000));
-            SendMessageW(sSl, TBM_SETPOS, TRUE, 0);
             SendMessageW(eSl, TBM_SETRANGE, TRUE, MAKELPARAM(0, 1000));
-            SendMessageW(eSl, TBM_SETPOS, TRUE, 1000);
 
-            setF(lStart, fNorm); setF(sVal, fNorm);
-            setF(lEnd, fNorm); setF(eVal, fNorm);
+            setF(lName, fNorm); setF(nameEdit, fNorm); setF(extLbl, fSmall);
+            setF(lStart, fNorm); setF(sEdit, fNorm);
+            setF(lEnd, fNorm); setF(eEdit, fNorm);
             setF(infoLbl, fSmall);
+            setF(delBtn, fNorm); setF(copyBtn, fNorm);
             setF(saveBtn, fNorm); setF(cancelBtn, fNorm);
-            if (st) UpdateTrimLabels(hwnd, *st);
+
+            if (st) {
+                st->trimStartSec = 0.0;
+                st->trimEndSec = st->trimDurationSec;
+                SyncTrimControlsFromTimes(hwnd, *st, true, true);
+            }
             return 0;
         }
         case WM_NCHITTEST: {
@@ -1112,22 +1323,32 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             }
             break;
         }
-        case WM_HSCROLL: {
+        case kWmTrimPreviewReady: {
             if (st) {
+                RECT cr{};
+                GetClientRect(hwnd, &cr);
+                const UINT dpi = st->dpi;
+                RECT prevRc{S(18, dpi), S(60, dpi), (cr.right - cr.left) - S(18, dpi), S(324, dpi)};
+                InvalidateRect(hwnd, &prevRc, FALSE);
+            }
+            return 0;
+        }
+        case WM_HSCROLL: {
+            if (st && !st->trimUpdating) {
                 HWND sSl = GetDlgItem(hwnd, kIdTrimStartSlider);
                 HWND eSl = GetDlgItem(hwnd, kIdTrimEndSlider);
                 int sPos = static_cast<int>(SendMessageW(sSl, TBM_GETPOS, 0, 0));
                 int ePos = static_cast<int>(SendMessageW(eSl, TBM_GETPOS, 0, 0));
-                if (reinterpret_cast<HWND>(lParam) == sSl && sPos >= ePos - 5) {
+                const bool movedStart = (reinterpret_cast<HWND>(lParam) == sSl);
+                if (movedStart && sPos >= ePos - 5) {
                     sPos = std::max(0, ePos - 5);
-                    SendMessageW(sSl, TBM_SETPOS, TRUE, sPos);
-                } else if (reinterpret_cast<HWND>(lParam) == eSl && ePos <= sPos + 5) {
+                } else if (!movedStart && ePos <= sPos + 5) {
                     ePos = std::min(1000, sPos + 5);
-                    SendMessageW(eSl, TBM_SETPOS, TRUE, ePos);
                 }
-                InvalidateRect(sSl, nullptr, FALSE);
-                InvalidateRect(eSl, nullptr, FALSE);
-                UpdateTrimLabels(hwnd, *st);
+                st->trimStartSec = (static_cast<double>(sPos) / 1000.0) * st->trimDurationSec;
+                st->trimEndSec = (static_cast<double>(ePos) / 1000.0) * st->trimDurationSec;
+                SyncTrimControlsFromTimes(hwnd, *st, true, true);
+                RequestTrimPreviewFrame(*st, movedStart ? st->trimStartSec : st->trimEndSec);
             }
             return 0;
         }
@@ -1149,9 +1370,19 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             if (st && st->cardBrush) {
                 HDC hdc = reinterpret_cast<HDC>(wParam);
                 HWND ctrl = reinterpret_cast<HWND>(lParam);
-                SetTextColor(hdc, (ctrl == GetDlgItem(hwnd, kIdTrimInfoLbl)) ? kColMuted : kColText);
+                const bool muted = (ctrl == GetDlgItem(hwnd, kIdTrimInfoLbl) || ctrl == GetDlgItem(hwnd, kIdTrimExtLbl));
+                SetTextColor(hdc, muted ? kColMuted : kColText);
                 SetBkColor(hdc, kColCard);
                 return reinterpret_cast<LRESULT>(st->cardBrush);
+            }
+            break;
+        }
+        case WM_CTLCOLOREDIT: {
+            if (st && st->surfaceBrush) {
+                HDC hdc = reinterpret_cast<HDC>(wParam);
+                SetTextColor(hdc, kColText);
+                SetBkColor(hdc, kColSurface);
+                return reinterpret_cast<LRESULT>(st->surfaceBrush);
             }
             break;
         }
@@ -1159,38 +1390,142 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             if (!st) break;
             const int id = LOWORD(wParam);
             const int code = HIWORD(wParam);
+            if ((id == kIdTrimStartEdit || id == kIdTrimEndEdit) && code == EN_KILLFOCUS && !st->trimUpdating) {
+                wchar_t buf[64]{};
+                GetWindowTextW(GetDlgItem(hwnd, id), buf, 64);
+                double parsed = 0.0;
+                if (ParseTimestampSec(buf, parsed)) {
+                    if (id == kIdTrimStartEdit) {
+                        st->trimStartSec = std::clamp(parsed, 0.0, std::max(0.0, st->trimEndSec - 0.1));
+                        SyncTrimControlsFromTimes(hwnd, *st, true, false);
+                        RequestTrimPreviewFrame(*st, st->trimStartSec);
+                    } else {
+                        st->trimEndSec = std::clamp(parsed, std::min(st->trimDurationSec, st->trimStartSec + 0.1), st->trimDurationSec);
+                        SyncTrimControlsFromTimes(hwnd, *st, false, true);
+                        RequestTrimPreviewFrame(*st, st->trimEndSec);
+                    }
+                } else {
+                    SyncTrimControlsFromTimes(hwnd, *st, id == kIdTrimStartEdit, id == kIdTrimEndEdit);
+                }
+                return 0;
+            }
             if (id == kIdTrimCancelBtn && code == BN_CLICKED) {
                 DestroyWindow(hwnd);
                 return 0;
             }
+            if (id == kIdTrimCopyBtn && code == BN_CLICKED) {
+                if (CopyFileToClipboard(hwnd, st->trimSourcePath)) {
+                    SetWindowTextW(GetDlgItem(hwnd, kIdTrimInfoLbl), L"Copied video to clipboard! Press Ctrl+V to paste.");
+                } else {
+                    SetWindowTextW(GetDlgItem(hwnd, kIdTrimInfoLbl), L"Could not copy video file.");
+                }
+                return 0;
+            }
+            if (id == kIdTrimDeleteBtn && code == BN_CLICKED) {
+                const std::wstring delPath = st->trimSourcePath;
+                StopTrimPreviewWorker(*st);
+                if (DeleteFileW(delPath.c_str())) {
+                    if (st->lastSavedPath == delPath) {
+                        st->lastSavedPath.clear();
+                    }
+                    SetWindowTextW(st->statusLabel, L"Recording deleted.");
+                    UpdateControlEnabledState(*st, st->engine.IsRecording());
+                    DestroyWindow(hwnd);
+                } else {
+                    SetWindowTextW(GetDlgItem(hwnd, kIdTrimInfoLbl), L"Failed to delete file (it may be open in another app).");
+                    StartTrimPreviewWorker(*st, delPath);
+                    RequestTrimPreviewFrame(*st, st->trimStartSec);
+                }
+                return 0;
+            }
             if (id == kIdTrimSaveBtn && code == BN_CLICKED) {
                 if (st->trimBusy.exchange(true, std::memory_order_acq_rel)) return 0;
-                const int sPos = static_cast<int>(SendMessageW(GetDlgItem(hwnd, kIdTrimStartSlider), TBM_GETPOS, 0, 0));
-                const int ePos = static_cast<int>(SendMessageW(GetDlgItem(hwnd, kIdTrimEndSlider), TBM_GETPOS, 0, 0));
-                const double startSec = (static_cast<double>(sPos) / 1000.0) * st->trimDurationSec;
-                const double endSec = (static_cast<double>(ePos) / 1000.0) * st->trimDurationSec;
+
+                // Commit any pending typed Start/End timestamps before saving
+                wchar_t sBuf[64]{}, eBuf[64]{};
+                GetWindowTextW(GetDlgItem(hwnd, kIdTrimStartEdit), sBuf, 64);
+                GetWindowTextW(GetDlgItem(hwnd, kIdTrimEndEdit), eBuf, 64);
+                double pStart = st->trimStartSec;
+                double pEnd = st->trimEndSec;
+                if (ParseTimestampSec(sBuf, pStart)) st->trimStartSec = std::clamp(pStart, 0.0, st->trimDurationSec);
+                if (ParseTimestampSec(eBuf, pEnd)) st->trimEndSec = std::clamp(pEnd, 0.0, st->trimDurationSec);
+                if (st->trimEndSec <= st->trimStartSec + 0.05) {
+                    st->trimBusy.store(false, std::memory_order_release);
+                    SetWindowTextW(GetDlgItem(hwnd, kIdTrimInfoLbl), L"End time must be after start time.");
+                    return 0;
+                }
+
+                std::wstring dir, oldStem, ext;
+                SplitFilePath(st->trimSourcePath, dir, oldStem, ext);
+                wchar_t nameBuf[256]{};
+                GetWindowTextW(GetDlgItem(hwnd, kIdTrimNameEdit), nameBuf, 256);
+                std::wstring newStem = SanitizeRenameStem(nameBuf);
+                if (newStem.empty()) newStem = oldStem;
+
                 const std::wstring srcW = st->trimSourcePath;
-                const std::wstring outW = MakeTrimmedOutputPath(srcW);
+                const std::wstring destW = dir.empty() ? (newStem + ext) : (dir + L"\\" + newStem + ext);
+                const bool renamed = (_wcsicmp(srcW.c_str(), destW.c_str()) != 0);
+                const bool trimmed = (st->trimStartSec > 0.05) || (st->trimEndSec < st->trimDurationSec - 0.05);
+
+                if (!renamed && !trimmed) {
+                    st->trimBusy.store(false, std::memory_order_release);
+                    SetWindowTextW(st->statusLabel, L"No changes to save.");
+                    DestroyWindow(hwnd);
+                    return 0;
+                }
+
+                // Release preview decoder handle before renaming or replacing the source file
+                StopTrimPreviewWorker(*st);
+
+                if (!trimmed && renamed) {
+                    if (MoveFileExW(srcW.c_str(), destW.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                        st->lastSavedPath = destW;
+                        const std::wstring msgText = L"Renamed to " + newStem + ext + L".";
+                        SetWindowTextW(st->statusLabel, msgText.c_str());
+                        PlayCueBeepAsync(st->settings.audioCue, 760, 70, false, 0);
+                    } else {
+                        SetWindowTextW(st->statusLabel, L"Rename failed (file may be in use).");
+                    }
+                    st->trimBusy.store(false, std::memory_order_release);
+                    UpdateControlEnabledState(*st, st->engine.IsRecording());
+                    DestroyWindow(hwnd);
+                    return 0;
+                }
+
+                const double startSec = st->trimStartSec;
+                const double endSec = st->trimEndSec;
+                const std::wstring tmpW = dir.empty() ? (newStem + L".tmp_trim" + ext) : (dir + L"\\" + newStem + L".tmp_trim" + ext);
                 const std::string srcUtf8 = WideToUtf8(srcW);
-                const std::string outUtf8 = WideToUtf8(outW);
+                const std::string tmpUtf8 = WideToUtf8(tmpW);
 
                 if (st->trimBtn) EnableWindow(st->trimBtn, FALSE);
                 SetWindowTextW(st->statusLabel, L"Trimming video (lossless stream copy)...");
                 DestroyWindow(hwnd);
 
                 JoinTrimThread(*st);
-                st->trimThread = std::thread([st, srcUtf8, outW, outUtf8, startSec, endSec]() {
+                st->trimThread = std::thread([st, srcW, srcUtf8, tmpW, tmpUtf8, destW, renamed, startSec, endSec]() {
                     std::string err;
                     uint64_t bytes = 0;
-                    const bool ok = LosslessTrimVideo(srcUtf8, outUtf8, startSec, endSec, err, bytes);
+                    bool ok = LosslessTrimVideo(srcUtf8, tmpUtf8, startSec, endSec, err, bytes);
+                    if (ok) {
+                        if (!MoveFileExW(tmpW.c_str(), destW.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                            DeleteFileW(tmpW.c_str());
+                            ok = false;
+                            err = "Could not replace original file (it may be open in another app).";
+                        } else if (renamed) {
+                            DeleteFileW(srcW.c_str());
+                        }
+                    } else {
+                        DeleteFileW(tmpW.c_str());
+                    }
                     {
                         std::lock_guard<std::mutex> lock(st->trimMutex);
                         if (ok) {
-                            wchar_t msg[256]{};
-                            std::swprintf(msg, 256, L"Trimmed clip saved! (%.2f MB) \u2014 Click Copy to paste.",
+                            wchar_t msgBuf[256]{};
+                            std::swprintf(msgBuf, 256, L"Saved trimmed video! (%.2f MB) \u2014 Click Copy to paste.",
                                           static_cast<double>(bytes) / (1024.0 * 1024.0));
-                            st->trimResultBanner = msg;
-                            st->trimResultPath = outW;
+                            st->trimResultBanner = msgBuf;
+                            st->trimResultPath = destW;
                         } else {
                             st->trimResultBanner = L"Trim failed: " + Utf8ToWide(err);
                             st->trimResultPath.clear();
@@ -1212,15 +1547,21 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                 const RECT& rc = dis->rcItem;
                 const bool pressed = (dis->itemState & ODS_SELECTED) != 0;
                 const bool isPrimary = (dis->CtlID == kIdTrimSaveBtn);
-                const COLORREF fill = isPrimary
-                                          ? (pressed ? kColSurface : kColAccentBlue)
-                                          : (pressed ? kColSurface : kColBtnBg);
-                const COLORREF border = isPrimary ? kColAccentBlue : kColBtnBorder;
+                const bool isDelete = (dis->CtlID == kIdTrimDeleteBtn);
+                COLORREF fill = pressed ? kColSurface : kColBtnBg;
+                COLORREF border = kColBtnBorder;
+                if (isPrimary) {
+                    fill = pressed ? kColSurface : kColAccentBlue;
+                    border = kColAccentBlue;
+                } else if (isDelete) {
+                    fill = pressed ? kColAccentRedDark : kColAccentRed;
+                    border = fill;
+                }
                 FillRect(hdc, &rc, st->bgBrush);
                 DrawRoundedRect(hdc, rc, S(8, st->dpi), fill, border);
                 SetBkMode(hdc, TRANSPARENT);
                 SetTextColor(hdc, kColText);
-                HGDIOBJ oldF = SelectObject(hdc, isPrimary ? (st->boldFont ? st->boldFont : st->font) : st->font);
+                HGDIOBJ oldF = SelectObject(hdc, (isPrimary || isDelete) ? (st->boldFont ? st->boldFont : st->font) : st->font);
                 wchar_t btnText[64]{};
                 GetWindowTextW(dis->hwndItem, btnText, 64);
                 RECT txtRc = rc;
@@ -1262,19 +1603,55 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
 
             HGDIOBJ oldFont = SelectObject(hdc, st->brandFont);
             SetTextColor(hdc, kColText);
-            RECT titleRc{d(20), d(12), cw - d(20), d(36)};
-            DrawTextW(hdc, L"Quick-Trim", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            RECT titleRc{d(20), d(10), cw - d(20), d(34)};
+            DrawTextW(hdc, L"Review & Trim", -1, &titleRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
             SelectObject(hdc, st->smallFont);
             SetTextColor(hdc, kColMuted);
             const size_t slash = st->trimSourcePath.find_last_of(L"\\/");
             const std::wstring fileName = (slash != std::wstring::npos) ? st->trimSourcePath.substr(slash + 1) : st->trimSourcePath;
             const std::wstring subStr = fileName + L"  (" + FormatSecondsTenth(st->trimDurationSec) + L")";
-            RECT subRc{d(20), d(36), cw - d(20), d(54)};
+            RECT subRc{d(20), d(34), cw - d(20), d(52)};
             DrawTextW(hdc, subStr.c_str(), -1, &subRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-            RECT cardRc{d(18), d(62), cw - d(18), ch - d(56)};
-            DrawRoundedRect(hdc, cardRc, d(12), kColCard, kColCardBorder);
+            // Preview Card (y = 60 .. 324)
+            RECT prevCard{d(18), d(60), cw - d(18), d(324)};
+            DrawRoundedRect(hdc, prevCard, d(12), RGB(10, 12, 16), kColCardBorder);
+
+            {
+                std::lock_guard<std::mutex> lock(st->trimPreviewMutex);
+                if (!st->trimPreviewBgra.empty() && st->trimPreviewW > 0 && st->trimPreviewH > 0) {
+                    const int boxW = (prevCard.right - prevCard.left) - d(8);
+                    const int boxH = (prevCard.bottom - prevCard.top) - d(8);
+                    const double scaleW = static_cast<double>(boxW) / static_cast<double>(st->trimPreviewW);
+                    const double scaleH = static_cast<double>(boxH) / static_cast<double>(st->trimPreviewH);
+                    const double scale = std::min(1.0, std::min(scaleW, scaleH));
+                    const int drawW = std::max(1, static_cast<int>(std::lround(st->trimPreviewW * scale)));
+                    const int drawH = std::max(1, static_cast<int>(std::lround(st->trimPreviewH * scale)));
+                    const int drawX = prevCard.left + d(4) + (boxW - drawW) / 2;
+                    const int drawY = prevCard.top + d(4) + (boxH - drawH) / 2;
+
+                    BITMAPINFO bmi{};
+                    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                    bmi.bmiHeader.biWidth = st->trimPreviewW;
+                    bmi.bmiHeader.biHeight = -st->trimPreviewH;  // top-down
+                    bmi.bmiHeader.biPlanes = 1;
+                    bmi.bmiHeader.biBitCount = 32;
+                    bmi.bmiHeader.biCompression = BI_RGB;
+                    SetStretchBltMode(hdc, HALFTONE);
+                    StretchDIBits(hdc, drawX, drawY, drawW, drawH,
+                                  0, 0, st->trimPreviewW, st->trimPreviewH,
+                                  st->trimPreviewBgra.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
+                } else {
+                    SelectObject(hdc, st->smallFont);
+                    SetTextColor(hdc, kColMuted);
+                    DrawTextW(hdc, L"Loading video preview...", -1, &prevCard, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                }
+            }
+
+            // Controls Card (y = 332 .. ch - 56)
+            RECT ctrlCard{d(18), d(332), cw - d(18), ch - d(56)};
+            DrawRoundedRect(hdc, ctrlCard, d(12), kColCard, kColCardBorder);
 
             SelectObject(hdc, oldFont);
             BitBlt(hdcScreen, 0, 0, cw, ch, hdc, 0, 0, SRCCOPY);
@@ -1285,8 +1662,11 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             return 0;
         }
         case WM_DESTROY: {
-            if (st && st->trimHwnd == hwnd) {
-                st->trimHwnd = nullptr;
+            if (st) {
+                StopTrimPreviewWorker(*st);
+                if (st->trimHwnd == hwnd) {
+                    st->trimHwnd = nullptr;
+                }
             }
             return 0;
         }
@@ -1297,7 +1677,7 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
 void ShowQuickTrimWindow(UiState& st) {
     if (st.engine.IsRecording() || st.trimBusy.load(std::memory_order_acquire)) return;
     if (st.lastSavedPath.empty() || GetFileAttributesW(st.lastSavedPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        SetWindowTextW(st.statusLabel, L"No saved recording available to trim.");
+        SetWindowTextW(st.statusLabel, L"No saved recording available to review or trim.");
         return;
     }
     if (st.trimHwnd && IsWindow(st.trimHwnd)) {
@@ -1306,8 +1686,8 @@ void ShowQuickTrimWindow(UiState& st) {
     }
 
     double durSec = 0.0;
-    if (!ProbeVideoDurationSec(WideToUtf8(st.lastSavedPath), durSec) || durSec < 0.5) {
-        SetWindowTextW(st.statusLabel, L"Recording is too short or unreadable to trim.");
+    if (!ProbeVideoDurationSec(WideToUtf8(st.lastSavedPath), durSec) || durSec < 0.2) {
+        SetWindowTextW(st.statusLabel, L"Recording is too short or unreadable to review.");
         return;
     }
     st.trimSourcePath = st.lastSavedPath;
@@ -1332,18 +1712,24 @@ void ShowQuickTrimWindow(UiState& st) {
 
     const int tw = S(kTrimWidth, st.dpi);
     const int th = S(kTrimHeight, st.dpi);
-    RECT pr{};
-    GetWindowRect(st.hwnd, &pr);
-    const int x = pr.left + ((pr.right - pr.left) - tw) / 2;
-    const int y = pr.top + ((pr.bottom - pr.top) - th) / 2;
+    int x = (GetSystemMetrics(SM_CXSCREEN) - tw) / 2;
+    int y = (GetSystemMetrics(SM_CYSCREEN) - th) / 2;
+    if (IsWindowVisible(st.hwnd)) {
+        RECT pr{};
+        GetWindowRect(st.hwnd, &pr);
+        x = pr.left + ((pr.right - pr.left) - tw) / 2;
+        y = pr.top + ((pr.bottom - pr.top) - th) / 2;
+    }
 
     st.trimHwnd = CreateWindowExW(
-        WS_EX_TOOLWINDOW, kTrimClass, L"Quick-Trim",
+        WS_EX_TOOLWINDOW, kTrimClass, L"Review & Trim",
         WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
         x, y, tw, th,
-        st.hwnd, nullptr, hInst, &st);
+        IsWindowVisible(st.hwnd) ? st.hwnd : nullptr, nullptr, hInst, &st);
     if (st.trimHwnd) {
         SetForegroundWindow(st.trimHwnd);
+        StartTrimPreviewWorker(st, st.trimSourcePath);
+        RequestTrimPreviewFrame(st, 0.0);
     }
 }
 
@@ -1895,22 +2281,25 @@ void LayoutControls(UiState& st, int cw, int ch) {
     move(st.autoProfilesCheck, d(28), d(508), std::max(d(180), innerRight - saveProfW - d(10) - d(28)), d(22));
     move(st.saveProfileBtn, innerRight - saveProfW, d(506), saveProfW, d(26));
 
-    // Row 5: Audio devices
-    move(st.outputDevLabel, d(28), d(538), d(50), d(24));
-    move(st.sysDevCombo, d(82), d(538), std::max(d(100), midX - d(10) - d(82)), d(200));
-    move(st.micDevLabel, midX + d(6), d(538), d(34), d(24));
-    move(st.micDevCombo, midX + d(44), d(538), std::max(d(100), innerRight - (midX + d(44))), d(200));
+    // Row 5: Post-Recording Review & Trim Popup Toggle
+    move(st.postRecPopupCheck, d(28), d(538), innerRight - d(28), d(22));
 
-    // Row 6: Hotkeys
-    move(st.hkRecLabel, d(28), d(572), d(60), d(24));
-    move(st.hkRecBtn, d(92), d(571), std::max(d(100), midX - d(14) - d(92)), d(26));
-    move(st.hkPauseLabel, midX + d(6), d(572), d(72), d(24));
-    move(st.hkPauseBtn, midX + d(82), d(571), std::max(d(100), innerRight - (midX + d(82))), d(26));
+    // Row 6: Audio devices
+    move(st.outputDevLabel, d(28), d(568), d(50), d(24));
+    move(st.sysDevCombo, d(82), d(568), std::max(d(100), midX - d(10) - d(82)), d(200));
+    move(st.micDevLabel, midX + d(6), d(568), d(34), d(24));
+    move(st.micDevCombo, midX + d(44), d(568), std::max(d(100), innerRight - (midX + d(44))), d(200));
 
-    // Row 7: Save To
-    move(st.saveToLabel, d(28), d(606), d(56), d(24));
-    move(st.browseBtn, innerRight - d(68), d(606), d(68), d(24));
-    move(st.outputEdit, d(88), d(606), std::max(d(140), (innerRight - d(74)) - d(88)), d(24));
+    // Row 7: Hotkeys
+    move(st.hkRecLabel, d(28), d(602), d(60), d(24));
+    move(st.hkRecBtn, d(92), d(601), std::max(d(100), midX - d(14) - d(92)), d(26));
+    move(st.hkPauseLabel, midX + d(6), d(602), d(72), d(24));
+    move(st.hkPauseBtn, midX + d(82), d(601), std::max(d(100), innerRight - (midX + d(82))), d(26));
+
+    // Row 8: Save To
+    move(st.saveToLabel, d(28), d(636), d(56), d(24));
+    move(st.browseBtn, innerRight - d(68), d(636), d(68), d(24));
+    move(st.outputEdit, d(88), d(636), std::max(d(140), (innerRight - d(74)) - d(88)), d(24));
 
     if (hdwp) {
         EndDeferWindowPos(hdwp);
@@ -1974,6 +2363,7 @@ AppSettings ReadSettingsFromUi(const UiState& st) {
     s.audioCue = (SendMessageW(st.cueCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
     s.minimizeOnRecord = (SendMessageW(st.minOnRecCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
     s.autoProfiles = (SendMessageW(st.autoProfilesCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    s.postRecordPopup = (SendMessageW(st.postRecPopupCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
     s.autoStopMode = static_cast<int>(SendMessageW(st.autoStopCombo, CB_GETCURSEL, 0, 0));
 
     s.outputDir = ExtractDirectory(GetControlText(st.outputEdit));
@@ -2143,6 +2533,7 @@ void UpdateControlEnabledState(UiState& st, bool recording) {
     EnableWindow(st.minOnRecCheck, !recording);
     EnableWindow(st.autoProfilesCheck, !recording);
     EnableWindow(st.saveProfileBtn, !recording);
+    EnableWindow(st.postRecPopupCheck, !recording);
     EnableWindow(st.sysDevCombo, !recording && sysAudioOn);
     EnableWindow(st.micDevCombo, !recording && micOn);
     EnableWindow(st.hkRecBtn, !recording);
@@ -2413,6 +2804,9 @@ void ToggleRecording(UiState& st) {
         if (st.autoMinimizedForRec) {
             st.autoMinimizedForRec = false;
             ShowWindow(st.hwnd, SW_RESTORE);
+        }
+        if (st.settings.postRecordPopup && stats.bytesWritten > 0 && !st.lastSavedPath.empty()) {
+            ShowQuickTrimWindow(st);
         }
         ApplyPendingUpdateIfAny(st);
         return;
@@ -3176,6 +3570,8 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     st.autoProfilesCheck = makeCheck(L"Per-Game Auto-Profiles", 28, 508, 200, 22, kIdAutoProfilesCheck, st.settings.autoProfiles, true);
     st.saveProfileBtn = makeOwnerButton(L"Save Game Profile", 338, 506, 140, 26, kIdSaveProfileBtn, true);
 
+    st.postRecPopupCheck = makeCheck(L"Review & Trim Popup After Recording", 28, 538, 280, 22, kIdPostRecPopupCheck, st.settings.postRecordPopup, true);
+
     st.outputDevLabel = makeLabel(L"Output:", 28, 538, 50, 24, 0, nullptr, true);
     st.sysDevCombo = makeCombo(80, 538, 156, 180, kIdSysDevCombo, true);
     st.sysDevices = ListAudioDevices(true);
@@ -3600,7 +3996,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 SaveAppSettings(st->settings);
             } else if ((id == kIdCursorCheck || id == kIdCueCheck ||
                         id == kIdMinOnRecCheck || id == kIdShowOverlayCheck ||
-                        id == kIdAutoProfilesCheck) &&
+                        id == kIdAutoProfilesCheck || id == kIdPostRecPopupCheck) &&
                        code == BN_CLICKED) {
                 st->settings = ReadSettingsFromUi(*st);
                 SaveAppSettings(st->settings);
@@ -3733,6 +4129,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     if (st->autoMinimizedForRec) {
                         st->autoMinimizedForRec = false;
                         ShowWindow(hwnd, SW_RESTORE);
+                    }
+                    if (st->settings.postRecordPopup && stats.bytesWritten > 0 && !st->lastSavedPath.empty()) {
+                        ShowQuickTrimWindow(*st);
                     }
                     ApplyPendingUpdateIfAny(*st);
                 }
@@ -3920,6 +4319,7 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow, bool startMinimized) {
     }
 
     state.shuttingDown.store(true, std::memory_order_release);
+    StopTrimPreviewWorker(state);
     JoinTrimThread(state);
     JoinUpdateThread(state);
     return static_cast<int>(msg.wParam);

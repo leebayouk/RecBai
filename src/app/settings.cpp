@@ -91,6 +91,7 @@ AppSettings LoadAppSettings() {
     s.showOverlay = GetPrivateProfileIntW(kSec, L"ShowOverlay", 1, ini.c_str()) != 0;
     s.minimizeOnRecord = GetPrivateProfileIntW(kSec, L"MinimizeOnRecord", 0, ini.c_str()) != 0;
     s.autoProfiles = GetPrivateProfileIntW(kSec, L"AutoProfiles", 1, ini.c_str()) != 0;
+    s.postRecordPopup = GetPrivateProfileIntW(kSec, L"PostRecordPopup", 0, ini.c_str()) != 0;
 
     s.autoStopMode = std::clamp<int>(GetPrivateProfileIntW(kSec, L"AutoStopMode", 0, ini.c_str()), 0, 9);
 
@@ -160,6 +161,7 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"ShowOverlay", s.showOverlay ? 1 : 0, ini);
     WriteInt(kSec, L"MinimizeOnRecord", s.minimizeOnRecord ? 1 : 0, ini);
     WriteInt(kSec, L"AutoProfiles", s.autoProfiles ? 1 : 0, ini);
+    WriteInt(kSec, L"PostRecordPopup", s.postRecordPopup ? 1 : 0, ini);
 
     WriteInt(kSec, L"AutoStopMode", s.autoStopMode, ini);
 

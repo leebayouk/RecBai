@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace fr {
 
@@ -16,5 +17,35 @@ bool LosslessTrimVideo(const std::string& inputPath,
                        double endSec,
                        std::string& outError,
                        uint64_t& outBytes);
+
+// Lightweight FFmpeg video frame decoder for live frame-scrubbing previews.
+// Keeps the demuxer and decoder open across scrubs; call Close() before renaming/replacing the file.
+class VideoFramePreviewer {
+public:
+    VideoFramePreviewer() = default;
+    ~VideoFramePreviewer();
+
+    VideoFramePreviewer(const VideoFramePreviewer&) = delete;
+    VideoFramePreviewer& operator=(const VideoFramePreviewer&) = delete;
+
+    bool Open(const std::string& inputPath);
+    void Close();
+
+    // Seeks to `targetSec`, decodes the nearest video frame, and writes a top-down 32-bit BGRA
+    // image scaled proportionally to fit inside `maxW x maxH`.
+    bool DecodeFrameAt(double targetSec,
+                       int maxW,
+                       int maxH,
+                       std::vector<uint8_t>& outBgra,
+                       int& outW,
+                       int& outH);
+
+private:
+    void* fmtCtx_ = nullptr;
+    void* decCtx_ = nullptr;
+    void* frame_ = nullptr;
+    void* pkt_ = nullptr;
+    int videoStreamIdx_ = -1;
+};
 
 }  // namespace fr

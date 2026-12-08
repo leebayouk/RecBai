@@ -32,6 +32,7 @@ struct AppSettings {
     bool showOverlay = true;     // Click-through WDA_EXCLUDEFROMCAPTURE status badge
     bool minimizeOnRecord = false;
     bool autoProfiles = true;    // Automatically load/apply per-game overrides from recbai.ini
+    bool postRecordPopup = false; // Auto-open Review & Trim popup after recording stops
 
     int autoStopMode = 0;        // 0=Off, 1=30s, 2=60s, 3=90s, 4=120s, 5=20MB, 6=25MB, 7=50MB, 8=100MB, 9=1GB
 
