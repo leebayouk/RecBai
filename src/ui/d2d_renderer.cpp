@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <vector>
 
 namespace fr {
 
@@ -15,6 +14,10 @@ D2dRenderer::~D2dRenderer() {
 
 void D2dRenderer::Shutdown() {
     ClearPreviewFrame();
+    previewClipGeom_.Reset();
+    previewClipRect_ = {};
+    previewClipRad_ = 0.0f;
+    layoutCache_.clear();
     logoBitmap_.Reset();
     brush_.Reset();
     targetBitmap_.Reset();
@@ -37,6 +40,7 @@ void D2dRenderer::Shutdown() {
     ellipsisSign_.Reset();
     dwriteFactory_.Reset();
     d2dFactory_.Reset();
+    uiGpu_.Reset();
 }
 
 bool D2dRenderer::Initialize(HWND hwnd, uint32_t physWidth, uint32_t physHeight, UINT dpi) {
@@ -57,12 +61,13 @@ bool D2dRenderer::Initialize(HWND hwnd, uint32_t physWidth, uint32_t physHeight,
     if (!CreateSwapChainResources(physW_, physH_)) {
         return false;
     }
+    if (!logoPixels_.empty() && logoSize_ > 0) {
+        RecreateLogoBitmapFromPixels();
+    }
     return true;
 }
 
 bool D2dRenderer::CreateDeviceResources() {
-    // Prefer the primary display-owning adapter (iGPU on Optimus laptops) so the UI stays ultra-low power
-    // and can directly share DXGI Desktop Duplication textures for zero-copy live preview.
     int primaryAdapter = D3DContext::FindDisplayAdapterIndex(0);
     if (primaryAdapter < 0) primaryAdapter = 0;
     if (!uiGpu_.Initialize(static_cast<uint32_t>(primaryAdapter))) {
@@ -178,7 +183,6 @@ bool D2dRenderer::CreateSwapChainResources(uint32_t physWidth, uint32_t physHeig
 
         hr = factory2->CreateSwapChainForHwnd(uiGpu_.Device(), hwnd_, &scDesc, nullptr, nullptr, &swapChain_);
         if (FAILED(hr) || !swapChain_) {
-            // Fallback for older drivers / remote sessions that reject DXGI_SCALING_NONE
             scDesc.Scaling = DXGI_SCALING_STRETCH;
             scDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
             hr = factory2->CreateSwapChainForHwnd(uiGpu_.Device(), hwnd_, &scDesc, nullptr, nullptr, &swapChain_);
@@ -221,7 +225,11 @@ bool D2dRenderer::CreateSwapChainResources(uint32_t physWidth, uint32_t physHeig
 }
 
 bool D2dRenderer::Resize(uint32_t physWidth, uint32_t physHeight, UINT dpi) {
-    dpi_ = (dpi > 0) ? dpi : 96u;
+    const UINT nextDpi = (dpi > 0) ? dpi : 96u;
+    if (nextDpi != dpi_) {
+        layoutCache_.clear();
+    }
+    dpi_ = nextDpi;
     physW_ = std::max(1u, physWidth);
     physH_ = std::max(1u, physHeight);
     dipW_ = static_cast<float>(physW_) * 96.0f / static_cast<float>(dpi_);
@@ -261,15 +269,26 @@ bool D2dRenderer::EndDraw() {
     return SUCCEEDED(endHr);
 }
 
+void D2dRenderer::RecreateLogoBitmapFromPixels() {
+    logoBitmap_.Reset();
+    if (!d2dCtx_ || logoPixels_.empty() || logoSize_ == 0) return;
+    D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_NONE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    d2dCtx_->CreateBitmap(D2D1::SizeU(logoSize_, logoSize_), logoPixels_.data(), logoSize_ * 4u, &bp, &logoBitmap_);
+}
+
 void D2dRenderer::LoadAppLogoIcon(HICON hIcon) {
     logoBitmap_.Reset();
-    if (!hIcon || !d2dCtx_) return;
+    logoPixels_.clear();
+    logoSize_ = 0;
+    if (!hIcon) return;
 
-    constexpr int kSz = 32;
+    constexpr uint32_t kSz = 32;
     BITMAPINFO bmi{};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = kSz;
-    bmi.bmiHeader.biHeight = -kSz;
+    bmi.bmiHeader.biWidth = static_cast<LONG>(kSz);
+    bmi.bmiHeader.biHeight = -static_cast<LONG>(kSz);
     bmi.bmiHeader.biPlanes = 1;
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
@@ -282,29 +301,31 @@ void D2dRenderer::LoadAppLogoIcon(HICON hIcon) {
         if (memDc) DeleteDC(memDc);
         return;
     }
-    std::memset(bits, 0, kSz * kSz * 4);
+    std::memset(bits, 0, kSz * kSz * 4u);
     HGDIOBJ oldBmp = SelectObject(memDc, dib);
-    DrawIconEx(memDc, 0, 0, hIcon, kSz, kSz, 0, nullptr, DI_NORMAL);
+    DrawIconEx(memDc, 0, 0, hIcon, static_cast<int>(kSz), static_cast<int>(kSz), 0, nullptr, DI_NORMAL);
     SelectObject(memDc, oldBmp);
 
-    // Ensure premultiplied alpha for Direct2D
-    auto* px = static_cast<uint8_t*>(bits);
-    for (int i = 0; i < kSz * kSz; ++i) {
-        const uint32_t a = px[i * 4 + 3];
-        if (a < 255) {
-            px[i * 4 + 0] = static_cast<uint8_t>((px[i * 4 + 0] * a) / 255u);
-            px[i * 4 + 1] = static_cast<uint8_t>((px[i * 4 + 1] * a) / 255u);
-            px[i * 4 + 2] = static_cast<uint8_t>((px[i * 4 + 2] * a) / 255u);
+    logoPixels_.resize(kSz * kSz * 4u);
+    std::memcpy(logoPixels_.data(), bits, logoPixels_.size());
+    for (uint32_t i = 0; i < kSz * kSz; ++i) {
+        const uint32_t a = logoPixels_[i * 4u + 3u];
+        if (a < 255u) {
+            logoPixels_[i * 4u + 0u] = static_cast<uint8_t>((logoPixels_[i * 4u + 0u] * a) / 255u);
+            logoPixels_[i * 4u + 1u] = static_cast<uint8_t>((logoPixels_[i * 4u + 1u] * a) / 255u);
+            logoPixels_[i * 4u + 2u] = static_cast<uint8_t>((logoPixels_[i * 4u + 2u] * a) / 255u);
         }
     }
-
-    D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
-        D2D1_BITMAP_OPTIONS_NONE,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-    d2dCtx_->CreateBitmap(D2D1::SizeU(kSz, kSz), bits, kSz * 4, &bp, &logoBitmap_);
+    logoSize_ = kSz;
 
     DeleteObject(dib);
     DeleteDC(memDc);
+    RecreateLogoBitmapFromPixels();
+}
+
+void D2dRenderer::DrawLogo(const D2D1_RECT_F& destRect) {
+    if (!d2dCtx_ || !logoBitmap_) return;
+    d2dCtx_->DrawBitmap(logoBitmap_.Get(), &destRect, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
 }
 
 bool D2dRenderer::UpdatePreviewFrame(ID3D11Texture2D* srcBgraTex, uint32_t cropW, uint32_t cropH) {
@@ -371,35 +392,41 @@ void D2dRenderer::DrawPreviewFrame(const D2D1_RECT_F& destRect, float cornerRadi
     const float boxH = destRect.bottom - destRect.top;
     if (boxW <= 2.0f || boxH <= 2.0f) return;
 
-    const float scaleW = boxW / static_cast<float>(previewCropW_);
-    const float scaleH = boxH / static_cast<float>(previewCropH_);
-    const float scale = std::min(scaleW, scaleH);
+    const float scale = std::min(boxW / static_cast<float>(previewCropW_),
+                                 boxH / static_cast<float>(previewCropH_));
     const float drawW = static_cast<float>(previewCropW_) * scale;
     const float drawH = static_cast<float>(previewCropH_) * scale;
     const float x = destRect.left + (boxW - drawW) * 0.5f;
     const float y = destRect.top + (boxH - drawH) * 0.5f;
 
-    Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> clipGeom;
-    if (d2dFactory_ && cornerRadius > 0.0f &&
-        SUCCEEDED(d2dFactory_->CreateRoundedRectangleGeometry(
-            D2D1::RoundedRect(destRect, cornerRadius, cornerRadius), &clipGeom)) &&
-        clipGeom) {
-        d2dCtx_->PushLayer(D2D1::LayerParameters1(destRect, clipGeom.Get()), nullptr);
-        d2dCtx_->DrawBitmap(
-            previewBitmap_.Get(),
-            D2D1::RectF(x, y, x + drawW, y + drawH),
-            1.0f,
-            D2D1_INTERPOLATION_MODE_LINEAR,
-            D2D1::RectF(0.0f, 0.0f, static_cast<float>(previewCropW_), static_cast<float>(previewCropH_)));
-        d2dCtx_->PopLayer();
-    } else {
-        d2dCtx_->DrawBitmap(
-            previewBitmap_.Get(),
-            D2D1::RectF(x, y, x + drawW, y + drawH),
-            1.0f,
-            D2D1_INTERPOLATION_MODE_LINEAR,
-            D2D1::RectF(0.0f, 0.0f, static_cast<float>(previewCropW_), static_cast<float>(previewCropH_)));
+    const D2D1_RECT_F dstRc = D2D1::RectF(x, y, x + drawW, y + drawH);
+    const D2D1_RECT_F srcRc = D2D1::RectF(0.0f, 0.0f, static_cast<float>(previewCropW_), static_cast<float>(previewCropH_));
+
+    if (d2dFactory_ && cornerRadius > 0.0f) {
+        const bool geomChanged =
+            !previewClipGeom_ ||
+            previewClipRad_ != cornerRadius ||
+            previewClipRect_.left != destRect.left ||
+            previewClipRect_.top != destRect.top ||
+            previewClipRect_.right != destRect.right ||
+            previewClipRect_.bottom != destRect.bottom;
+        if (geomChanged) {
+            previewClipGeom_.Reset();
+            if (SUCCEEDED(d2dFactory_->CreateRoundedRectangleGeometry(
+                    D2D1::RoundedRect(destRect, cornerRadius, cornerRadius), &previewClipGeom_))) {
+                previewClipRect_ = destRect;
+                previewClipRad_ = cornerRadius;
+            }
+        }
+        if (previewClipGeom_) {
+            d2dCtx_->PushLayer(D2D1::LayerParameters1(destRect, previewClipGeom_.Get()), nullptr);
+            d2dCtx_->DrawBitmap(previewBitmap_.Get(), &dstRc, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, &srcRc);
+            d2dCtx_->PopLayer();
+            return;
+        }
     }
+
+    d2dCtx_->DrawBitmap(previewBitmap_.Get(), &dstRc, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, &srcRc);
 }
 
 void D2dRenderer::Clear(const D2D1_COLOR_F& col) {
@@ -409,14 +436,22 @@ void D2dRenderer::Clear(const D2D1_COLOR_F& col) {
 void D2dRenderer::FillRoundRect(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& fill) {
     if (!d2dCtx_ || !brush_) return;
     brush_->SetColor(fill);
-    d2dCtx_->FillRoundedRectangle(D2D1::RoundedRect(rc, radius, radius), brush_.Get());
+    if (radius <= 0.0f) {
+        d2dCtx_->FillRectangle(rc, brush_.Get());
+    } else {
+        d2dCtx_->FillRoundedRectangle(D2D1::RoundedRect(rc, radius, radius), brush_.Get());
+    }
 }
 
 void D2dRenderer::StrokeRoundRect(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& border, float strokeWidth) {
     if (!d2dCtx_ || !brush_) return;
     brush_->SetColor(border);
     const D2D1_RECT_F inset{rc.left + 0.5f, rc.top + 0.5f, rc.right - 0.5f, rc.bottom - 0.5f};
-    d2dCtx_->DrawRoundedRectangle(D2D1::RoundedRect(inset, radius, radius), brush_.Get(), strokeWidth);
+    if (radius <= 0.0f) {
+        d2dCtx_->DrawRectangle(inset, brush_.Get(), strokeWidth);
+    } else {
+        d2dCtx_->DrawRoundedRectangle(D2D1::RoundedRect(inset, radius, radius), brush_.Get(), strokeWidth);
+    }
 }
 
 void D2dRenderer::DrawCard(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& fill, const D2D1_COLOR_F& border) {
@@ -469,7 +504,7 @@ void D2dRenderer::DrawSlider(const D2D1_RECT_F& rc,
     if (!d2dCtx_ || !brush_) return;
     const float t = std::clamp(normValue, 0.0f, 1.0f);
     const float cy = (rc.top + rc.bottom) * 0.5f;
-    const float thumbR = hovered ? 6.5f : 5.5f;
+    const float thumbR = (hovered && !disabled) ? 6.5f : 5.5f;
     const float trackL = rc.left + 7.0f;
     const float trackR = std::max(trackL + 4.0f, rc.right - 7.0f);
     const float trackH = 4.0f;
@@ -484,7 +519,6 @@ void D2dRenderer::DrawSlider(const D2D1_RECT_F& rc,
         FillRoundRect(fillRc, 2.0f, disabled ? theme::kDisabledText : accent);
     }
 
-    // Thumb outer ring + inner core
     brush_->SetColor(disabled ? theme::kDisabledText : (hovered ? theme::kText : theme::Rgba(226, 232, 240)));
     d2dCtx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumbX, cy), thumbR, thumbR), brush_.Get());
     if (!disabled) {
@@ -505,13 +539,11 @@ void D2dRenderer::DrawSegmentedVuMeter(const D2D1_RECT_F& rc, float peakLevel, i
         const float x0 = rc.left + static_cast<float>(i) * (segW + gap);
         const D2D1_RECT_F segRc{x0, rc.top, std::min(rc.right, x0 + segW), rc.bottom};
         const float ratio = static_cast<float>(i + 1) / static_cast<float>(segments);
-        D2D1_COLOR_F col = theme::kWell;
+        D2D1_COLOR_F col = theme::Rgba(24, 30, 42);
         if (i < litCount) {
             if (ratio > 0.88f) col = theme::kAccentRedHi;
             else if (ratio > 0.68f) col = theme::kAccentAmber;
             else col = theme::kAccentGreen;
-        } else {
-            col = theme::Rgba(24, 30, 42);
         }
         FillRoundRect(segRc, 1.5f, col);
     }
@@ -564,21 +596,43 @@ void D2dRenderer::DrawLabel(const std::wstring& text,
 
     const float maxW = std::max(1.0f, rc.right - rc.left);
     const float maxH = std::max(1.0f, rc.bottom - rc.top);
-    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
-    if (FAILED(dwriteFactory_->CreateTextLayout(
-            text.c_str(), static_cast<UINT32>(text.size()), fmt, maxW, maxH, &layout)) || !layout) {
-        return;
+
+    LayoutKey key{};
+    key.text = text;
+    key.maxW = static_cast<uint32_t>(std::lround(maxW));
+    key.maxH = static_cast<uint32_t>(std::lround(maxH));
+    key.flags = static_cast<uint32_t>(style) |
+                (static_cast<uint32_t>(hAlign) << 8) |
+                (static_cast<uint32_t>(vAlign) << 12) |
+                (ellipsis ? (1u << 16) : 0u) |
+                (wordWrap ? (1u << 17) : 0u);
+
+    IDWriteTextLayout* layoutPtr = nullptr;
+    auto it = layoutCache_.find(key);
+    if (it != layoutCache_.end()) {
+        layoutPtr = it->second.Get();
+    } else {
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+        if (FAILED(dwriteFactory_->CreateTextLayout(
+                text.c_str(), static_cast<UINT32>(text.size()), fmt, maxW, maxH, &layout)) || !layout) {
+            return;
+        }
+        layout->SetTextAlignment(hAlign);
+        layout->SetParagraphAlignment(vAlign);
+        layout->SetWordWrapping(wordWrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+        DWRITE_TRIMMING trim{};
+        trim.granularity = (ellipsis && !wordWrap) ? DWRITE_TRIMMING_GRANULARITY_CHARACTER : DWRITE_TRIMMING_GRANULARITY_NONE;
+        layout->SetTrimming(&trim, (ellipsis && !wordWrap) ? ellipsisSign_.Get() : nullptr);
+
+        if (layoutCache_.size() >= 160) {
+            layoutCache_.clear();
+        }
+        layoutPtr = layout.Get();
+        layoutCache_.emplace(std::move(key), std::move(layout));
     }
 
-    layout->SetTextAlignment(hAlign);
-    layout->SetParagraphAlignment(vAlign);
-    layout->SetWordWrapping(wordWrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
-    DWRITE_TRIMMING trim{};
-    trim.granularity = (ellipsis && !wordWrap) ? DWRITE_TRIMMING_GRANULARITY_CHARACTER : DWRITE_TRIMMING_GRANULARITY_NONE;
-    layout->SetTrimming(&trim, (ellipsis && !wordWrap) ? ellipsisSign_.Get() : nullptr);
-
     brush_->SetColor(color);
-    d2dCtx_->DrawTextLayout(D2D1::Point2F(rc.left, rc.top), layout.Get(), brush_.Get(),
+    d2dCtx_->DrawTextLayout(D2D1::Point2F(rc.left, rc.top), layoutPtr, brush_.Get(),
                             D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
@@ -626,13 +680,6 @@ void D2dRenderer::DrawIcon(VectorIcon icon, const D2D1_RECT_F& rc, const D2D1_CO
             d2dCtx_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - r, cy - r, cx + r, cy + r), 2.0f, 2.0f), brush_.Get());
             break;
         }
-        case VectorIcon::Pause: {
-            const float barW = std::max(2.0f, w * 0.22f);
-            const float barH = h * 0.64f;
-            d2dCtx_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - barW - 1.5f, cy - barH * 0.5f, cx - 1.5f, cy + barH * 0.5f), 1.0f, 1.0f), brush_.Get());
-            d2dCtx_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx + 1.5f, cy - barH * 0.5f, cx + barW + 1.5f, cy + barH * 0.5f), 1.0f, 1.0f), brush_.Get());
-            break;
-        }
         case VectorIcon::Scissors: {
             const float r = 2.3f;
             d2dCtx_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(rc.left + 3.5f, rc.top + 3.5f), r, r), brush_.Get(), strokeWidth);
@@ -668,25 +715,6 @@ void D2dRenderer::DrawIcon(VectorIcon icon, const D2D1_RECT_F& rc, const D2D1_CO
             d2dCtx_->DrawLine(D2D1::Point2F(cx + r - 2.5f, cy - r + 1.0f), D2D1::Point2F(cx + r + 1.5f, cy - r + 2.5f), brush_.Get(), strokeWidth);
             break;
         }
-        case VectorIcon::Speaker: {
-            d2dCtx_->DrawRectangle(D2D1::RectF(rc.left + 2.0f, cy - 2.5f, rc.left + 5.5f, cy + 2.5f), brush_.Get(), strokeWidth);
-            d2dCtx_->DrawLine(D2D1::Point2F(rc.left + 5.5f, cy - 2.5f), D2D1::Point2F(rc.left + 9.5f, rc.top + 2.0f), brush_.Get(), strokeWidth);
-            d2dCtx_->DrawLine(D2D1::Point2F(rc.left + 5.5f, cy + 2.5f), D2D1::Point2F(rc.left + 9.5f, rc.bottom - 2.0f), brush_.Get(), strokeWidth);
-            d2dCtx_->DrawLine(D2D1::Point2F(rc.left + 9.5f, rc.top + 2.0f), D2D1::Point2F(rc.left + 9.5f, rc.bottom - 2.0f), brush_.Get(), strokeWidth);
-            break;
-        }
-        case VectorIcon::Mic: {
-            const D2D1_RECT_F cap{cx - 2.6f, rc.top + 1.5f, cx + 2.6f, cy + 2.0f};
-            d2dCtx_->DrawRoundedRectangle(D2D1::RoundedRect(cap, 2.6f, 2.6f), brush_.Get(), strokeWidth);
-            d2dCtx_->DrawLine(D2D1::Point2F(cx, cy + 2.0f), D2D1::Point2F(cx, rc.bottom - 1.5f), brush_.Get(), strokeWidth);
-            d2dCtx_->DrawLine(D2D1::Point2F(cx - 3.5f, rc.bottom - 1.5f), D2D1::Point2F(cx + 3.5f, rc.bottom - 1.5f), brush_.Get(), strokeWidth);
-            break;
-        }
-        case VectorIcon::Eye: {
-            d2dCtx_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), w * 0.42f, h * 0.26f), brush_.Get(), strokeWidth);
-            d2dCtx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 2.2f, 2.2f), brush_.Get());
-            break;
-        }
         case VectorIcon::ChevronDown: {
             d2dCtx_->DrawLine(D2D1::Point2F(cx - 3.5f, cy - 1.5f), D2D1::Point2F(cx, cy + 2.0f), brush_.Get(), strokeWidth);
             d2dCtx_->DrawLine(D2D1::Point2F(cx, cy + 2.0f), D2D1::Point2F(cx + 3.5f, cy - 1.5f), brush_.Get(), strokeWidth);
@@ -699,22 +727,6 @@ void D2dRenderer::DrawIcon(VectorIcon icon, const D2D1_RECT_F& rc, const D2D1_CO
         case VectorIcon::Close: {
             d2dCtx_->DrawLine(D2D1::Point2F(cx - 4.0f, cy - 4.0f), D2D1::Point2F(cx + 4.0f, cy + 4.0f), brush_.Get(), strokeWidth);
             d2dCtx_->DrawLine(D2D1::Point2F(cx + 4.0f, cy - 4.0f), D2D1::Point2F(cx - 4.0f, cy + 4.0f), brush_.Get(), strokeWidth);
-            break;
-        }
-        case VectorIcon::Trash: {
-            d2dCtx_->DrawLine(D2D1::Point2F(rc.left + 2.0f, rc.top + 3.5f), D2D1::Point2F(rc.right - 2.0f, rc.top + 3.5f), brush_.Get(), strokeWidth);
-            d2dCtx_->DrawRectangle(D2D1::RectF(rc.left + 3.5f, rc.top + 3.5f, rc.right - 3.5f, rc.bottom - 1.5f), brush_.Get(), strokeWidth);
-            break;
-        }
-        case VectorIcon::Play: {
-            d2dCtx_->DrawLine(D2D1::Point2F(rc.left + 3.0f, rc.top + 2.0f), D2D1::Point2F(rc.right - 2.0f, cy), brush_.Get(), strokeWidth);
-            d2dCtx_->DrawLine(D2D1::Point2F(rc.right - 2.0f, cy), D2D1::Point2F(rc.left + 3.0f, rc.bottom - 2.0f), brush_.Get(), strokeWidth);
-            d2dCtx_->DrawLine(D2D1::Point2F(rc.left + 3.0f, rc.bottom - 2.0f), D2D1::Point2F(rc.left + 3.0f, rc.top + 2.0f), brush_.Get(), strokeWidth);
-            break;
-        }
-        case VectorIcon::Sparkle: {
-            d2dCtx_->DrawLine(D2D1::Point2F(cx, rc.top + 1.5f), D2D1::Point2F(cx, rc.bottom - 1.5f), brush_.Get(), strokeWidth);
-            d2dCtx_->DrawLine(D2D1::Point2F(rc.left + 1.5f, cy), D2D1::Point2F(rc.right - 1.5f, cy), brush_.Get(), strokeWidth);
             break;
         }
     }

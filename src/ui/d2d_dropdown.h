@@ -29,7 +29,6 @@ public:
 
     void Close();
     bool IsOpen() const noexcept { return hwnd_ != nullptr && IsWindow(hwnd_); }
-    HWND Hwnd() const noexcept { return hwnd_; }
 
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -44,6 +43,7 @@ private:
     IDWriteFactory* dwriteFactory_ = nullptr;
     UINT dpi_ = 96;
     bool usesDwmCorners_ = false;
+    bool trackingLeave_ = false;
 
     Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> rt_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
@@ -53,6 +53,7 @@ private:
     std::vector<std::wstring> items_;
     int selectedIndex_ = -1;
     int hoveredIndex_ = -1;
+    int pressedIndex_ = -1;
     int scrollOffset_ = 0;
     int visibleRows_ = 0;
     float dipW_ = 200.0f;

@@ -12,6 +12,8 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace fr {
 
@@ -47,7 +49,7 @@ inline const D2D1_COLOR_F kDisabledText = Rgba(84, 96, 116);
 
 }  // namespace theme
 
-enum class TextStyle {
+enum class TextStyle : uint8_t {
     Brand,
     Title,
     Section,
@@ -60,27 +62,20 @@ enum class TextStyle {
     ButtonBold,
 };
 
-enum class VectorIcon {
+enum class VectorIcon : uint8_t {
     Monitor,
     Gamepad,
     Window,
     RecordDot,
     StopSquare,
-    Pause,
     Scissors,
     Folder,
     Gear,
     Film,
     Refresh,
-    Speaker,
-    Mic,
-    Eye,
     ChevronDown,
     Minimize,
     Close,
-    Trash,
-    Play,
-    Sparkle,
 };
 
 // Direct3D 11 + DXGI Flip-Model SwapChain + Direct2D 1.1 + DirectWrite UI renderer.
@@ -94,11 +89,10 @@ public:
 
     bool Resize(uint32_t physWidth, uint32_t physHeight, UINT dpi);
     bool BeginDraw();
-    // Returns false if the device was lost and needs recreation on the next frame.
+    // Returns false if the device was lost and recreated (caller should schedule a repaint).
     bool EndDraw();
 
     bool IsReady() const noexcept { return d2dCtx_ != nullptr && targetBitmap_ != nullptr; }
-    ID2D1DeviceContext* Ctx() const noexcept { return d2dCtx_.Get(); }
     ID2D1Factory1* Factory() const noexcept { return d2dFactory_.Get(); }
     IDWriteFactory* DWrite() const noexcept { return dwriteFactory_.Get(); }
     D3DContext& Gpu() noexcept { return uiGpu_; }
@@ -106,10 +100,9 @@ public:
 
     float DipWidth() const noexcept { return dipW_; }
     float DipHeight() const noexcept { return dipH_; }
-    UINT Dpi() const noexcept { return dpi_; }
 
     void LoadAppLogoIcon(HICON hIcon);
-    ID2D1Bitmap1* LogoBitmap() const noexcept { return logoBitmap_.Get(); }
+    void DrawLogo(const D2D1_RECT_F& destRect);
 
     // Zero-copy VRAM update of the live preview bitmap from a capture texture on uiGpu_.
     bool UpdatePreviewFrame(ID3D11Texture2D* srcBgraTex, uint32_t cropW, uint32_t cropH);
@@ -147,9 +140,31 @@ public:
     IDWriteTextFormat* GetTextFormat(TextStyle style) const noexcept;
 
 private:
+    struct LayoutKey {
+        std::wstring text;
+        uint32_t maxW = 0;
+        uint32_t maxH = 0;
+        uint32_t flags = 0;
+
+        bool operator==(const LayoutKey& o) const noexcept {
+            return maxW == o.maxW && maxH == o.maxH && flags == o.flags && text == o.text;
+        }
+    };
+
+    struct LayoutKeyHash {
+        size_t operator()(const LayoutKey& k) const noexcept {
+            size_t h = std::hash<std::wstring>{}(k.text);
+            h ^= static_cast<size_t>(k.maxW) + 0x9e3779b9u + (h << 6) + (h >> 2);
+            h ^= static_cast<size_t>(k.maxH) + 0x9e3779b9u + (h << 6) + (h >> 2);
+            h ^= static_cast<size_t>(k.flags) + 0x9e3779b9u + (h << 6) + (h >> 2);
+            return h;
+        }
+    };
+
     bool CreateDeviceResources();
     bool CreateSwapChainResources(uint32_t physWidth, uint32_t physHeight);
     bool CreateTextFormats();
+    void RecreateLogoBitmapFromPixels();
 
     HWND hwnd_ = nullptr;
     UINT dpi_ = 96;
@@ -166,6 +181,8 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> targetBitmap_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> logoBitmap_;
+    std::vector<uint8_t> logoPixels_;
+    uint32_t logoSize_ = 0;
 
     Microsoft::WRL::ComPtr<IDWriteFactory> dwriteFactory_;
     Microsoft::WRL::ComPtr<IDWriteInlineObject> ellipsisSign_;
@@ -179,10 +196,14 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtCaption_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtTimer_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtButtonBold_;
+    std::unordered_map<LayoutKey, Microsoft::WRL::ComPtr<IDWriteTextLayout>, LayoutKeyHash> layoutCache_;
 
-    // Zero-copy D3D11 -> D2D1 Live Preview surface
+    // Zero-copy D3D11 -> D2D1 Live Preview surface & cached rounded clip geometry
     Microsoft::WRL::ComPtr<ID3D11Texture2D> previewTex_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> previewBitmap_;
+    Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> previewClipGeom_;
+    D2D1_RECT_F previewClipRect_{};
+    float previewClipRad_ = 0.0f;
     uint32_t previewTexW_ = 0;
     uint32_t previewTexH_ = 0;
     uint32_t previewCropW_ = 0;

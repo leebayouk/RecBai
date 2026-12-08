@@ -153,6 +153,7 @@ struct UiLayout {
 
     // Clips tab
     D2D1_RECT_F clipsCardRc{}, clipsRefreshRc{}, clipsOpenDirRc{}, clipsListRc{};
+    int clipsVisibleRows = 1;
     std::vector<ClipRowHit> clipRows;
 };
 
@@ -161,9 +162,12 @@ struct UiState {
     D2dRenderer renderer;
     D2dDropdown dropdown;
     HitId openDropdownId = HitId::None;
+    HitId lastClosedDropdownId = HitId::None;
+    ULONGLONG lastClosedDropdownTick = 0;
 
     UINT dpi = 96;
     bool handlingDpiChange = false;
+    bool wasMinimized = false;
     bool usesDwmCorners = false;
     bool aboutUsesDwmCorners = false;
     bool whatsNewUsesDwmCorners = false;
@@ -171,8 +175,6 @@ struct UiState {
     bool trimUsesDwmCorners = false;
     int logicalW = 920;
     int logicalH = 612;
-    int clientW = 920;
-    int clientH = 612;
 
     int activeTab = 0;  // 0 = Record, 1 = Clips, 2 = Settings
     HitId hoveredHit = HitId::None;
@@ -3081,6 +3083,9 @@ void ComputeLayout(UiState& st) {
         const float rowH = 44.0f;
         const float listH = std::max(44.0f, L.clipsListRc.bottom - L.clipsListRc.top);
         const int visible = std::max(1, static_cast<int>(listH / rowH));
+        L.clipsVisibleRows = visible;
+        const bool hasScroll = static_cast<int>(st.clips.size()) > visible;
+        const float rowRight = hasScroll ? (L.clipsListRc.right - 10.0f) : L.clipsListRc.right;
         const int maxScroll = std::max(0, static_cast<int>(st.clips.size()) - visible);
         st.clipsScrollOffset = std::clamp(st.clipsScrollOffset, 0, maxScroll);
 
@@ -3091,7 +3096,7 @@ void ComputeLayout(UiState& st) {
             const float y0 = L.clipsListRc.top + static_cast<float>(r) * rowH;
             ClipRowHit hit{};
             hit.clipIndex = idx;
-            hit.rowRc = D2D1::RectF(L.clipsListRc.left, y0 + 2.0f, L.clipsListRc.right, y0 + rowH - 2.0f);
+            hit.rowRc = D2D1::RectF(L.clipsListRc.left, y0 + 2.0f, rowRight, y0 + rowH - 2.0f);
             hit.delRc = D2D1::RectF(hit.rowRc.right - 64.0f, hit.rowRc.top + 7.0f, hit.rowRc.right - 8.0f, hit.rowRc.bottom - 7.0f);
             hit.trimRc = D2D1::RectF(hit.delRc.left - 62.0f, hit.rowRc.top + 7.0f, hit.delRc.left - 6.0f, hit.rowRc.bottom - 7.0f);
             hit.playRc = D2D1::RectF(hit.trimRc.left - 60.0f, hit.rowRc.top + 7.0f, hit.trimRc.left - 6.0f, hit.rowRc.bottom - 7.0f);
@@ -3223,6 +3228,52 @@ HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClip
     return HitId::None;
 }
 
+
+bool IsHitInteractive(const UiState& st, HitId id) noexcept {
+    if (id == HitId::None) return false;
+    const bool rec = st.engine.IsRecording();
+    switch (id) {
+        case HitId::Logo:
+        case HitId::VerBadge:
+        case HitId::MinBtn:
+        case HitId::CloseBtn:
+        case HitId::NavRecord:
+        case HitId::NavClips:
+        case HitId::NavSettings:
+        case HitId::RecordBtn:
+        case HitId::OpenDirBtn:
+        case HitId::SetOpenDirBtn:
+        case HitId::SetWhatsNewBtn:
+        case HitId::SetAboutBtn:
+        case HitId::ClipsRefreshBtn:
+        case HitId::ClipsOpenDirBtn:
+            return true;
+        case HitId::UpdateBtn:
+        case HitId::SetCheckUpdateBtn:
+            return !rec && !st.updateBusy.load(std::memory_order_acquire);
+        case HitId::PauseBtn:
+            return rec;
+        case HitId::TrimBtn:
+            return !rec && !st.lastSavedPath.empty() && !st.trimBusy.load(std::memory_order_acquire);
+        case HitId::TargetDrop:
+        case HitId::RefreshTargetBtn:
+            return !rec && (st.settings.captureMode == 0 || st.settings.captureMode == 2);
+        case HitId::SysDevDrop:
+            return !rec && st.settings.audioQualityPreset > 0;
+        case HitId::SysVolSlider:
+            return st.settings.audioQualityPreset > 0;
+        case HitId::CleanMicToggle:
+        case HitId::MicDevDrop:
+            return !rec && st.settings.enableMic;
+        case HitId::MicVolSlider:
+            return st.settings.enableMic;
+        case HitId::GpuPill:
+            return !rec && !st.gpus.empty();
+        default:
+            return !rec;
+    }
+}
+
 // ==================== DIRECT2D FLUENT PAINTING ====================
 
 void PaintMainWindowD2d(UiState& st) {
@@ -3244,7 +3295,7 @@ void PaintMainWindowD2d(UiState& st) {
     R.Clear(theme::kBg);
 
     // Sidebar background & divider
-    R.FillRoundRect(D2D1::RectF(0.0f, 48.0f, 148.0f, H - 26.0f), 0.0f, theme::kSidebar);
+    R.FillRoundRect(L.sidebarRc, 0.0f, theme::kSidebar);
 
     // Header divider & Sidebar divider & Footer background
     R.FillRoundRect(D2D1::RectF(0.0f, 47.0f, W, 48.0f), 0.0f, theme::kCardBorder);
@@ -3256,11 +3307,8 @@ void PaintMainWindowD2d(UiState& st) {
     if (isHov(HitId::Logo)) {
         R.FillRoundRect(L.logoRc, 8.0f, theme::kCard);
     }
-    if (ID2D1Bitmap1* logo = R.LogoBitmap()) {
-        R.Ctx()->DrawBitmap(logo, D2D1::RectF(L.logoRc.left + 4.0f, L.logoRc.top + 3.0f,
-                                              L.logoRc.left + 26.0f, L.logoRc.top + 25.0f),
-                            1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
-    }
+    R.DrawLogo(D2D1::RectF(L.logoRc.left + 4.0f, L.logoRc.top + 3.0f,
+                           L.logoRc.left + 26.0f, L.logoRc.top + 25.0f));
     R.DrawLabel(L"RecBai", D2D1::RectF(L.logoRc.left + 32.0f, L.logoRc.top, L.logoRc.right, L.logoRc.bottom),
                TextStyle::Brand, theme::kText);
 
@@ -3596,9 +3644,12 @@ void PaintMainWindowD2d(UiState& st) {
                      theme::kCardBorder, theme::kText, TextStyle::Small, false);
 
         if (st.clips.empty()) {
-            R.DrawLabel(L"No recordings found in your save folder yet.\nPress F11 to record your first clip.",
-                       L.clipsListRc, TextStyle::Body, theme::kTextMuted, DWRITE_TEXT_ALIGNMENT_CENTER,
-                       DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true);
+            const std::wstring emptyMsg =
+                L"No recordings found in your save folder yet.\nPress " +
+                FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord) +
+                L" to record your first clip.";
+            R.DrawLabel(emptyMsg, L.clipsListRc, TextStyle::Body, theme::kTextMuted,
+                        DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true);
         } else {
             for (const auto& row : L.clipRows) {
                 const auto& clip = st.clips[static_cast<size_t>(row.clipIndex)];
@@ -3626,6 +3677,17 @@ void PaintMainWindowD2d(UiState& st) {
                 R.DrawButton(row.delRc, 6.0f, L"Delete",
                              (rowHov && st.hoveredClipAction == 3) ? theme::kAccentRed : theme::kCard,
                              theme::kCardBorder, theme::kText, TextStyle::Caption, rec);
+            }
+            if (static_cast<int>(st.clips.size()) > L.clipsVisibleRows) {
+                const float trackTop = L.clipsListRc.top + 2.0f;
+                const float trackBot = L.clipsListRc.bottom - 2.0f;
+                const float trackH = std::max(12.0f, trackBot - trackTop);
+                const float ratio = static_cast<float>(L.clipsVisibleRows) / static_cast<float>(st.clips.size());
+                const float thumbH = std::max(24.0f, trackH * ratio);
+                const int maxScroll = std::max(1, static_cast<int>(st.clips.size()) - L.clipsVisibleRows);
+                const float thumbY = trackTop + (trackH - thumbH) * (static_cast<float>(st.clipsScrollOffset) / static_cast<float>(maxScroll));
+                R.FillRoundRect(D2D1::RectF(L.clipsListRc.right - 5.0f, trackTop, L.clipsListRc.right - 1.0f, trackBot), 2.0f, theme::kWell);
+                R.FillRoundRect(D2D1::RectF(L.clipsListRc.right - 5.0f, thumbY, L.clipsListRc.right - 1.0f, thumbY + thumbH), 2.0f, theme::kCardBorder);
             }
         }
     } else {
@@ -3716,7 +3778,9 @@ void PaintMainWindowD2d(UiState& st) {
         R.StrokeRoundRect(D2D1::RectF(0.0f, 0.0f, W, H), static_cast<float>(kWindowRadiusDip), theme::kCardBorder, 1.0f);
     }
 
-    R.EndDraw();
+    if (!R.EndDraw()) {
+        RequestRepaint(st);
+    }
 }
 
 // ==================== INTERACTION & DROPDOWN HANDLERS ====================
@@ -3766,6 +3830,10 @@ void OpenControlDropdown(UiState& st, HitId id) {
     if (st.engine.IsRecording()) return;
     if (st.openDropdownId == id && st.dropdown.IsOpen()) {
         st.dropdown.Close();
+        return;
+    }
+    if (id == st.lastClosedDropdownId && (GetTickCount64() - st.lastClosedDropdownTick) < 250ULL) {
+        st.lastClosedDropdownId = HitId::None;
         return;
     }
 
@@ -3863,12 +3931,21 @@ void OpenControlDropdown(UiState& st, HitId id) {
     st.openDropdownId = id;
     RequestRepaint(st);
     const RECT screenAnchor = DipRectToScreenRect(st.hwnd, anchor, st.dpi);
-    st.dropdown.Open(st.hwnd, st.renderer.Factory(), st.renderer.DWrite(), st.dpi,
-                     screenAnchor, std::move(items), sel, std::move(onSel),
-                     [&st]() {
-                         st.openDropdownId = HitId::None;
-                         RequestRepaint(st);
-                     });
+    const bool opened = st.dropdown.Open(
+        st.hwnd, st.renderer.Factory(), st.renderer.DWrite(), st.dpi,
+        screenAnchor, std::move(items), sel, std::move(onSel),
+        [&st, id]() {
+            st.lastClosedDropdownId = id;
+            st.lastClosedDropdownTick = GetTickCount64();
+            st.openDropdownId = HitId::None;
+            if (!st.shuttingDown.load(std::memory_order_acquire)) {
+                RequestRepaint(st);
+            }
+        });
+    if (!opened) {
+        st.openDropdownId = HitId::None;
+        RequestRepaint(st);
+    }
 }
 
 void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
@@ -3922,6 +3999,7 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             if (!rec) StartUpdateCheck(st, true);
             return;
         case HitId::MinBtn:
+            st.wasMinimized = true;
             StopLivePreview(st);
             ShowWindow(st.hwnd, SW_HIDE);
             return;
@@ -4111,9 +4189,10 @@ void InitializeUiState(UiState& st) {
 
     const int physW = DipToPx(static_cast<float>(st.logicalW), st.dpi);
     const int physH = DipToPx(static_cast<float>(st.logicalH), st.dpi);
-    st.clientW = physW;
-    st.clientH = physH;
-    SetWindowPos(st.hwnd, nullptr, 0, 0, physW, physH, SWP_NOMOVE | SWP_NOZORDER);
+    int initX = (GetSystemMetrics(SM_CXSCREEN) - physW) / 2;
+    int initY = (GetSystemMetrics(SM_CYSCREEN) - physH) / 2;
+    ClampPopupToWorkArea(initX, initY, physW, physH, nullptr);
+    SetWindowPos(st.hwnd, nullptr, initX, initY, physW, physH, SWP_NOZORDER | SWP_NOACTIVATE);
     st.usesDwmCorners = ApplyWindowRounding(st.hwnd, physW, physH, st.dpi);
 
     st.renderer.Initialize(st.hwnd, static_cast<uint32_t>(physW), static_cast<uint32_t>(physH), st.dpi);
@@ -4204,8 +4283,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 SetWindowPos(hwnd, nullptr, x, y, targetW, targetH, flags);
                 st->handlingDpiChange = false;
                 st->usesDwmCorners = ApplyWindowRounding(hwnd, targetW, targetH, st->dpi);
+                st->dropdown.Close();
                 st->renderer.Resize(static_cast<uint32_t>(targetW), static_cast<uint32_t>(targetH), st->dpi);
                 if (st->logoIconLarge) st->renderer.LoadAppLogoIcon(st->logoIconLarge);
+                ComputeLayout(*st);
                 RequestRepaint(*st);
             }
             return 0;
@@ -4256,6 +4337,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             }
             return HTCLIENT;
         }
+        case WM_ENTERSIZEMOVE: {
+            if (st) st->dropdown.Close();
+            return 0;
+        }
         case WM_EXITSIZEMOVE: {
             if (st) {
                 RECT cr{};
@@ -4281,7 +4366,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         }
         case WM_SETCURSOR: {
             if (st && LOWORD(lParam) == HTCLIENT) {
-                const bool interactive = (st->hoveredHit != HitId::None) || (st->hoveredClipAction != 0) || (st->draggingSlider != HitId::None);
+                const bool clipInteractive = (st->hoveredClipAction == 1) ||
+                                             ((st->hoveredClipAction == 2 || st->hoveredClipAction == 3) && !st->engine.IsRecording());
+                const bool interactive = IsHitInteractive(*st, st->hoveredHit) || clipInteractive || (st->draggingSlider != HitId::None);
                 SetCursor(LoadCursorW(nullptr, interactive ? IDC_HAND : IDC_ARROW));
                 return TRUE;
             }
@@ -4342,7 +4429,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 st->pressedHit = h;
                 st->pressedClipRow = cRow;
                 st->pressedClipAction = cAct;
-                if (h == HitId::QualSlider || h == HitId::SysVolSlider || h == HitId::MicVolSlider) {
+                if ((h == HitId::QualSlider || h == HitId::SysVolSlider || h == HitId::MicVolSlider) &&
+                    IsHitInteractive(*st, h)) {
                     st->draggingSlider = h;
                     SetCapture(hwnd);
                     UpdateSliderFromDipX(*st, h, dx);
@@ -4380,6 +4468,15 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 } else {
                     RequestRepaint(*st);
                 }
+            }
+            return 0;
+        }
+        case WM_CAPTURECHANGED: {
+            if (st && st->draggingSlider != HitId::None) {
+                st->draggingSlider = HitId::None;
+                st->pressedHit = HitId::None;
+                SaveAppSettings(st->settings);
+                RequestRepaint(*st);
             }
             return 0;
         }
@@ -4511,7 +4608,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         }
         case WM_SIZE: {
             if (st) {
+                st->dropdown.Close();
                 if (wParam == SIZE_MINIMIZED) {
+                    st->wasMinimized = true;
                     StopLivePreview(*st);
                     ShowWindow(hwnd, SW_HIDE);
                     return 0;
@@ -4519,8 +4618,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 const int cw = LOWORD(lParam);
                 const int ch = HIWORD(lParam);
                 if (cw > 0 && ch > 0) {
-                    st->clientW = cw;
-                    st->clientH = ch;
                     if (!st->handlingDpiChange) {
                         st->logicalW = std::clamp(static_cast<int>(std::lround(PxToDip(cw, st->dpi))),
                                                   static_cast<int>(kMinDipWidth), 1440);
@@ -4530,6 +4627,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     st->usesDwmCorners = ApplyWindowRounding(hwnd, cw, ch, st->dpi);
                     if (st->renderer.IsReady()) {
                         st->renderer.Resize(static_cast<uint32_t>(cw), static_cast<uint32_t>(ch), st->dpi);
+                        ComputeLayout(*st);
+                        if (st->wasMinimized && wParam == SIZE_RESTORED) {
+                            st->wasMinimized = false;
+                            RestartLivePreviewIfEnabled(*st);
+                        }
                         RequestRepaint(*st);
                     }
                 }
@@ -4553,6 +4655,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         }
         case kWmTrayIcon: {
             if (lParam == WM_LBUTTONUP || lParam == WM_LBUTTONDBLCLK) {
+                if (st) st->wasMinimized = false;
                 ShowWindow(hwnd, SW_RESTORE);
                 SetForegroundWindow(hwnd);
                 if (st) RestartLivePreviewIfEnabled(*st);

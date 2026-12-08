@@ -103,7 +103,6 @@ target_link_libraries(RecBai PRIVATE
     mmdevapi
     winmm
     dwmapi
-    uxtheme
     user32
     gdi32
     comctl32

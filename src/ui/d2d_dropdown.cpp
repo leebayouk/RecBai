@@ -33,11 +33,16 @@ void D2dDropdown::Close() {
         hwnd_ = nullptr;
         DestroyWindow(h);
     }
+    trackingLeave_ = false;
+    pressedIndex_ = -1;
+    hoveredIndex_ = -1;
     rt_.Reset();
     brush_.Reset();
     textFmt_.Reset();
     ellipsisSign_.Reset();
     items_.clear();
+    onSelect_ = nullptr;
+    onClose_ = nullptr;
 }
 
 void D2dDropdown::ClampScroll() noexcept {
@@ -124,7 +129,7 @@ void D2dDropdown::Paint() {
         }
 
         if (textFmt_ && dwriteFactory_) {
-            brush_->SetColor(isSel ? theme::kText : (isHov ? theme::kText : theme::kTextSec));
+            brush_->SetColor((isSel || isHov) ? theme::kText : theme::kTextSec);
             const D2D1_RECT_F txtRc{itemRc.left + 12.0f, itemRc.top, itemRc.right - 8.0f, itemRc.bottom};
             const auto& itemText = items_[static_cast<size_t>(idx)];
             Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
@@ -191,10 +196,27 @@ LRESULT CALLBACK D2dDropdown::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
         case WM_MOUSEMOVE: {
             if (self) {
+                if (!self->trackingLeave_) {
+                    TRACKMOUSEEVENT tme{};
+                    tme.cbSize = sizeof(tme);
+                    tme.dwFlags = TME_LEAVE;
+                    tme.hwndTrack = hwnd;
+                    if (TrackMouseEvent(&tme)) self->trackingLeave_ = true;
+                }
                 const float dipY = PxToDip(static_cast<short>(HIWORD(lParam)), self->dpi_);
                 const int idx = self->ItemIndexFromDipY(dipY);
                 if (idx != self->hoveredIndex_) {
                     self->hoveredIndex_ = idx;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+            return 0;
+        }
+        case WM_MOUSELEAVE: {
+            if (self) {
+                self->trackingLeave_ = false;
+                if (self->hoveredIndex_ != -1) {
+                    self->hoveredIndex_ = -1;
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
             }
@@ -209,13 +231,21 @@ LRESULT CALLBACK D2dDropdown::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             }
             return 0;
         }
+        case WM_LBUTTONDOWN: {
+            if (self) {
+                const float dipY = PxToDip(static_cast<short>(HIWORD(lParam)), self->dpi_);
+                self->pressedIndex_ = self->ItemIndexFromDipY(dipY);
+            }
+            return 0;
+        }
         case WM_LBUTTONUP: {
             if (self) {
                 const float dipY = PxToDip(static_cast<short>(HIWORD(lParam)), self->dpi_);
                 const int idx = self->ItemIndexFromDipY(dipY);
+                const int pressed = self->pressedIndex_;
                 auto selectCb = self->onSelect_;
                 self->Close();
-                if (idx >= 0 && selectCb) {
+                if (idx >= 0 && idx == pressed && selectCb) {
                     selectCb(idx);
                 }
             }
@@ -292,9 +322,12 @@ bool D2dDropdown::Open(HWND ownerHwnd,
     d2dFactory_ = d2dFactory;
     dwriteFactory_ = dwriteFactory;
     dpi_ = (dpi > 0) ? dpi : 96u;
+    usesDwmCorners_ = false;
+    trackingLeave_ = false;
     items_ = std::move(items);
     selectedIndex_ = std::clamp(selectedIndex, -1, static_cast<int>(items_.size()) - 1);
     hoveredIndex_ = selectedIndex_;
+    pressedIndex_ = -1;
     onSelect_ = std::move(onSelect);
     onClose_ = std::move(onClose);
 
@@ -353,6 +386,7 @@ bool D2dDropdown::Open(HWND ownerHwnd,
         InvalidateRect(hwnd_, nullptr, FALSE);
         return true;
     }
+    Close();
     return false;
 }
 

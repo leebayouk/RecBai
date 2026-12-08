@@ -44,7 +44,19 @@ void ForEachAdapter(Fn&& fn) {
 
 }  // namespace
 
+void D3DContext::Reset() noexcept {
+    winrtDevice_ = nullptr;
+    dxgiDevice_.Reset();
+    videoContext_.Reset();
+    videoDevice_.Reset();
+    context_.Reset();
+    device_.Reset();
+    adapter_.Reset();
+    info_ = {};
+}
+
 bool D3DContext::Initialize(uint32_t adapterIndex) {
+    Reset();
     Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
     HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
     if (FAILED(hr)) {

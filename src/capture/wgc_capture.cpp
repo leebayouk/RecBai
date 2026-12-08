@@ -2,6 +2,7 @@
 #include "util/clock.h"
 #include "util/logger.h"
 
+#include <objbase.h>
 #include <windows.graphics.capture.interop.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -113,8 +114,15 @@ bool WgcCapture::InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCur
             if (SupportsBorderless()) {
                 if (winrt::Windows::Foundation::Metadata::ApiInformation::IsMethodPresent(
                         L"Windows.Graphics.Capture.GraphicsCaptureAccess", L"RequestAccessAsync")) {
-                    (void)wgc::GraphicsCaptureAccess::RequestAccessAsync(
-                        wgc::GraphicsCaptureAccessKind::Borderless).get();
+                    APTTYPE aptType = APTTYPE_CURRENT;
+                    APTTYPEQUALIFIER aptQual = APTTYPEQUALIFIER_NONE;
+                    const bool isSta = SUCCEEDED(CoGetApartmentType(&aptType, &aptQual)) &&
+                                       (aptType == APTTYPE_STA || aptType == APTTYPE_MAINSTA);
+                    auto op = wgc::GraphicsCaptureAccess::RequestAccessAsync(
+                        wgc::GraphicsCaptureAccessKind::Borderless);
+                    if (!isSta) {
+                        (void)op.get();
+                    }
                 }
                 session_.IsBorderRequired(false);
             }
