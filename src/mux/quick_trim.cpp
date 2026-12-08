@@ -1,9 +1,14 @@
 #include "mux/quick_trim.h"
 #include "util/logger.h"
 
+#ifdef _WIN32
+#include <Windows.h>
+#endif
+
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -28,6 +33,47 @@ extern "C" {
 
 namespace fr {
 namespace {
+
+#ifdef _WIN32
+std::wstring Utf8ToWidePath(const std::string& utf8) {
+    if (utf8.empty()) return {};
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), needed);
+    return out;
+}
+
+void RemoveUtf8File(const std::string& utf8Path) noexcept {
+    const std::wstring w = Utf8ToWidePath(utf8Path);
+    if (!w.empty()) {
+        DeleteFileW(w.c_str());
+    }
+}
+
+uint64_t GetUtf8FileSize(const std::string& utf8Path) noexcept {
+    const std::wstring w = Utf8ToWidePath(utf8Path);
+    if (w.empty()) return 0;
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &fad)) {
+        return 0;
+    }
+    return (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | static_cast<uint64_t>(fad.nFileSizeLow);
+}
+#else
+void RemoveUtf8File(const std::string& path) noexcept {
+    std::remove(path.c_str());
+}
+
+uint64_t GetUtf8FileSize(const std::string& path) noexcept {
+    std::ifstream szCheck(path, std::ios::binary | std::ios::ate);
+    if (szCheck.is_open()) {
+        const auto pos = szCheck.tellg();
+        if (pos > 0) return static_cast<uint64_t>(pos);
+    }
+    return 0;
+}
+#endif
 
 bool EndsWithInsensitive(const std::string& s, const char* suffix) {
     const size_t suffixLen = std::strlen(suffix);
@@ -90,7 +136,7 @@ bool ConvertFrameToBgraScaled(const AVFrame* f,
         uint8_t* dstRow = outBgra.data() + static_cast<size_t>(dy) * static_cast<size_t>(outW) * 4u;
 
         if (isBgra) {
-            const uint8_t* srcRow = f->data[0] + static_cast<size_t>(sy) * static_cast<size_t>(f->linesize[0]);
+            const uint8_t* srcRow = f->data[0] + static_cast<ptrdiff_t>(sy) * static_cast<ptrdiff_t>(f->linesize[0]);
             for (int dx = 0; dx < outW; ++dx) {
                 const int sx = std::min(f->width - 1, (dx * f->width) / outW);
                 std::memcpy(dstRow + dx * 4, srcRow + sx * 4, 4);
@@ -99,10 +145,10 @@ bool ConvertFrameToBgraScaled(const AVFrame* f,
             continue;
         }
 
-        const uint8_t* yRow = f->data[0] + static_cast<size_t>(sy) * static_cast<size_t>(f->linesize[0]);
-        const uint8_t* uRow = f->data[1] + static_cast<size_t>(cy) * static_cast<size_t>(f->linesize[1]);
+        const uint8_t* yRow = f->data[0] + static_cast<ptrdiff_t>(sy) * static_cast<ptrdiff_t>(f->linesize[0]);
+        const uint8_t* uRow = f->data[1] + static_cast<ptrdiff_t>(cy) * static_cast<ptrdiff_t>(f->linesize[1]);
         const uint8_t* vRow = (isYuv420p || isYuv420p10)
-                                  ? (f->data[2] + static_cast<size_t>(cy) * static_cast<size_t>(f->linesize[2]))
+                                  ? (f->data[2] + static_cast<ptrdiff_t>(cy) * static_cast<ptrdiff_t>(f->linesize[2]))
                                   : nullptr;
 
         for (int dx = 0; dx < outW; ++dx) {
@@ -308,7 +354,7 @@ bool LosslessTrimVideo(const std::string& inputPath,
     if (ret < 0) {
         outError = "Failed to write output header (" + FfmpegErr(ret) + ").";
         cleanup();
-        std::remove(outputPath.c_str());
+        RemoveUtf8File(outputPath);
         return false;
     }
 
@@ -402,16 +448,12 @@ bool LosslessTrimVideo(const std::string& inputPath,
     cleanup();
 
     if (writtenPackets == 0) {
-        std::remove(outputPath.c_str());
+        RemoveUtf8File(outputPath);
         outError = "No keyframes found inside the selected trim range.";
         return false;
     }
 
-    std::ifstream szCheck(outputPath, std::ios::binary | std::ios::ate);
-    if (szCheck.is_open()) {
-        const auto pos = szCheck.tellg();
-        if (pos > 0) outBytes = static_cast<uint64_t>(pos);
-    }
+    outBytes = GetUtf8FileSize(outputPath);
 
     LogLine("INFO", "QuickTrim: Trimmed [%.2fs..%.2fs] -> %s (%llu bytes, %llu pkts).",
             startSec, endSec, outputPath.c_str(),
@@ -493,7 +535,7 @@ bool VideoFramePreviewer::Open(const std::string& inputPath) {
         Close();
         return false;
     }
-    dc->thread_count = 2;
+    dc->thread_count = 4;
     if (avcodec_open2(dc, decoder, nullptr) < 0) {
         Close();
         return false;
@@ -539,7 +581,7 @@ bool VideoFramePreviewer::DecodeFrameAt(double targetSec,
 
     bool gotAnyFrame = false;
     int decodedCount = 0;
-    constexpr int kMaxDecodeSteps = 200;
+    constexpr int kMaxDecodeSteps = 1000;
 
     while (av_read_frame(fc, p) >= 0) {
         if (p->stream_index != videoStreamIdx_) {

@@ -128,11 +128,18 @@ struct AudioTrackState {
         }
 
         frame = av_frame_alloc();
+        if (!frame) {
+            Cleanup();
+            return false;
+        }
         frame->nb_samples = ctx->frame_size > 0 ? ctx->frame_size : (usingOpus ? 960 : 1024);
         frame->format = ctx->sample_fmt;
         av_channel_layout_copy(&frame->ch_layout, &ctx->ch_layout);
         frame->sample_rate = ctx->sample_rate;
-        av_frame_get_buffer(frame, 0);
+        if (av_frame_get_buffer(frame, 0) < 0) {
+            Cleanup();
+            return false;
+        }
         fifo.resize(static_cast<size_t>(channels));
 
         LogLine("INFO", "AsyncWriter: Track '%s' (%s, %d Hz, %d ch, %u kbps) ready.",
@@ -345,12 +352,19 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             }
         }
 
+        AVPacket* avPkt = av_packet_alloc();
+        if (!avPkt) {
+            LogLine("ERROR", "AsyncWriter: av_packet_alloc failed.");
+            cleanup();
+            signalReady(false);
+            return;
+        }
+
         signalReady(true);
 
         bool headerWritten = false;
         int64_t firstPtsUs = -1;
         int64_t lastVideoDts = INT64_MIN;
-        AVPacket* avPkt = av_packet_alloc();
 
         auto writeHeaderWithPacket = [&](const EncodedPacket& firstPkt) -> bool {
             const std::vector<uint8_t> extra = ExtractAnnexBExtradata(firstPkt.data, config_.video.codec);
@@ -569,7 +583,5 @@ void AsyncWriter::AcquireAudioBuffer(std::vector<float>& outBuf) noexcept {
         outBuf.clear();
     }
 }
-
-
 
 }  // namespace fr

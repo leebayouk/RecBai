@@ -13,7 +13,6 @@
 #include <dwmapi.h>
 #include <mmsystem.h>
 #include <shellapi.h>
-#include <shlobj.h>
 #include <uxtheme.h>
 
 #include <algorithm>
@@ -198,6 +197,7 @@ struct UiState {
     std::condition_variable trimPreviewCv;
     bool trimPreviewStop = false;
     bool trimPreviewHasRequest = false;
+    bool trimPreviewFailed = false;
     double trimPreviewReqSec = 0.0;
     int trimPreviewMaxW = 456;
     int trimPreviewMaxH = 256;
@@ -394,6 +394,21 @@ constexpr int kIdWhatsNewCloseBtn = 203;
 
 void ShowWhatsNewWindow(UiState& st);
 
+void ClampPopupToWorkArea(int& x, int& y, int w, int h, HWND refHwnd) noexcept {
+    HMONITOR hMon = refHwnd ? MonitorFromWindow(refHwnd, MONITOR_DEFAULTTONEAREST)
+                            : MonitorFromPoint(POINT{x + w / 2, y + h / 2}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    RECT work{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    if (hMon && GetMonitorInfoW(hMon, &mi)) {
+        work = mi.rcWork;
+    }
+    const int maxX = std::max<int>(work.left, work.right - w);
+    const int maxY = std::max<int>(work.top, work.bottom - h);
+    x = std::clamp<int>(x, work.left, maxX);
+    y = std::clamp<int>(y, work.top, maxY);
+}
+
 LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto* st = reinterpret_cast<UiState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg) {
@@ -443,7 +458,7 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             break;
         }
         case WM_COMMAND: {
-            if (LOWORD(wParam) == kIdAboutCloseBtn && HIWORD(wParam) == BN_CLICKED) {
+            if ((LOWORD(wParam) == kIdAboutCloseBtn || LOWORD(wParam) == IDCANCEL) && HIWORD(wParam) == BN_CLICKED) {
                 DestroyWindow(hwnd);
                 return 0;
             }
@@ -616,8 +631,9 @@ void ShowAboutWindow(UiState& st) {
     const int ah = S(kAboutHeight, st.dpi);
     RECT pr{};
     GetWindowRect(st.hwnd, &pr);
-    const int x = pr.left + ((pr.right - pr.left) - aw) / 2;
-    const int y = pr.top + ((pr.bottom - pr.top) - ah) / 2;
+    int x = pr.left + ((pr.right - pr.left) - aw) / 2;
+    int y = pr.top + ((pr.bottom - pr.top) - ah) / 2;
+    ClampPopupToWorkArea(x, y, aw, ah, st.hwnd);
 
     st.aboutHwnd = CreateWindowExW(
         WS_EX_TOOLWINDOW, kAboutClass, L"About RecBai",
@@ -673,7 +689,8 @@ LRESULT CALLBACK WhatsNewWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             break;
         }
         case WM_COMMAND: {
-            if (LOWORD(wParam) == kIdWhatsNewCloseBtn && HIWORD(wParam) == BN_CLICKED) {
+            if ((LOWORD(wParam) == kIdWhatsNewCloseBtn || LOWORD(wParam) == IDCANCEL || LOWORD(wParam) == IDOK) &&
+                HIWORD(wParam) == BN_CLICKED) {
                 DestroyWindow(hwnd);
                 return 0;
             }
@@ -809,8 +826,9 @@ void ShowWhatsNewWindow(UiState& st) {
     }
     RECT pr{};
     GetWindowRect(st.hwnd, &pr);
-    const int x = pr.left + ((pr.right - pr.left) - ww) / 2;
-    const int y = pr.top + ((pr.bottom - pr.top) - wh) / 2;
+    int x = pr.left + ((pr.right - pr.left) - ww) / 2;
+    int y = pr.top + ((pr.bottom - pr.top) - wh) / 2;
+    ClampPopupToWorkArea(x, y, ww, wh, st.hwnd);
 
     st.whatsNewHwnd = CreateWindowExW(
         WS_EX_TOOLWINDOW, kWhatsNewClass, L"What's New in RecBai",
@@ -1110,6 +1128,7 @@ void StopTrimPreviewWorker(UiState& st) {
     {
         std::lock_guard<std::mutex> lock(st.trimPreviewMutex);
         st.trimPreviewStop = false;
+        st.trimPreviewFailed = false;
         st.trimPreviewBgra.clear();
         st.trimPreviewW = 0;
         st.trimPreviewH = 0;
@@ -1125,11 +1144,18 @@ void RequestTrimPreviewFrame(UiState& st, double sec) {
     st.trimPreviewCv.notify_one();
 }
 
-void StartTrimPreviewWorker(UiState& st, const std::wstring& srcPathW) {
+void StartTrimPreviewWorker(UiState& st, const std::wstring& srcPathW, HWND targetHwnd) {
     StopTrimPreviewWorker(st);
     const std::string srcUtf8 = WideToUtf8(srcPathW);
-    st.trimPreviewThread = std::thread([&st, srcUtf8]() {
+    st.trimPreviewThread = std::thread([&st, srcUtf8, targetHwnd]() {
         if (!st.trimPreviewer.Open(srcUtf8)) {
+            {
+                std::lock_guard<std::mutex> lock(st.trimPreviewMutex);
+                st.trimPreviewFailed = true;
+            }
+            if (targetHwnd && IsWindow(targetHwnd) && !st.shuttingDown.load(std::memory_order_acquire)) {
+                PostMessageW(targetHwnd, kWmTrimPreviewReady, 0, 0);
+            }
             return;
         }
         std::vector<uint8_t> localBgra;
@@ -1154,12 +1180,25 @@ void StartTrimPreviewWorker(UiState& st, const std::wstring& srcPathW) {
                 {
                     std::lock_guard<std::mutex> lock(st.trimPreviewMutex);
                     if (st.trimPreviewStop) break;
+                    st.trimPreviewFailed = false;
                     st.trimPreviewBgra.swap(localBgra);
                     st.trimPreviewW = fw;
                     st.trimPreviewH = fh;
                 }
-                if (st.trimHwnd && IsWindow(st.trimHwnd) && !st.shuttingDown.load(std::memory_order_acquire)) {
-                    PostMessageW(st.trimHwnd, kWmTrimPreviewReady, 0, 0);
+                if (targetHwnd && IsWindow(targetHwnd) && !st.shuttingDown.load(std::memory_order_acquire)) {
+                    PostMessageW(targetHwnd, kWmTrimPreviewReady, 0, 0);
+                }
+            } else {
+                bool needNotify = false;
+                {
+                    std::lock_guard<std::mutex> lock(st.trimPreviewMutex);
+                    if (st.trimPreviewBgra.empty() && !st.trimPreviewFailed) {
+                        st.trimPreviewFailed = true;
+                        needNotify = true;
+                    }
+                }
+                if (needNotify && targetHwnd && IsWindow(targetHwnd) && !st.shuttingDown.load(std::memory_order_acquire)) {
+                    PostMessageW(targetHwnd, kWmTrimPreviewReady, 0, 0);
                 }
             }
         }
@@ -1398,8 +1437,34 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                 }
                 return 0;
             }
-            if (id == kIdTrimCancelBtn && code == BN_CLICKED) {
+            if ((id == kIdTrimCancelBtn || id == IDCANCEL) && code == BN_CLICKED) {
                 DestroyWindow(hwnd);
+                return 0;
+            }
+            if (id == IDOK && code == BN_CLICKED) {
+                HWND focused = GetFocus();
+                if (focused == GetDlgItem(hwnd, kIdTrimStartEdit) || focused == GetDlgItem(hwnd, kIdTrimEndEdit)) {
+                    const int editId = GetDlgCtrlID(focused);
+                    wchar_t buf[64]{};
+                    GetWindowTextW(focused, buf, 64);
+                    double parsed = 0.0;
+                    if (ParseTimestampSec(buf, parsed)) {
+                        if (editId == kIdTrimStartEdit) {
+                            st->trimStartSec = std::clamp(parsed, 0.0, std::max(0.0, st->trimEndSec - 0.1));
+                            SyncTrimControlsFromTimes(hwnd, *st, true, false);
+                            RequestTrimPreviewFrame(*st, st->trimStartSec);
+                        } else {
+                            st->trimEndSec = std::clamp(parsed, std::min(st->trimDurationSec, st->trimStartSec + 0.1), st->trimDurationSec);
+                            SyncTrimControlsFromTimes(hwnd, *st, false, true);
+                            RequestTrimPreviewFrame(*st, st->trimEndSec);
+                        }
+                    } else {
+                        SyncTrimControlsFromTimes(hwnd, *st, editId == kIdTrimStartEdit, editId == kIdTrimEndEdit);
+                    }
+                    return 0;
+                }
+                SendMessageW(hwnd, WM_COMMAND, MAKEWPARAM(kIdTrimSaveBtn, BN_CLICKED),
+                             reinterpret_cast<LPARAM>(GetDlgItem(hwnd, kIdTrimSaveBtn)));
                 return 0;
             }
             if (id == kIdTrimDeleteBtn && code == BN_CLICKED) {
@@ -1414,7 +1479,7 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                     DestroyWindow(hwnd);
                 } else {
                     SetWindowTextW(GetDlgItem(hwnd, kIdTrimInfoLbl), L"Failed to delete file (it may be open in another app).");
-                    StartTrimPreviewWorker(*st, delPath);
+                    StartTrimPreviewWorker(*st, delPath, hwnd);
                     RequestTrimPreviewFrame(*st, st->trimStartSec);
                 }
                 return 0;
@@ -1626,7 +1691,8 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                 } else {
                     SelectObject(hdc, st->smallFont);
                     SetTextColor(hdc, kColMuted);
-                    DrawTextW(hdc, L"Loading video preview...", -1, &prevCard, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    const wchar_t* msgText = st->trimPreviewFailed ? L"Preview unavailable" : L"Loading video preview...";
+                    DrawTextW(hdc, msgText, -1, &prevCard, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                 }
             }
 
@@ -1705,6 +1771,7 @@ void ShowQuickTrimWindow(UiState& st, bool fromPostRecord = false) {
         }
     }
 
+    st.pendingPostRecordReview = false;
     const int tw = S(kTrimWidth, st.dpi);
     const int th = S(kTrimHeight, st.dpi);
     int x = (GetSystemMetrics(SM_CXSCREEN) - tw) / 2;
@@ -1715,6 +1782,7 @@ void ShowQuickTrimWindow(UiState& st, bool fromPostRecord = false) {
         x = pr.left + ((pr.right - pr.left) - tw) / 2;
         y = pr.top + ((pr.bottom - pr.top) - th) / 2;
     }
+    ClampPopupToWorkArea(x, y, tw, th, IsWindowVisible(st.hwnd) ? st.hwnd : nullptr);
 
     st.trimHwnd = CreateWindowExW(
         WS_EX_TOOLWINDOW, kTrimClass, L"Review & Trim",
@@ -1723,7 +1791,7 @@ void ShowQuickTrimWindow(UiState& st, bool fromPostRecord = false) {
         IsWindowVisible(st.hwnd) ? st.hwnd : nullptr, nullptr, hInst, &st);
     if (st.trimHwnd) {
         SetForegroundWindow(st.trimHwnd);
-        StartTrimPreviewWorker(st, st.trimSourcePath);
+        StartTrimPreviewWorker(st, st.trimSourcePath, st.trimHwnd);
         RequestTrimPreviewFrame(st, 0.0);
     }
 }
@@ -3355,8 +3423,6 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
         return sl;
     };
 
-
-
     st.logoBtn = makeOwnerButton(L"", 16, 10, 28, 28, kIdLogoBtn);
     st.gpuPillBtn = makeOwnerButton(L"Detecting GPU...", 178, 11, st.clientW - 322, 26, kIdGpuPillBtn);
     st.updateBtn = makeOwnerButton(L"Update", st.clientW - 136, 11, 56, 26, kIdUpdateBtn);
@@ -3474,7 +3540,7 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     st.minOnRecCheck = makeCheck(L"Hide on Record", 168, 478, 122, 22, kIdMinOnRecCheck, st.settings.minimizeOnRecord, true);
     st.showOverlayCheck = makeCheck(L"In-Game Status Overlay", 298, 478, 172, 22, kIdShowOverlayCheck, st.settings.showOverlay, true);
 
-    st.postRecPopupCheck = makeCheck(L"Review & Trim Popup After Recording", 28, 538, 280, 22, kIdPostRecPopupCheck, st.settings.postRecordPopup, true);
+    st.postRecPopupCheck = makeCheck(L"Review & Trim Popup After Recording", 28, 508, 280, 22, kIdPostRecPopupCheck, st.settings.postRecordPopup, true);
 
     st.outputDevLabel = makeLabel(L"Output:", 28, 538, 50, 24, 0, nullptr, true);
     st.sysDevCombo = makeCombo(80, 538, 156, 180, kIdSysDevCombo, true);
@@ -4198,7 +4264,15 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow, bool startMinimized) {
                 continue;
             }
         }
-        if (!IsDialogMessageW(hwnd, &msg)) {
+        HWND dialogTarget = hwnd;
+        HWND popups[] = {state.trimHwnd, state.whatsNewHwnd, state.aboutHwnd};
+        for (HWND pop : popups) {
+            if (pop && IsWindow(pop) && (msg.hwnd == pop || IsChild(pop, msg.hwnd))) {
+                dialogTarget = pop;
+                break;
+            }
+        }
+        if (!IsDialogMessageW(dialogTarget, &msg)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

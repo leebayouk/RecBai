@@ -25,6 +25,8 @@ public:
                              uint32_t srcHeight = 0,
                              bool cacheInputView = false);
 
+    void ClearInputViewCache() noexcept { inputViewCache_.clear(); }
+
 private:
     bool EnsureProcessor(uint32_t inWidth, uint32_t inHeight);
 

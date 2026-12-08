@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.59
+- Fixed `IDXGIKeyedMutex::AcquireSync` timeout handling (`!= S_OK`) and surface validation in Optimus shared-handle NVENC transfer.
+- Fixed Unicode filename size checks and cleanup in `LosslessTrimVideo` using UTF-16 Windows file APIs (`GetFileAttributesExW` / `DeleteFileW`).
+- Raised `VideoFramePreviewer` decode limit to 1000 frames with 4 decoder threads and signed `ptrdiff_t` row strides so high-FPS (120–165 FPS) videos scrub smoothly across 5-second GOPs.
+- Fixed DXGI Desktop Duplication self-conflict on `GameCaptureSource::SwitchToDxgi` and cleared cached `ColorConverter` input views on `AccessLost` recovery.
+- Added FFmpeg allocation null-checks in `AsyncWriter`, disk-write verification in `updater.cpp`, and a 2 MB startup size cap for `recbai.log`.
+- Added `Tab`/`Enter`/`Esc` keyboard navigation, preview failure fallback text, thread-safe HWND capture, and monitor work-area clamping for Review & Trim, About, and What's New popups.
+
 ## v1.0.58
 - Removed **Copy**, **Per-Game Auto-Profiles**, and **Save Game Profile** from the UI, Review & Trim popup, settings, and helper code, and tightened the More panel height.
 

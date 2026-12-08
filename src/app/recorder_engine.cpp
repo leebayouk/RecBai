@@ -370,6 +370,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             continue;
         }
         if (res == CaptureResult::AccessLost) {
+            converter.ClearInputViewCache();
             if (!capture->Recreate()) {
                 Sleep(50);
             }

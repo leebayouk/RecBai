@@ -509,14 +509,14 @@ ID3D11Texture2D* NvencEncoder::TransferSharedSlotToNv(ID3D11Texture2D* nv12Textu
         return nullptr;
     }
 
-    if (FAILED(sharedCaptureMutex_[uploadSlot]->AcquireSync(0, 100))) {
+    if (sharedCaptureMutex_[uploadSlot]->AcquireSync(0, 100) != S_OK) {
         return nullptr;
     }
     captureContext_->CopyResource(sharedCaptureTex_[uploadSlot].Get(), nv12Texture);
     captureContext_->Flush();
     sharedCaptureMutex_[uploadSlot]->ReleaseSync(1);
 
-    if (FAILED(sharedNvMutex_[uploadSlot]->AcquireSync(1, 100))) {
+    if (sharedNvMutex_[uploadSlot]->AcquireSync(1, 100) != S_OK) {
         return nullptr;
     }
     ownedNvContext_->CopyResource(nvUploadTex_[uploadSlot].Get(), sharedNvTex_[uploadSlot].Get());
@@ -527,7 +527,7 @@ ID3D11Texture2D* NvencEncoder::TransferSharedSlotToNv(ID3D11Texture2D* nv12Textu
 bool NvencEncoder::EnsureCrossGpuSurfaces(const D3D11_TEXTURE2D_DESC& srcDesc) {
     if (!captureDevice_ || !ownedNvDevice_) return false;
     const bool ready = usingSharedHandle_
-                           ? (sharedCaptureTex_[0] && sharedNvTex_[0] && nvUploadTex_[0] && nvUploadTex_[1])
+                           ? (sharedCaptureTex_[0] && sharedCaptureTex_[1] && sharedNvTex_[0] && sharedNvTex_[1] && nvUploadTex_[0] && nvUploadTex_[1])
                            : (captureStaging_[0] && captureStaging_[1] && nvStagingTex_ && nvUploadTex_[0] && nvUploadTex_[1]);
     if (ready &&
         stagingDesc_.Width == srcDesc.Width && stagingDesc_.Height == srcDesc.Height &&

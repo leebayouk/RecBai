@@ -1,10 +1,10 @@
 #include "app/updater.h"
 #include "app/version.h"
 
+#include <Windows.h>
 #include <winhttp.h>
 
 #include <algorithm>
-#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -322,6 +322,11 @@ bool DownloadAndInstallUpdate(const std::string& downloadUrl, std::string& outEr
         }
         out.write(reinterpret_cast<const char*>(zipBytes.data()),
                   static_cast<std::streamsize>(zipBytes.size()));
+        out.flush();
+        if (!out.good()) {
+            outError = "Failed to finish writing update archive (disk full?).";
+            return false;
+        }
     }
 
     wchar_t exePathBuf[MAX_PATH]{};
@@ -368,6 +373,11 @@ bool DownloadAndInstallUpdate(const std::string& downloadUrl, std::string& outEr
         ps.write(reinterpret_cast<const char*>(bom), 3);
         const std::string utf8Script = WideToUtf8(scriptW);
         ps.write(utf8Script.data(), static_cast<std::streamsize>(utf8Script.size()));
+        ps.flush();
+        if (!ps.good()) {
+            outError = "Failed to finish writing updater PowerShell script.";
+            return false;
+        }
     }
 
     std::wstring cmdLine = L"powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + psScriptPath + L"\"";
