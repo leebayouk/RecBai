@@ -23,7 +23,8 @@ struct AppSettings {
     int qualityPercent = 80;      // 10..100% quality slider (80% = sharp & small sweet spot)
 
     bool enableMic = false;
-    bool cleanMic = true;         // Built-in noise gate + gentle auto-leveler
+    int cleanMicMode = 2;         // 0 = Off, 1 = Light, 2 = Strong
+    int micBoostDb = 0;           // 0, 6, or 12 dB pre-boost
     int systemVolumePct = 100;    // 0..150%
     int micVolumePct = 100;       // 0..150%
 

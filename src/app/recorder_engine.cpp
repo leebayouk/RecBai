@@ -271,8 +271,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     if (config.enableMic) {
         const bool micOk = micAudio.Start(false, [&](AudioChunk&& chunk) {
             const AudioFormat mf = micAudio.Format();
-            if (config.cleanMic && mf.sampleRate > 0) {
-                mixer.ProcessCleanMic(chunk.samples, mf.sampleRate, mf.channels);
+            if ((config.cleanMicMode > 0 || config.micBoostDb > 0) && mf.sampleRate > 0) {
+                mixer.ProcessCleanMic(chunk.samples, mf.sampleRate, mf.channels, config.cleanMicMode, config.micBoostDb);
             }
             const float mg = micGain_.load(std::memory_order_relaxed);
             micPeak_.store(AudioMixer::ComputePeak(chunk.samples.data(), chunk.samples.size(), mg), std::memory_order_relaxed);
@@ -298,8 +298,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                 activeAudioFmt = mf;
             }
             micRunning.store(true, std::memory_order_release);
-            LogLine("INFO", "WASAPI Microphone started (%u Hz, %u ch, cleanMic=%d).",
-                    mf.sampleRate, mf.channels, config.cleanMic ? 1 : 0);
+            LogLine("INFO", "WASAPI Microphone started (%u Hz, %u ch, cleanMicMode=%d, boost=%+ddB).",
+                    mf.sampleRate, mf.channels, config.cleanMicMode, config.micBoostDb);
         } else {
             LogLine("WARN", "WASAPI Microphone failed to start.");
         }

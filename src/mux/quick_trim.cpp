@@ -625,4 +625,154 @@ bool VideoFramePreviewer::DecodeFrameAt(double targetSec,
 #endif
 }
 
+
+bool ExtractVideoThumbnailAndDuration(const std::string& inputPath,
+                                      int maxW,
+                                      int maxH,
+                                      std::vector<uint8_t>& outBgra,
+                                      int& outW,
+                                      int& outH,
+                                      double& outDurationSec) {
+    outW = 0;
+    outH = 0;
+    outBgra.clear();
+    outDurationSec = 0.0;
+    if (!ProbeVideoDurationSec(inputPath, outDurationSec)) {
+        return false;
+    }
+    VideoFramePreviewer previewer;
+    if (!previewer.Open(inputPath)) {
+        return false;
+    }
+    const double sampleSec = (outDurationSec > 2.0) ? std::min(1.5, outDurationSec * 0.12) : 0.0;
+    bool ok = previewer.DecodeFrameAt(sampleSec, maxW, maxH, outBgra, outW, outH);
+    if (!ok && sampleSec > 0.0) {
+        ok = previewer.DecodeFrameAt(0.0, maxW, maxH, outBgra, outW, outH);
+    }
+    previewer.Close();
+    return ok;
+}
+
+bool ExtractAudioWaveformPeaks(const std::string& inputPath,
+                               int numBins,
+                               std::vector<float>& outPeaks) {
+    outPeaks.clear();
+    if (inputPath.empty() || numBins <= 0) return false;
+#ifdef FR_ENABLE_FFMPEG
+    double durSec = 0.0;
+    if (!ProbeVideoDurationSec(inputPath, durSec) || durSec <= 0.05) {
+        return false;
+    }
+
+    AVFormatContext* fc = nullptr;
+    if (avformat_open_input(&fc, inputPath.c_str(), nullptr, nullptr) < 0 || !fc) {
+        return false;
+    }
+    AVCodecContext* dc = nullptr;
+    AVFrame* f = nullptr;
+    AVPacket* p = nullptr;
+    auto cleanup = [&]() {
+        if (p) av_packet_free(&p);
+        if (f) av_frame_free(&f);
+        if (dc) avcodec_free_context(&dc);
+        if (fc) avformat_close_input(&fc);
+    };
+
+    if (avformat_find_stream_info(fc, nullptr) < 0) {
+        cleanup();
+        return false;
+    }
+    const AVCodec* decoder = nullptr;
+    const int aIdx = av_find_best_stream(fc, AVMEDIA_TYPE_AUDIO, -1, -1, &decoder, 0);
+    if (aIdx < 0 || !decoder) {
+        cleanup();
+        return false;
+    }
+
+    dc = avcodec_alloc_context3(decoder);
+    if (!dc || avcodec_parameters_to_context(dc, fc->streams[aIdx]->codecpar) < 0) {
+        cleanup();
+        return false;
+    }
+    dc->thread_count = 2;
+    if (avcodec_open2(dc, decoder, nullptr) < 0) {
+        cleanup();
+        return false;
+    }
+
+    f = av_frame_alloc();
+    p = av_packet_alloc();
+    if (!f || !p) {
+        cleanup();
+        return false;
+    }
+
+    outPeaks.assign(static_cast<size_t>(numBins), 0.0f);
+    const AVStream* st = fc->streams[aIdx];
+    const double tb = av_q2d(st->time_base);
+    int packetsDecoded = 0;
+    constexpr int kMaxAudioPackets = 4000;
+
+    auto accumulateFrame = [&](const AVFrame* frame) {
+        const int64_t ts = (frame->best_effort_timestamp != AV_NOPTS_VALUE) ? frame->best_effort_timestamp : frame->pts;
+        const double sec = (ts != AV_NOPTS_VALUE) ? (static_cast<double>(ts) * tb) : 0.0;
+        const int bin = std::clamp(static_cast<int>((sec / durSec) * static_cast<double>(numBins)), 0, numBins - 1);
+        float peak = 0.0f;
+        const int nb = frame->nb_samples;
+        const int ch = std::max(1, frame->ch_layout.nb_channels);
+        const int step = std::max(1, nb / 32);
+
+        if (frame->format == AV_SAMPLE_FMT_FLTP && frame->data[0]) {
+            const auto* d0 = reinterpret_cast<const float*>(frame->data[0]);
+            for (int i = 0; i < nb; i += step) {
+                peak = std::max(peak, std::fabs(d0[i]));
+            }
+        } else if (frame->format == AV_SAMPLE_FMT_FLT && frame->data[0]) {
+            const auto* d0 = reinterpret_cast<const float*>(frame->data[0]);
+            for (int i = 0; i < nb * ch; i += step * ch) {
+                peak = std::max(peak, std::fabs(d0[i]));
+            }
+        } else if (frame->format == AV_SAMPLE_FMT_S16P && frame->data[0]) {
+            const auto* d0 = reinterpret_cast<const int16_t*>(frame->data[0]);
+            for (int i = 0; i < nb; i += step) {
+                peak = std::max(peak, std::fabs(static_cast<float>(d0[i]) / 32768.0f));
+            }
+        } else if (frame->format == AV_SAMPLE_FMT_S16 && frame->data[0]) {
+            const auto* d0 = reinterpret_cast<const int16_t*>(frame->data[0]);
+            for (int i = 0; i < nb * ch; i += step * ch) {
+                peak = std::max(peak, std::fabs(static_cast<float>(d0[i]) / 32768.0f));
+            }
+        }
+        outPeaks[static_cast<size_t>(bin)] = std::max(outPeaks[static_cast<size_t>(bin)], std::min(1.0f, peak));
+    };
+
+    while (av_read_frame(fc, p) >= 0 && packetsDecoded < kMaxAudioPackets) {
+        if (p->stream_index != aIdx) {
+            av_packet_unref(p);
+            continue;
+        }
+        ++packetsDecoded;
+        if (avcodec_send_packet(dc, p) >= 0) {
+            while (avcodec_receive_frame(dc, f) == 0) {
+                accumulateFrame(f);
+            }
+        }
+        av_packet_unref(p);
+    }
+
+    cleanup();
+    float maxPeak = 0.0f;
+    for (float v : outPeaks) maxPeak = std::max(maxPeak, v);
+    if (maxPeak > 0.02f) {
+        const float inv = 1.0f / maxPeak;
+        for (float& v : outPeaks) v = std::min(1.0f, v * inv);
+    }
+    return true;
+#else
+    (void)inputPath;
+    (void)numBins;
+    return false;
+#endif
+}
+
 }  // namespace fr

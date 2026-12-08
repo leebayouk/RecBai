@@ -48,4 +48,20 @@ private:
     int videoStreamIdx_ = -1;
 };
 
+
+// Decodes a representative 32-bit BGRA thumbnail (~10% into the clip) and probes duration in seconds.
+bool ExtractVideoThumbnailAndDuration(const std::string& inputPath,
+                                      int maxW,
+                                      int maxH,
+                                      std::vector<uint8_t>& outBgra,
+                                      int& outW,
+                                      int& outH,
+                                      double& outDurationSec);
+
+// Extracts normalized [0.0..1.0] audio amplitude peaks across `numBins` evenly spaced timeline buckets.
+// Returns false if the file has no audio stream or cannot be decoded.
+bool ExtractAudioWaveformPeaks(const std::string& inputPath,
+                               int numBins,
+                               std::vector<float>& outPeaks);
+
 }  // namespace fr

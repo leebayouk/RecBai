@@ -31,7 +31,8 @@ struct RecorderConfig {
 
     bool enableSystemAudio = true;
     bool enableMic = false;
-    bool cleanMic = true;
+    int cleanMicMode = 2;
+    int micBoostDb = 0;
     std::wstring sysAudioDeviceId;
     std::wstring micAudioDeviceId;
     uint32_t audioBitrateKbps = 96;

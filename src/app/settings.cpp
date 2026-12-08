@@ -80,7 +80,11 @@ AppSettings LoadAppSettings() {
     }
 
     s.enableMic = GetPrivateProfileIntW(kSec, L"EnableMic", 0, ini.c_str()) != 0;
-    s.cleanMic = GetPrivateProfileIntW(kSec, L"CleanMic", 1, ini.c_str()) != 0;
+    const int legacyClean = GetPrivateProfileIntW(kSec, L"CleanMic", 1, ini.c_str());
+    const int rawCleanMode = GetPrivateProfileIntW(kSec, L"CleanMicMode", -1, ini.c_str());
+    s.cleanMicMode = (rawCleanMode >= 0) ? std::clamp(rawCleanMode, 0, 2) : (legacyClean != 0 ? 2 : 0);
+    const int rawBoost = GetPrivateProfileIntW(kSec, L"MicBoostDb", 0, ini.c_str());
+    s.micBoostDb = (rawBoost >= 12) ? 12 : (rawBoost >= 6 ? 6 : 0);
     s.systemVolumePct = std::clamp<int>(GetPrivateProfileIntW(kSec, L"SystemVolumePct", 100, ini.c_str()), 0, 150);
     s.micVolumePct = std::clamp<int>(GetPrivateProfileIntW(kSec, L"MicVolumePct", 100, ini.c_str()), 0, 150);
 
@@ -154,7 +158,9 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"QualityPercent", s.qualityPercent, ini);
 
     WriteInt(kSec, L"EnableMic", s.enableMic ? 1 : 0, ini);
-    WriteInt(kSec, L"CleanMic", s.cleanMic ? 1 : 0, ini);
+    WriteInt(kSec, L"CleanMic", s.cleanMicMode > 0 ? 1 : 0, ini);
+    WriteInt(kSec, L"CleanMicMode", s.cleanMicMode, ini);
+    WriteInt(kSec, L"MicBoostDb", s.micBoostDb, ini);
     WriteInt(kSec, L"SystemVolumePct", s.systemVolumePct, ini);
     WriteInt(kSec, L"MicVolumePct", s.micVolumePct, ini);
 

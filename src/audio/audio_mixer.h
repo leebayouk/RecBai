@@ -100,26 +100,44 @@ public:
         }
     }
 
-    // Pure-C++ Clean Mic DSP: smooth noise gate (cuts fan hum / keyboard ticks)
-    // + gentle auto-leveler (AGC) with C1-continuous soft limiting. Called on mic capture thread.
-    void ProcessCleanMic(std::vector<float>& samples, uint32_t sampleRate, uint16_t channels) noexcept {
+    // Pure-C++ Clean Mic DSP: optional +6/+12 dB pre-boost + tunable noise gate
+    // (0=Off, 1=Light, 2=Strong) + gentle auto-leveler (AGC) with C1-continuous soft limiting.
+    void ProcessCleanMic(std::vector<float>& samples,
+                         uint32_t sampleRate,
+                         uint16_t channels,
+                         int mode = 2,
+                         int boostDb = 0) noexcept {
         if (samples.empty() || sampleRate == 0 || channels == 0) return;
+
+        const float preBoost = (boostDb >= 12) ? 3.98107f
+                             : (boostDb >= 6)  ? 1.99526f
+                                               : 1.0f;
+        if (mode <= 0) {
+            if (preBoost > 1.0f) {
+                for (float& s : samples) {
+                    s = SoftLimit(s * preBoost);
+                }
+            }
+            return;
+        }
 
         double sumSq = 0.0;
         for (float s : samples) {
-            sumSq += static_cast<double>(s) * static_cast<double>(s);
+            const float bs = s * preBoost;
+            sumSq += static_cast<double>(bs) * static_cast<double>(bs);
         }
         const float rms = static_cast<float>(std::sqrt(sumSq / static_cast<double>(samples.size())));
         const uint32_t frameCount = static_cast<uint32_t>(samples.size() / channels);
 
-        constexpr float kOpenThresh = 0.014f;   // ~ -37 dBFS (voice opens gate)
-        constexpr float kCloseThresh = 0.007f;  // ~ -43 dBFS (hysteresis prevents chatter)
-        const uint32_t holdLimit = sampleRate / 5u;  // 200 ms hold so word tails stay intact
+        const bool light = (mode == 1);
+        const float openThresh = light ? 0.008f : 0.015f;   // Light: -42 dBFS, Strong: -36 dBFS
+        const float closeThresh = light ? 0.004f : 0.008f;  // Hysteresis prevents chatter
+        const uint32_t holdLimit = light ? ((sampleRate * 7u) / 25u) : (sampleRate / 5u);
 
-        if (rms >= kOpenThresh) {
+        if (rms >= openThresh) {
             micGateOpen_ = true;
             micHoldRemaining_ = holdLimit;
-        } else if (rms < kCloseThresh) {
+        } else if (rms < closeThresh) {
             if (micHoldRemaining_ > frameCount) {
                 micHoldRemaining_ -= frameCount;
             } else {
@@ -128,16 +146,17 @@ public:
             }
         }
 
-        const float targetGate = micGateOpen_ ? 1.0f : 0.0f;
-        const float gateCoeff = micGateOpen_ ? 0.45f : 0.12f;
+        const float targetGate = micGateOpen_ ? 1.0f : (light ? 0.05f : 0.0f);
+        const float gateCoeff = micGateOpen_ ? 0.45f : (light ? 0.10f : 0.14f);
         micGateGain_ += (targetGate - micGateGain_) * gateCoeff;
 
-        if (micGateOpen_ && rms > 0.015f) {
-            const float desiredGain = std::clamp(0.24f / rms, 0.55f, 2.4f);
+        if (micGateOpen_ && rms > openThresh) {
+            const float maxAgc = light ? 1.8f : 2.4f;
+            const float desiredGain = std::clamp(0.24f / rms, 0.55f, maxAgc);
             micAgcGain_ += (desiredGain - micAgcGain_) * 0.08f;
         }
 
-        const float totalGain = micGateGain_ * micAgcGain_;
+        const float totalGain = preBoost * micGateGain_ * micAgcGain_;
         for (float& s : samples) {
             s = SoftLimit(s * totalGain);
         }

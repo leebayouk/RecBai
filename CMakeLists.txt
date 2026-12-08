@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(RecBai VERSION 2.0.0 LANGUAGES CXX)
+project(RecBai VERSION 2.1.0 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "RecBai targets Windows 10/11 (MSVC x64) with Direct3D 11, DXGI, and Windows.Graphics.Capture.")
@@ -31,6 +31,13 @@ add_executable(RecBai WIN32
     src/ui/d2d_renderer.cpp
     src/ui/d2d_dropdown.h
     src/ui/d2d_dropdown.cpp
+    src/ui/ui_utils.h
+    src/ui/status_overlay.h
+    src/ui/status_overlay.cpp
+    src/ui/info_dialogs.h
+    src/ui/info_dialogs.cpp
+    src/ui/trim_studio.h
+    src/ui/trim_studio.cpp
     src/app/RecBai.manifest
     src/app/RecBai.rc
     src/gpu/d3d_context.h
@@ -106,7 +113,6 @@ target_link_libraries(RecBai PRIVATE
     user32
     gdi32
     comctl32
-    comdlg32
     shell32
     advapi32
     ole32

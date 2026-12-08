@@ -2,6 +2,8 @@
 #include "ui/d2d_renderer.h"
 #include "util/logger.h"
 
+#include <d3d11_1.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -147,7 +149,7 @@ bool D2dRenderer::CreateTextFormats() {
         !makeFmt(11.5f, DWRITE_FONT_WEIGHT_NORMAL, fmtSmall_) ||
         !makeFmt(11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, fmtSmallBold_) ||
         !makeFmt(10.5f, DWRITE_FONT_WEIGHT_NORMAL, fmtCaption_) ||
-        !makeFmt(22.0f, DWRITE_FONT_WEIGHT_BOLD, fmtTimer_) ||
+        !makeFmt(16.5f, DWRITE_FONT_WEIGHT_BOLD, fmtTimer_) ||
         !makeFmt(13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, fmtButtonBold_)) {
         return false;
     }
@@ -328,6 +330,53 @@ void D2dRenderer::DrawLogo(const D2D1_RECT_F& destRect) {
     d2dCtx_->DrawBitmap(logoBitmap_.Get(), &destRect, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
 }
 
+bool D2dRenderer::EnsurePreviewTarget(uint32_t w, uint32_t h) {
+    if (!d2dCtx_ || !uiGpu_.Device() || w == 0 || h == 0) return false;
+    if (previewTex_ && previewBitmap_ && previewTexW_ == w && previewTexH_ == h) {
+        return true;
+    }
+    ClearPreviewFrame();
+
+    D3D11_TEXTURE2D_DESC dstDesc{};
+    dstDesc.Width = w;
+    dstDesc.Height = h;
+    dstDesc.MipLevels = 1;
+    dstDesc.ArraySize = 1;
+    dstDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    dstDesc.SampleDesc.Count = 1;
+    dstDesc.Usage = D3D11_USAGE_DEFAULT;
+    dstDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+    if (FAILED(uiGpu_.Device()->CreateTexture2D(&dstDesc, nullptr, &previewTex_)) || !previewTex_) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IDXGISurface> surf;
+    if (FAILED(previewTex_.As(&surf)) || !surf) {
+        ClearPreviewFrame();
+        return false;
+    }
+    D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_NONE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
+    if (FAILED(d2dCtx_->CreateBitmapFromDxgiSurface(surf.Get(), &bp, &previewBitmap_)) || !previewBitmap_) {
+        ClearPreviewFrame();
+        return false;
+    }
+    previewTexW_ = w;
+    previewTexH_ = h;
+    return true;
+}
+
+void D2dRenderer::ResetCrossGpuPreview() noexcept {
+    crossSharedReady_ = false;
+    crossSrcDevice_ = nullptr;
+    crossDstMutex_.Reset();
+    crossDstSharedTex_.Reset();
+    crossSrcMutex_.Reset();
+    crossSrcSharedTex_.Reset();
+    crossSrcStaging_.Reset();
+}
+
 bool D2dRenderer::UpdatePreviewFrame(ID3D11Texture2D* srcBgraTex, uint32_t cropW, uint32_t cropH) {
     if (!srcBgraTex || !d2dCtx_ || !uiGpu_.Device() || !uiGpu_.ImmediateContext()) {
         return false;
@@ -337,37 +386,8 @@ bool D2dRenderer::UpdatePreviewFrame(ID3D11Texture2D* srcBgraTex, uint32_t cropW
     if (srcDesc.Width == 0 || srcDesc.Height == 0 || srcDesc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
         return false;
     }
-
-    if (!previewTex_ || !previewBitmap_ || previewTexW_ != srcDesc.Width || previewTexH_ != srcDesc.Height) {
-        ClearPreviewFrame();
-
-        D3D11_TEXTURE2D_DESC dstDesc{};
-        dstDesc.Width = srcDesc.Width;
-        dstDesc.Height = srcDesc.Height;
-        dstDesc.MipLevels = 1;
-        dstDesc.ArraySize = 1;
-        dstDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        dstDesc.SampleDesc.Count = 1;
-        dstDesc.Usage = D3D11_USAGE_DEFAULT;
-        dstDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-
-        if (FAILED(uiGpu_.Device()->CreateTexture2D(&dstDesc, nullptr, &previewTex_)) || !previewTex_) {
-            return false;
-        }
-        Microsoft::WRL::ComPtr<IDXGISurface> surf;
-        if (FAILED(previewTex_.As(&surf)) || !surf) {
-            ClearPreviewFrame();
-            return false;
-        }
-        D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
-            D2D1_BITMAP_OPTIONS_NONE,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
-        if (FAILED(d2dCtx_->CreateBitmapFromDxgiSurface(surf.Get(), &bp, &previewBitmap_)) || !previewBitmap_) {
-            ClearPreviewFrame();
-            return false;
-        }
-        previewTexW_ = srcDesc.Width;
-        previewTexH_ = srcDesc.Height;
+    if (!EnsurePreviewTarget(srcDesc.Width, srcDesc.Height)) {
+        return false;
     }
 
     uiGpu_.ImmediateContext()->CopyResource(previewTex_.Get(), srcBgraTex);
@@ -376,13 +396,150 @@ bool D2dRenderer::UpdatePreviewFrame(ID3D11Texture2D* srcBgraTex, uint32_t cropW
     return true;
 }
 
+bool D2dRenderer::UpdatePreviewFrameCrossGpu(ID3D11Device* srcDevice,
+                                             ID3D11DeviceContext* srcCtx,
+                                             ID3D11Texture2D* srcBgraTex,
+                                             uint32_t cropW,
+                                             uint32_t cropH) {
+    if (!srcDevice || !srcCtx || !srcBgraTex || !d2dCtx_ || !uiGpu_.Device() || !uiGpu_.ImmediateContext()) {
+        return false;
+    }
+    D3D11_TEXTURE2D_DESC srcDesc{};
+    srcBgraTex->GetDesc(&srcDesc);
+    if (srcDesc.Width == 0 || srcDesc.Height == 0 || srcDesc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
+        return false;
+    }
+    if (crossSrcDevice_ != srcDevice || previewTexW_ != srcDesc.Width || previewTexH_ != srcDesc.Height) {
+        ResetCrossGpuPreview();
+    }
+    if (!EnsurePreviewTarget(srcDesc.Width, srcDesc.Height)) {
+        return false;
+    }
+
+    if (crossSrcDevice_ != srcDevice) {
+        crossSrcDevice_ = srcDevice;
+        Microsoft::WRL::ComPtr<ID3D11Device1> dstDev1;
+        if (SUCCEEDED(uiGpu_.Device()->QueryInterface(IID_PPV_ARGS(&dstDev1))) && dstDev1) {
+            D3D11_TEXTURE2D_DESC shDesc{};
+            shDesc.Width = srcDesc.Width;
+            shDesc.Height = srcDesc.Height;
+            shDesc.MipLevels = 1;
+            shDesc.ArraySize = 1;
+            shDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            shDesc.SampleDesc.Count = 1;
+            shDesc.Usage = D3D11_USAGE_DEFAULT;
+            shDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            shDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+
+            Microsoft::WRL::ComPtr<IDXGIResource1> dxgiRes;
+            HANDLE sharedHandle = nullptr;
+            if (SUCCEEDED(srcDevice->CreateTexture2D(&shDesc, nullptr, &crossSrcSharedTex_)) && crossSrcSharedTex_ &&
+                SUCCEEDED(crossSrcSharedTex_.As(&crossSrcMutex_)) && crossSrcMutex_ &&
+                SUCCEEDED(crossSrcSharedTex_.As(&dxgiRes)) && dxgiRes &&
+                SUCCEEDED(dxgiRes->CreateSharedHandle(
+                    nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &sharedHandle)) &&
+                sharedHandle) {
+                const HRESULT openHr = dstDev1->OpenSharedResource1(sharedHandle, IID_PPV_ARGS(&crossDstSharedTex_));
+                CloseHandle(sharedHandle);
+                if (SUCCEEDED(openHr) && crossDstSharedTex_ &&
+                    SUCCEEDED(crossDstSharedTex_.As(&crossDstMutex_)) && crossDstMutex_) {
+                    crossSharedReady_ = true;
+                }
+            }
+            if (!crossSharedReady_) {
+                crossDstMutex_.Reset();
+                crossDstSharedTex_.Reset();
+                crossSrcMutex_.Reset();
+                crossSrcSharedTex_.Reset();
+            }
+        }
+    }
+
+    if (crossSharedReady_ && crossSrcSharedTex_ && crossSrcMutex_ && crossDstSharedTex_ && crossDstMutex_) {
+        if (crossSrcMutex_->AcquireSync(0, 50) == S_OK) {
+            srcCtx->CopyResource(crossSrcSharedTex_.Get(), srcBgraTex);
+            srcCtx->Flush();
+            crossSrcMutex_->ReleaseSync(1);
+            if (crossDstMutex_->AcquireSync(1, 50) == S_OK) {
+                uiGpu_.ImmediateContext()->CopyResource(previewTex_.Get(), crossDstSharedTex_.Get());
+                crossDstMutex_->ReleaseSync(0);
+                previewCropW_ = (cropW > 0) ? std::min(cropW, previewTexW_) : previewTexW_;
+                previewCropH_ = (cropH > 0) ? std::min(cropH, previewTexH_) : previewTexH_;
+                return true;
+            }
+        }
+        crossSharedReady_ = false;
+    }
+
+    // Staging fallback for drivers that do not support cross-adapter keyed mutexes
+    if (!crossSrcStaging_) {
+        D3D11_TEXTURE2D_DESC stDesc = srcDesc;
+        stDesc.Usage = D3D11_USAGE_STAGING;
+        stDesc.BindFlags = 0;
+        stDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        stDesc.MiscFlags = 0;
+        if (FAILED(srcDevice->CreateTexture2D(&stDesc, nullptr, &crossSrcStaging_)) || !crossSrcStaging_) {
+            return false;
+        }
+    }
+    srcCtx->CopyResource(crossSrcStaging_.Get(), srcBgraTex);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(srcCtx->Map(crossSrcStaging_.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+        return false;
+    }
+    uiGpu_.ImmediateContext()->UpdateSubresource(previewTex_.Get(), 0, nullptr, mapped.pData, mapped.RowPitch, 0);
+    srcCtx->Unmap(crossSrcStaging_.Get(), 0);
+    previewCropW_ = (cropW > 0) ? std::min(cropW, previewTexW_) : previewTexW_;
+    previewCropH_ = (cropH > 0) ? std::min(cropH, previewTexH_) : previewTexH_;
+    return true;
+}
+
 void D2dRenderer::ClearPreviewFrame() noexcept {
+    ResetCrossGpuPreview();
     previewBitmap_.Reset();
     previewTex_.Reset();
     previewTexW_ = 0;
     previewTexH_ = 0;
     previewCropW_ = 0;
     previewCropH_ = 0;
+}
+
+Microsoft::WRL::ComPtr<ID2D1Bitmap1> D2dRenderer::CreateBitmapFromBgra(const uint8_t* bgra, uint32_t w, uint32_t h) {
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> bmp;
+    if (!d2dCtx_ || !bgra || w == 0 || h == 0) return bmp;
+    D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_NONE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
+    d2dCtx_->CreateBitmap(D2D1::SizeU(w, h), bgra, w * 4u, &bp, &bmp);
+    return bmp;
+}
+
+void D2dRenderer::DrawClipThumbnail(ID2D1Bitmap1* bmp, const D2D1_RECT_F& destRect, float radius) {
+    if (!d2dCtx_ || !bmp) return;
+    const D2D1_SIZE_F sz = bmp->GetSize();
+    if (sz.width <= 0.0f || sz.height <= 0.0f) return;
+
+    const float boxW = destRect.right - destRect.left;
+    const float boxH = destRect.bottom - destRect.top;
+    if (boxW <= 1.0f || boxH <= 1.0f) return;
+
+    const float scale = std::min(boxW / sz.width, boxH / sz.height);
+    const float drawW = sz.width * scale;
+    const float drawH = sz.height * scale;
+    const float x = destRect.left + (boxW - drawW) * 0.5f;
+    const float y = destRect.top + (boxH - drawH) * 0.5f;
+    const D2D1_RECT_F dstRc = D2D1::RectF(x, y, x + drawW, y + drawH);
+
+    Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> geom;
+    if (d2dFactory_ && radius > 0.0f &&
+        SUCCEEDED(d2dFactory_->CreateRoundedRectangleGeometry(D2D1::RoundedRect(destRect, radius, radius), &geom)) &&
+        geom) {
+        d2dCtx_->PushLayer(D2D1::LayerParameters1(destRect, geom.Get()), nullptr);
+        d2dCtx_->DrawBitmap(bmp, &dstRc, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
+        d2dCtx_->PopLayer();
+    } else {
+        d2dCtx_->DrawBitmap(bmp, &dstRc, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
+    }
 }
 
 void D2dRenderer::DrawPreviewFrame(const D2D1_RECT_F& destRect, float cornerRadius) {
@@ -457,6 +614,11 @@ void D2dRenderer::StrokeRoundRect(const D2D1_RECT_F& rc, float radius, const D2D
 void D2dRenderer::DrawCard(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& fill, const D2D1_COLOR_F& border) {
     FillRoundRect(rc, radius, fill);
     StrokeRoundRect(rc, radius, border, 1.0f);
+}
+
+void D2dRenderer::DrawFocusRing(const D2D1_RECT_F& rc, float radius) {
+    const D2D1_RECT_F out{rc.left - 1.5f, rc.top - 1.5f, rc.right + 1.5f, rc.bottom + 1.5f};
+    StrokeRoundRect(out, radius + 1.5f, theme::kAccentBlueHi, 1.6f);
 }
 
 void D2dRenderer::DrawButton(const D2D1_RECT_F& rc,
@@ -727,6 +889,15 @@ void D2dRenderer::DrawIcon(VectorIcon icon, const D2D1_RECT_F& rc, const D2D1_CO
         case VectorIcon::Close: {
             d2dCtx_->DrawLine(D2D1::Point2F(cx - 4.0f, cy - 4.0f), D2D1::Point2F(cx + 4.0f, cy + 4.0f), brush_.Get(), strokeWidth);
             d2dCtx_->DrawLine(D2D1::Point2F(cx + 4.0f, cy - 4.0f), D2D1::Point2F(cx - 4.0f, cy + 4.0f), brush_.Get(), strokeWidth);
+            break;
+        }
+        case VectorIcon::Search: {
+            const float r = std::min(w, h) * 0.30f;
+            const float sx = cx - 1.5f;
+            const float sy = cy - 1.5f;
+            d2dCtx_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(sx, sy), r, r), brush_.Get(), strokeWidth);
+            d2dCtx_->DrawLine(D2D1::Point2F(sx + r * 0.72f, sy + r * 0.72f),
+                              D2D1::Point2F(rc.right - 1.5f, rc.bottom - 1.5f), brush_.Get(), strokeWidth);
             break;
         }
     }

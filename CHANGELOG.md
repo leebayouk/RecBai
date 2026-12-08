@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.1.0
+- **Native Direct2D Review & Trim Studio (`src/ui/trim_studio.h/.cpp`):** Replaced legacy Win32/GDI trim controls with a pure Direct2D studio featuring a dual-thumb Start/End range timeline, async FFmpeg audio amplitude waveform bars, 15 FPS in-window playback, and inline Direct2D Name/Start/End editing.
+- **Direct2D Info Dialogs & Modular UI (`src/ui/info_dialogs.h/.cpp`, `src/ui/status_overlay.h/.cpp`, `src/ui/ui_utils.h`):** Upgraded About and What's New to Direct2D and split the UI into focused modules.
+- **Clips Library Thumbnails, Durations & Search:** Added an async background thumbnail/duration worker (`ExtractVideoThumbnailAndDuration`), 16:9 Direct2D thumbnails with duration badges, and a live search filter bar.
+- **Cross-GPU Multi-Monitor Live Preview:** Added `IDXGIKeyedMutex` shared-handle cross-adapter transfer (with CPU staging fallback) so 15 FPS Live Confidence Preview works on displays attached to secondary GPUs.
+- **True Folder Picker:** Switched output directory selection to `IFileOpenDialog` (`FOS_PICKFOLDERS`).
+- **Tunable Clean Mic & Mic Boost:** Added 3-step Clean Mic modes (`Off`, `Light`, `Strong`) and `+0 / +6 / +12 dB` mic pre-boost in `AudioMixer`, `RecorderEngine`, and the Audio Mixer card.
+- **Keyboard Navigation & Shortcuts:** Added `Ctrl+1/2/3` tab switching, `Tab`/`Shift+Tab` Fluent focus rings, `Space`/`Enter` activation, and `Left`/`Right` arrow slider stepping.
+
 ## v2.0.0
 - Rebuilt the main interface using **Pure Win32 + Direct2D 1.1 / Direct3D 11 + DirectWrite** (`src/ui/d2d_renderer.h/.cpp` and `src/ui/d2d_dropdown.h/.cpp`) with DXGI flip-model presentation, Fluent Dark Mica Alt styling, vector icons, smooth GPU sliders, segmented LED VU meters, and borderless Direct2D dropdowns.
 - Added a **Left Navigation Sidebar** with dedicated **Record**, **Clips Library** (Play, Trim, Delete, live folder refresh), and **Settings** tabs plus live drive free-space monitoring.

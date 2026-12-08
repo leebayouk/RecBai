@@ -1,0 +1,320 @@
+#pragma once
+
+#include <Windows.h>
+#include <dwmapi.h>
+#include <mmsystem.h>
+#include <shobjidl.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cwchar>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace fr::ui {
+
+constexpr int kWindowRadiusDip = 14;
+constexpr COLORREF kColCardBorder = RGB(42, 50, 68);
+constexpr COLORREF kColAccentRed = RGB(225, 29, 72);
+constexpr COLORREF kColPausedAmber = RGB(251, 191, 36);
+constexpr COLORREF kColText = RGB(241, 245, 249);
+
+inline int S(int px, UINT dpi) noexcept {
+    return MulDiv(px, static_cast<int>(dpi > 0 ? dpi : 96u), 96);
+}
+
+inline int DipToPx(float dip, UINT dpi) noexcept {
+    return static_cast<int>(std::lround(dip * static_cast<float>(dpi > 0 ? dpi : 96u) / 96.0f));
+}
+
+inline float PxToDip(int px, UINT dpi) noexcept {
+    return static_cast<float>(px) * 96.0f / static_cast<float>(dpi > 0 ? dpi : 96u);
+}
+
+inline std::string WideToUtf8(const std::wstring& w) {
+    if (w.empty()) return {};
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
+                                           nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string out(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
+                        out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
+inline std::wstring Utf8ToWide(const std::string& s) {
+    if (s.empty()) return {};
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), needed);
+    return out;
+}
+
+inline bool EndsWithInsensitiveW(const std::wstring& s, const wchar_t* suffix) {
+    const size_t len = std::wcslen(suffix);
+    if (s.size() < len) return false;
+    return _wcsicmp(s.c_str() + (s.size() - len), suffix) == 0;
+}
+
+inline bool ApplyWindowRounding(HWND hwnd, int width, int height, UINT dpi = 96) {
+    constexpr DWORD kDwmwaWindowCornerPreference = 33;
+    constexpr DWORD kDwmwaBorderColor = 34;
+    constexpr int kDwmwcpRound = 2;
+    if (SUCCEEDED(DwmSetWindowAttribute(hwnd, kDwmwaWindowCornerPreference, &kDwmwcpRound, sizeof(kDwmwcpRound)))) {
+        const COLORREF borderCol = kColCardBorder;
+        DwmSetWindowAttribute(hwnd, kDwmwaBorderColor, &borderCol, sizeof(borderCol));
+        return true;
+    }
+    const int rad = S(kWindowRadiusDip, dpi);
+    HRGN rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, rad, rad);
+    if (rgn) SetWindowRgn(hwnd, rgn, TRUE);
+    return false;
+}
+
+inline void ApplyDarkTitleBarAndMica(HWND hwnd) {
+    constexpr DWORD kDwmwaUseImmersiveDarkMode = 20;
+    constexpr DWORD kDwmwaUseImmersiveDarkModeLegacy = 19;
+    const BOOL dark = TRUE;
+    if (FAILED(DwmSetWindowAttribute(hwnd, kDwmwaUseImmersiveDarkMode, &dark, sizeof(dark)))) {
+        DwmSetWindowAttribute(hwnd, kDwmwaUseImmersiveDarkModeLegacy, &dark, sizeof(dark));
+    }
+    constexpr DWORD kDwmwaBorderColor = 34;
+    const COLORREF borderCol = kColCardBorder;
+    DwmSetWindowAttribute(hwnd, kDwmwaBorderColor, &borderCol, sizeof(borderCol));
+    constexpr DWORD kDwmwaSystemBackdropType = 38;
+    constexpr int kDwmSbtTabbed = 4;
+    constexpr int kDwmSbtMainWindowMica = 2;
+    if (FAILED(DwmSetWindowAttribute(hwnd, kDwmwaSystemBackdropType, &kDwmSbtTabbed, sizeof(kDwmSbtTabbed)))) {
+        DwmSetWindowAttribute(hwnd, kDwmwaSystemBackdropType, &kDwmSbtMainWindowMica, sizeof(kDwmSbtMainWindowMica));
+    }
+}
+
+inline void ClampPopupToWorkArea(int& x, int& y, int w, int h, HWND refHwnd) noexcept {
+    HMONITOR hMon = refHwnd ? MonitorFromWindow(refHwnd, MONITOR_DEFAULTTONEAREST)
+                            : MonitorFromPoint(POINT{x + w / 2, y + h / 2}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    RECT work{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    if (hMon && GetMonitorInfoW(hMon, &mi)) {
+        work = mi.rcWork;
+    }
+    const int maxX = std::max<int>(work.left, work.right - w);
+    const int maxY = std::max<int>(work.top, work.bottom - h);
+    x = std::clamp<int>(x, work.left, maxX);
+    y = std::clamp<int>(y, work.top, maxY);
+}
+
+inline std::wstring FormatSecondsTenth(double sec) {
+    if (sec < 0.0) sec = 0.0;
+    const int totalTenths = static_cast<int>(std::lround(sec * 10.0));
+    const int hrs = totalTenths / 36000;
+    const int mins = (totalTenths % 36000) / 600;
+    const int secs = (totalTenths % 600) / 10;
+    const int tenths = totalTenths % 10;
+    wchar_t buf[32]{};
+    if (hrs > 0) std::swprintf(buf, 32, L"%d:%02d:%02d.%d", hrs, mins, secs, tenths);
+    else std::swprintf(buf, 32, L"%02d:%02d.%d", mins, secs, tenths);
+    return buf;
+}
+
+inline std::wstring FormatDurationBadge(double sec) {
+    if (sec <= 0.0) return L"";
+    const int total = static_cast<int>(std::lround(sec));
+    const int hrs = total / 3600;
+    const int mins = (total % 3600) / 60;
+    const int secs = total % 60;
+    wchar_t buf[32]{};
+    if (hrs > 0) std::swprintf(buf, 32, L"%d:%02d:%02d", hrs, mins, secs);
+    else std::swprintf(buf, 32, L"%02d:%02d", mins, secs);
+    return buf;
+}
+
+inline bool ParseTimestampSec(const std::wstring& raw, double& outSec) {
+    std::wstring s;
+    for (wchar_t ch : raw) {
+        if (ch != L' ' && ch != L'\t') s.push_back(ch);
+    }
+    if (s.empty()) return false;
+
+    std::vector<std::wstring> parts;
+    size_t pos = 0;
+    while (pos <= s.size()) {
+        const size_t colon = s.find(L':', pos);
+        if (colon == std::wstring::npos) {
+            parts.push_back(s.substr(pos));
+            break;
+        }
+        parts.push_back(s.substr(pos, colon - pos));
+        pos = colon + 1;
+    }
+    if (parts.empty() || parts.size() > 3) return false;
+
+    auto parsePart = [](const std::wstring& tok, double& val) -> bool {
+        if (tok.empty()) return false;
+        wchar_t* endPtr = nullptr;
+        val = std::wcstod(tok.c_str(), &endPtr);
+        return endPtr && *endPtr == L'\0' && std::isfinite(val) && val >= 0.0;
+    };
+
+    double v0 = 0.0, v1 = 0.0, v2 = 0.0;
+    if (parts.size() == 1) {
+        if (!parsePart(parts[0], v0)) return false;
+        outSec = v0;
+        return true;
+    }
+    if (parts.size() == 2) {
+        if (!parsePart(parts[0], v0) || !parsePart(parts[1], v1)) return false;
+        outSec = v0 * 60.0 + v1;
+        return true;
+    }
+    if (!parsePart(parts[0], v0) || !parsePart(parts[1], v1) || !parsePart(parts[2], v2)) return false;
+    outSec = v0 * 3600.0 + v1 * 60.0 + v2;
+    return true;
+}
+
+inline std::wstring SanitizeRenameStem(const std::wstring& raw) {
+    std::wstring out;
+    out.reserve(raw.size());
+    for (wchar_t ch : raw) {
+        if (ch < 32 || ch == L'\\' || ch == L'/' || ch == L':' || ch == L'*' ||
+            ch == L'?' || ch == L'"' || ch == L'<' || ch == L'>' || ch == L'|') {
+            continue;
+        }
+        out.push_back(ch);
+    }
+    while (!out.empty() && (out.front() == L' ' || out.front() == L'.')) out.erase(out.begin());
+    while (!out.empty() && (out.back() == L' ' || out.back() == L'.')) out.pop_back();
+    if (out.size() > 120) out.resize(120);
+    return out;
+}
+
+inline void SplitFilePath(const std::wstring& fullPath,
+                          std::wstring& outDir,
+                          std::wstring& outStem,
+                          std::wstring& outExt) {
+    const size_t slash = fullPath.find_last_of(L"\\/");
+    std::wstring fileName;
+    if (slash != std::wstring::npos) {
+        outDir = fullPath.substr(0, slash);
+        fileName = fullPath.substr(slash + 1);
+    } else {
+        outDir.clear();
+        fileName = fullPath;
+    }
+    const size_t dot = fileName.find_last_of(L'.');
+    if (dot != std::wstring::npos && dot > 0) {
+        outStem = fileName.substr(0, dot);
+        outExt = fileName.substr(dot);
+    } else {
+        outStem = fileName;
+        outExt = L".mp4";
+    }
+}
+
+inline bool PickOutputFolderDialog(HWND owner, const std::wstring& initialDir, std::wstring& outFolder) {
+    Microsoft::WRL::ComPtr<IFileOpenDialog> dlg;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))) || !dlg) {
+        return false;
+    }
+    DWORD opts = 0;
+    if (SUCCEEDED(dlg->GetOptions(&opts))) {
+        dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    }
+    dlg->SetTitle(L"Select Recording Output Folder");
+    if (!initialDir.empty()) {
+        Microsoft::WRL::ComPtr<IShellItem> initItem;
+        if (SUCCEEDED(SHCreateItemFromParsingName(initialDir.c_str(), nullptr, IID_PPV_ARGS(&initItem))) && initItem) {
+            dlg->SetFolder(initItem.Get());
+        }
+    }
+    if (FAILED(dlg->Show(owner))) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IShellItem> resItem;
+    if (FAILED(dlg->GetResult(&resItem)) || !resItem) {
+        return false;
+    }
+    PWSTR rawPath = nullptr;
+    if (FAILED(resItem->GetDisplayName(SIGDN_FILESYSPATH, &rawPath)) || !rawPath) {
+        return false;
+    }
+    outFolder = rawPath;
+    CoTaskMemFree(rawPath);
+    return !outFolder.empty();
+}
+
+inline std::vector<uint8_t> BuildSineChimeWav(DWORD freqHz, DWORD durationMs) {
+    constexpr uint32_t kSampleRate = 44100;
+    const uint32_t numSamples = std::max<uint32_t>(1, (kSampleRate * durationMs) / 1000u);
+    const uint32_t dataBytes = numSamples * sizeof(int16_t);
+    const uint32_t riffSize = 36u + dataBytes;
+
+    std::vector<uint8_t> wav(44u + dataBytes, 0);
+    auto writeU32 = [&](size_t off, uint32_t v) {
+        wav[off] = static_cast<uint8_t>(v & 0xFFu);
+        wav[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+        wav[off + 2] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+        wav[off + 3] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+    };
+    auto writeU16 = [&](size_t off, uint16_t v) {
+        wav[off] = static_cast<uint8_t>(v & 0xFFu);
+        wav[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+    };
+
+    wav[0] = 'R'; wav[1] = 'I'; wav[2] = 'F'; wav[3] = 'F';
+    writeU32(4, riffSize);
+    wav[8] = 'W'; wav[9] = 'A'; wav[10] = 'V'; wav[11] = 'E';
+    wav[12] = 'f'; wav[13] = 'm'; wav[14] = 't'; wav[15] = ' ';
+    writeU32(16, 16u);
+    writeU16(20, 1u);
+    writeU16(22, 1u);
+    writeU32(24, kSampleRate);
+    writeU32(28, kSampleRate * 2u);
+    writeU16(32, 2u);
+    writeU16(34, 16u);
+    wav[36] = 'd'; wav[37] = 'a'; wav[38] = 't'; wav[39] = 'a';
+    writeU32(40, dataBytes);
+
+    constexpr double kTwoPi = 6.28318530717958647692;
+    const uint32_t fadeSamples = std::min<uint32_t>(numSamples / 4u, 220u);
+    auto* pcm = reinterpret_cast<int16_t*>(wav.data() + 44u);
+    for (uint32_t i = 0; i < numSamples; ++i) {
+        double env = 1.0;
+        if (fadeSamples > 0 && i < fadeSamples) {
+            env = static_cast<double>(i) / static_cast<double>(fadeSamples);
+        } else if (fadeSamples > 0 && i > numSamples - fadeSamples) {
+            env = static_cast<double>(numSamples - i) / static_cast<double>(fadeSamples);
+        }
+        const double sample = std::sin(kTwoPi * static_cast<double>(freqHz) * static_cast<double>(i) /
+                                       static_cast<double>(kSampleRate));
+        pcm[i] = static_cast<int16_t>(sample * env * 12000.0);
+    }
+    return wav;
+}
+
+inline void PlayCueBeepSync(bool enabled, DWORD freqHz, DWORD durationMs) {
+    if (!enabled) return;
+    const auto wav = BuildSineChimeWav(freqHz, durationMs);
+    PlaySoundW(reinterpret_cast<LPCWSTR>(wav.data()), nullptr, SND_MEMORY | SND_SYNC | SND_NODEFAULT);
+    Sleep(30);
+}
+
+inline void PlayCueBeepAsync(bool enabled, DWORD freqHz, DWORD durationMs, bool doubleBeep = false, DWORD delayMs = 0) {
+    if (!enabled) return;
+    std::thread([freqHz, durationMs, doubleBeep, delayMs]() {
+        if (delayMs > 0) Sleep(delayMs);
+        const auto wav1 = BuildSineChimeWav(freqHz, durationMs);
+        PlaySoundW(reinterpret_cast<LPCWSTR>(wav1.data()), nullptr, SND_MEMORY | SND_SYNC | SND_NODEFAULT);
+        if (doubleBeep) {
+            Sleep(35);
+            const auto wav2 = BuildSineChimeWav(freqHz + 240, durationMs);
+            PlaySoundW(reinterpret_cast<LPCWSTR>(wav2.data()), nullptr, SND_MEMORY | SND_SYNC | SND_NODEFAULT);
+        }
+    }).detach();
+}
+
+}  // namespace fr::ui

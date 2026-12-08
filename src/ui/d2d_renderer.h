@@ -76,6 +76,7 @@ enum class VectorIcon : uint8_t {
     ChevronDown,
     Minimize,
     Close,
+    Search,
 };
 
 // Direct3D 11 + DXGI Flip-Model SwapChain + Direct2D 1.1 + DirectWrite UI renderer.
@@ -104,17 +105,27 @@ public:
     void LoadAppLogoIcon(HICON hIcon);
     void DrawLogo(const D2D1_RECT_F& destRect);
 
-    // Zero-copy VRAM update of the live preview bitmap from a capture texture on uiGpu_.
+    // Zero-copy VRAM update of the live preview bitmap (same-GPU or cross-GPU via shared handle).
     bool UpdatePreviewFrame(ID3D11Texture2D* srcBgraTex, uint32_t cropW, uint32_t cropH);
+    bool UpdatePreviewFrameCrossGpu(ID3D11Device* srcDevice,
+                                    ID3D11DeviceContext* srcCtx,
+                                    ID3D11Texture2D* srcBgraTex,
+                                    uint32_t cropW,
+                                    uint32_t cropH);
     void ClearPreviewFrame() noexcept;
     bool HasPreviewFrame() const noexcept { return previewBitmap_ != nullptr && previewCropW_ > 0 && previewCropH_ > 0; }
     void DrawPreviewFrame(const D2D1_RECT_F& destRect, float cornerRadius);
+
+    // Clip thumbnail bitmap creation & rounded drawing.
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> CreateBitmapFromBgra(const uint8_t* bgra, uint32_t w, uint32_t h);
+    void DrawClipThumbnail(ID2D1Bitmap1* bmp, const D2D1_RECT_F& destRect, float radius);
 
     // Core Fluent drawing primitives (all coordinates in DIPs)
     void Clear(const D2D1_COLOR_F& col);
     void FillRoundRect(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& fill);
     void StrokeRoundRect(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& border, float strokeWidth = 1.0f);
     void DrawCard(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& fill, const D2D1_COLOR_F& border);
+    void DrawFocusRing(const D2D1_RECT_F& rc, float radius);
     void DrawButton(const D2D1_RECT_F& rc,
                     float radius,
                     const std::wstring& label,
@@ -208,6 +219,17 @@ private:
     uint32_t previewTexH_ = 0;
     uint32_t previewCropW_ = 0;
     uint32_t previewCropH_ = 0;
+
+    // Cross-GPU Live Preview transfer resources (shared handle + staging fallback)
+    ID3D11Device* crossSrcDevice_ = nullptr;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> crossSrcSharedTex_;
+    Microsoft::WRL::ComPtr<IDXGIKeyedMutex> crossSrcMutex_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> crossDstSharedTex_;
+    Microsoft::WRL::ComPtr<IDXGIKeyedMutex> crossDstMutex_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> crossSrcStaging_;
+    bool crossSharedReady_ = false;
+    bool EnsurePreviewTarget(uint32_t w, uint32_t h);
+    void ResetCrossGpuPreview() noexcept;
 };
 
 }  // namespace fr
