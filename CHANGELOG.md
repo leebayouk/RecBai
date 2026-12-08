@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.0.0
+- Rebuilt the main interface using **Pure Win32 + Direct2D 1.1 / Direct3D 11 + DirectWrite** (`src/ui/d2d_renderer.h/.cpp` and `src/ui/d2d_dropdown.h/.cpp`) with DXGI flip-model presentation, Fluent Dark Mica Alt styling, vector icons, smooth GPU sliders, segmented LED VU meters, and borderless Direct2D dropdowns.
+- Added a **Left Navigation Sidebar** with dedicated **Record**, **Clips Library** (Play, Trim, Delete, live folder refresh), and **Settings** tabs plus live drive free-space monitoring.
+- Added an on-demand **Zero-Copy Live Confidence Preview** (15 FPS D3D11-to-D2D1 texture copy on the primary display adapter, off by default, automatically stopped during recording or minimize).
+- Updated persisted resizable window geometry (`920x612` default, `840x584` min) with full Per-Monitor DPI v2 scaling.
+
 ## v1.0.59
 - Fixed `IDXGIKeyedMutex::AcquireSync` timeout handling (`!= S_OK`) and surface validation in Optimus shared-handle NVENC transfer.
 - Fixed Unicode filename size checks and cleanup in `LosslessTrimVideo` using UTF-16 Windows file APIs (`GetFileAttributesExW` / `DeleteFileW`).

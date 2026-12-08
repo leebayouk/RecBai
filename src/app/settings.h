@@ -7,33 +7,34 @@
 namespace fr {
 
 struct AppSettings {
-    int captureMode = 1;         // 0 = Fullscreen, 1 = Game, 2 = Window
-    int monitorIndex = 0;        // Selected display index in Entire Screen mode
-    int outputFormat = 0;        // 0 = MP4 (Default), 1 = MKV (Crash-Safe)
-    int videoQualityPreset = 2;  // 0 = Low, 1 = Medium, 2 = High, 3 = Ultra, 4 = Custom
-    int audioQualityPreset = 2;  // 0 = Off, 1 = Low (64k), 2 = Med (96k Default), 3 = High (192k), 4 = Ultra (256k)
-    bool showAdvanced = false;
+    int captureMode = 1;          // 0 = Fullscreen, 1 = Game, 2 = Window
+    int monitorIndex = 0;         // Selected display index in Entire Screen mode
+    int outputFormat = 0;         // 0 = MP4 (Default), 1 = MKV (Crash-Safe)
+    int videoQualityPreset = 2;   // 0 = Low, 1 = Medium, 2 = High, 3 = Ultra, 4 = Custom
+    int audioQualityPreset = 2;   // 0 = Off, 1 = Low (64k), 2 = Med (96k Default), 3 = High (192k), 4 = Ultra (256k)
+    bool showAdvanced = false;    // Retained for backward INI compatibility
 
-    int codec = 0;               // 0 = HEVC (Default), 1 = H.264, 2 = AV1
-    int resolution = 0;          // 0 = Native, 1 = 1080p, 2 = 900p Tiny, 3 = 720p, 4 = 480p
-    int fpsIndex = 2;            // 0 = 30, 1 = 48, 2 = 60, 3 = 75, 4 = 90, 5 = 120, 6 = 144, 7 = 165
-    int rateControl = 1;         // 0 = VBR, 1 = CQP (Default)
+    int codec = 0;                // 0 = HEVC (Default), 1 = H.264, 2 = AV1
+    int resolution = 0;           // 0 = Native, 1 = 1080p, 2 = 900p Tiny, 3 = 720p, 4 = 480p
+    int fpsIndex = 2;             // 0 = 30, 1 = 48, 2 = 60, 3 = 75, 4 = 90, 5 = 120, 6 = 144, 7 = 165
+    int rateControl = 1;          // 0 = VBR, 1 = CQP (Default)
     uint32_t bitrateKbps = 15000;
     uint32_t qp = 21;
-    int qualityPercent = 80;     // 10..100% quality slider (80% = Bandicam sharp & small sweet spot)
+    int qualityPercent = 80;      // 10..100% quality slider (80% = sharp & small sweet spot)
 
     bool enableMic = false;
-    bool cleanMic = true;        // Built-in noise gate + gentle auto-leveler
-    int systemVolumePct = 100;   // 0..150%
-    int micVolumePct = 100;      // 0..150%
+    bool cleanMic = true;         // Built-in noise gate + gentle auto-leveler
+    int systemVolumePct = 100;    // 0..150%
+    int micVolumePct = 100;       // 0..150%
 
     bool captureCursor = true;
     bool audioCue = true;
-    bool showOverlay = true;     // Click-through WDA_EXCLUDEFROMCAPTURE status badge
+    bool showOverlay = true;      // Click-through WDA_EXCLUDEFROMCAPTURE status badge
     bool minimizeOnRecord = false;
-    bool postRecordPopup = false; // Auto-open Review & Trim popup after recording stops
+    bool postRecordPopup = false; // Auto-open Review & Trim popup when returning to RecBai
+    bool livePreview = false;     // On-demand zero-copy D3D11 Live Confidence Preview (off by default)
 
-    int autoStopMode = 0;        // 0=Off, 1=30s, 2=60s, 3=90s, 4=120s, 5=20MB, 6=25MB, 7=50MB, 8=100MB, 9=1GB
+    int autoStopMode = 0;         // 0=Off, 1=30s, 2=60s, 3=90s, 4=120s, 5=20MB, 6=25MB, 7=50MB, 8=100MB, 9=1GB
 
     UINT hotkeyRecord = VK_F11;
     UINT hotkeyRecordMod = 0;
@@ -42,8 +43,9 @@ struct AppSettings {
 
     std::wstring sysAudioDeviceId;
     std::wstring micAudioDeviceId;
-    int preferredGpuIndex = -1;  // -1 = Auto (prefer dedicated GPU), >=0 = explicit DXGI adapter
-    int windowWidth = 528;       // Persisted resizable window width (520..1200)
+    int preferredGpuIndex = -1;   // -1 = Auto (prefer dedicated GPU), >=0 = explicit DXGI adapter
+    int windowWidth = 920;        // Persisted resizable window width (840..1440 DIPs)
+    int windowHeight = 612;       // Persisted resizable window height (584..960 DIPs)
 
     std::wstring outputDir;
     std::wstring lastSeenVersion;

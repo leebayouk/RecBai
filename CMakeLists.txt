@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(RecBai VERSION 1.0.59 LANGUAGES CXX)
+project(RecBai VERSION 2.0.0 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "RecBai targets Windows 10/11 (MSVC x64) with Direct3D 11, DXGI, and Windows.Graphics.Capture.")
@@ -27,6 +27,10 @@ add_executable(RecBai WIN32
     src/app/recorder_engine.cpp
     src/app/win32_ui.h
     src/app/win32_ui.cpp
+    src/ui/d2d_renderer.h
+    src/ui/d2d_renderer.cpp
+    src/ui/d2d_dropdown.h
+    src/ui/d2d_dropdown.cpp
     src/app/RecBai.manifest
     src/app/RecBai.rc
     src/gpu/d3d_context.h
@@ -89,6 +93,8 @@ if(MSVC)
 endif()
 
 target_link_libraries(RecBai PRIVATE
+    d2d1
+    dwrite
     d3d11
     d3dcompiler
     dxgi

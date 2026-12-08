@@ -4,7 +4,11 @@
 #include "app/updater.h"
 #include "app/version.h"
 #include "audio/wasapi_capture.h"
+#include "capture/dxgi_capture.h"
+#include "capture/wgc_capture.h"
 #include "mux/quick_trim.h"
+#include "ui/d2d_dropdown.h"
+#include "ui/d2d_renderer.h"
 #include "util/logger.h"
 #include "util/window_finder.h"
 
@@ -13,7 +17,6 @@
 #include <dwmapi.h>
 #include <mmsystem.h>
 #include <shellapi.h>
-#include <uxtheme.h>
 
 #include <algorithm>
 #include <atomic>
@@ -23,6 +26,7 @@
 #include <cstring>
 #include <ctime>
 #include <cwchar>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -38,29 +42,25 @@ constexpr UINT kWmUpdateProgress = WM_APP + 4;
 constexpr UINT kWmTrimDone = WM_APP + 5;
 constexpr UINT kWmTrimPreviewReady = WM_APP + 6;
 constexpr UINT kWmOpenPendingReview = WM_APP + 7;
+
 constexpr UINT_PTR kStatsTimerId = 1;
+constexpr UINT_PTR kPreviewTimerId = 2;
 
 constexpr int kHotkeyIdRecord = 1001;
 constexpr int kHotkeyIdPause = 1002;
 
-constexpr int kMinClientWidth = 520;
-constexpr int kSimpleHeight = 412;
-constexpr int kAdvancedHeight = 652;
-constexpr int kResizeBorder = 6;
-constexpr int kWindowRadius = 18;
+constexpr float kMinDipWidth = 840.0f;
+constexpr float kMinDipHeight = 584.0f;
+constexpr int kResizeBorderDip = 6;
+constexpr int kWindowRadiusDip = 14;
 
-inline int S(int px, UINT dpi) noexcept {
-    return MulDiv(px, static_cast<int>(dpi > 0 ? dpi : 96u), 96);
-}
-
-// Modern Dark Mica palette
-constexpr COLORREF kColBg = RGB(18, 21, 28);
-constexpr COLORREF kColCard = RGB(28, 33, 44);
-constexpr COLORREF kColCardBorder = RGB(46, 54, 70);
-constexpr COLORREF kColSurface = RGB(38, 44, 58);
-constexpr COLORREF kColBtnBg = RGB(42, 49, 64);
-constexpr COLORREF kColBtnBorder = RGB(64, 74, 96);
-constexpr COLORREF kColBtnDisabled = RGB(30, 35, 46);
+// Matching GDI palette for secondary Win32 dialogs (Review & Trim, About, What's New, Overlay)
+constexpr COLORREF kColBg = RGB(13, 16, 23);
+constexpr COLORREF kColCard = RGB(22, 27, 38);
+constexpr COLORREF kColCardBorder = RGB(42, 50, 68);
+constexpr COLORREF kColSurface = RGB(31, 38, 52);
+constexpr COLORREF kColBtnBg = RGB(36, 44, 60);
+constexpr COLORREF kColBtnBorder = RGB(58, 68, 90);
 constexpr COLORREF kColAccentRed = RGB(225, 29, 72);
 constexpr COLORREF kColAccentRedDark = RGB(159, 18, 57);
 constexpr COLORREF kColAccentBlue = RGB(59, 130, 246);
@@ -68,71 +68,99 @@ constexpr COLORREF kColAccentGreen = RGB(16, 185, 129);
 constexpr COLORREF kColAccentPurple = RGB(139, 92, 246);
 constexpr COLORREF kColText = RGB(241, 245, 249);
 constexpr COLORREF kColMuted = RGB(148, 163, 184);
-constexpr COLORREF kColDisabledText = RGB(100, 116, 139);
-constexpr COLORREF kColRecRed = RGB(248, 113, 113);
 constexpr COLORREF kColPausedAmber = RGB(251, 191, 36);
-constexpr COLORREF kColMeterBg = RGB(16, 19, 26);
+constexpr COLORREF kColMeterBg = RGB(12, 15, 22);
 
-enum ControlId : int {
-    kIdUpdateBtn = 95,
-    kIdGpuPillBtn = 96,
-    kIdLogoBtn = 97,
-    kIdMinBtn = 98,
-    kIdCloseBtn = 99,
-    kIdModeCombo = 103,
-    kIdWindowCombo = 104,
-    kIdRefreshBtn = 105,
-    kIdVideoQualCombo = 106,
-    kIdFormatCombo = 107,
-    kIdAudioQualCombo = 108,
-    kIdMicCheck = 109,
-    kIdCleanMicCheck = 139,
-    kIdSysVolSlider = 110,
-    kIdSysVolVal = 111,
-    kIdMicVolSlider = 112,
-    kIdMicVolVal = 113,
-    kIdRecordBtn = 114,
-    kIdPauseBtn = 115,
-    kIdTrimBtn = 149,
-    kIdOpenDirBtn = 116,
-    kIdToggleAdvBtn = 117,
-    kIdStatusLabel = 118,
-    // Advanced panel
-    kIdCodecCombo = 120,
-    kIdResCombo = 121,
-    kIdFpsCombo = 122,
-    kIdQualitySlider = 123,
-    kIdQualityValLabel = 124,
-    kIdCursorCheck = 126,
-    kIdCueCheck = 127,
-    kIdMinOnRecCheck = 128,
-    kIdAutoStopCombo = 130,
-    kIdShowOverlayCheck = 148,
-    kIdPostRecPopupCheck = 152,
-    kIdSysDevCombo = 143,
-    kIdMicDevCombo = 144,
-    kIdHkRecBtn = 134,
-    kIdHkPauseBtn = 135,
-    kIdOutputEdit = 137,
-    kIdBrowseBtn = 138,
+inline int S(int px, UINT dpi) noexcept {
+    return MulDiv(px, static_cast<int>(dpi > 0 ? dpi : 96u), 96);
+}
+
+inline int DipToPx(float dip, UINT dpi) noexcept {
+    return static_cast<int>(std::lround(dip * static_cast<float>(dpi > 0 ? dpi : 96u) / 96.0f));
+}
+
+inline float PxToDip(int px, UINT dpi) noexcept {
+    return static_cast<float>(px) * 96.0f / static_cast<float>(dpi > 0 ? dpi : 96u);
+}
+
+inline bool PtInDipRect(float x, float y, const D2D1_RECT_F& r) noexcept {
+    return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+}
+
+enum class HitId {
+    None = 0,
+    Logo, VerBadge, GpuPill, UpdateBtn, MinBtn, CloseBtn,
+    NavRecord, NavClips, NavSettings,
+    ModeScreen, ModeGame, ModeWindow, TargetDrop, RefreshTargetBtn,
+    PreviewToggle, EnablePreviewBtn,
+    RecordBtn, PauseBtn, TrimBtn, OpenDirBtn, SavePathPill,
+    CodecHevc, CodecH264, CodecAv1,
+    SizeDrop, FormatMp4, FormatMkv,
+    Fps0, Fps1, Fps2, Fps3, Fps4, Fps5, Fps6, Fps7,
+    QualPresetDrop, QualSlider,
+    AudioQualDrop, SysDevDrop, SysVolSlider,
+    MicToggle, CleanMicToggle, MicDevDrop, MicVolSlider,
+    AutoStopDrop, CursorToggle, OverlayToggle, PostPopupToggle,
+    // Settings tab
+    SetHkRecBtn, SetHkPauseBtn, SetBrowseBtn, SetOpenDirBtn,
+    SetCursorToggle, SetBeepToggle, SetHideToggle, SetOverlayToggle, SetPostPopupToggle, SetPreviewToggle,
+    SetCheckUpdateBtn, SetWhatsNewBtn, SetAboutBtn,
+    // Clips tab
+    ClipsRefreshBtn, ClipsOpenDirBtn,
+};
+
+struct ClipEntry {
+    std::wstring fullPath;
+    std::wstring fileName;
+    uint64_t sizeBytes = 0;
+    FILETIME writeTime{};
+    std::wstring dateText;
+};
+
+struct ClipRowHit {
+    D2D1_RECT_F rowRc{};
+    D2D1_RECT_F playRc{};
+    D2D1_RECT_F trimRc{};
+    D2D1_RECT_F delRc{};
+    int clipIndex = -1;
+};
+
+struct UiLayout {
+    // Header
+    D2D1_RECT_F logoRc{}, verRc{}, gpuPillRc{}, progressBarRc{}, updateBtnRc{}, minBtnRc{}, closeBtnRc{};
+    // Sidebar
+    D2D1_RECT_F sidebarRc{}, navRecordRc{}, navClipsRc{}, navSettingsRc{}, storageRc{};
+    // Footer
+    D2D1_RECT_F footerRc{}, statusTextRc{}, footerRightRc{};
+
+    // Record tab: Center column
+    D2D1_RECT_F sourceCardRc{}, modeScreenRc{}, modeGameRc{}, modeWindowRc{}, targetDropRc{}, refreshTargetRc{};
+    D2D1_RECT_F previewCardRc{}, previewToggleRc{}, previewStageRc{}, enablePreviewBtnRc{};
+    D2D1_RECT_F deckCardRc{}, recordBtnRc{}, pauseBtnRc{}, timerRc{}, telemetryRc{};
+    D2D1_RECT_F trimBtnRc{}, openDirBtnRc{}, savePathPillRc{};
+
+    // Record tab: Right column
+    D2D1_RECT_F videoCardRc{}, codecRc[3]{}, sizeDropRc{}, formatMp4Rc{}, formatMkvRc{};
+    D2D1_RECT_F fpsRc[8]{}, qualPresetDropRc{}, qualSliderRc{}, qualReadoutRc{};
+    D2D1_RECT_F audioCardRc{}, audioQualDropRc{}, sysDevDropRc{}, sysVolSliderRc{}, sysVolValRc{}, sysVuRc{};
+    D2D1_RECT_F micToggleRc{}, cleanMicToggleRc{}, micDevDropRc{}, micVolSliderRc{}, micVolValRc{}, micVuRc{};
+    D2D1_RECT_F autoCardRc{}, autoStopDropRc{}, cursorToggleRc{}, overlayToggleRc{}, postPopupToggleRc{};
+
+    // Settings tab
+    D2D1_RECT_F setHotkeysCardRc{}, setHkRecRc{}, setHkPauseRc{}, setSavePathRc{}, setBrowseRc{}, setOpenDirRc{};
+    D2D1_RECT_F setPrefsCardRc{}, setCursorTogRc{}, setBeepTogRc{}, setHideTogRc{}, setOverlayTogRc{}, setPostPopupTogRc{}, setPreviewTogRc{};
+    D2D1_RECT_F setAboutCardRc{}, setCheckUpdRc{}, setWhatsNewRc{}, setAboutRc{};
+
+    // Clips tab
+    D2D1_RECT_F clipsCardRc{}, clipsRefreshRc{}, clipsOpenDirRc{}, clipsListRc{};
+    std::vector<ClipRowHit> clipRows;
 };
 
 struct UiState {
     HWND hwnd = nullptr;
-    HFONT font = nullptr;
-    HFONT boldFont = nullptr;
-    HFONT brandFont = nullptr;
-    HFONT timerFont = nullptr;
-    HFONT smallFont = nullptr;
-    HFONT overlayFont = nullptr;
-    HBRUSH bgBrush = nullptr;
-    HBRUSH cardBrush = nullptr;
-    HBRUSH surfaceBrush = nullptr;
-    HDC backDc = nullptr;
-    HBITMAP backBmp = nullptr;
-    HGDIOBJ backOldBmp = nullptr;
-    int backW = 0;
-    int backH = 0;
+    D2dRenderer renderer;
+    D2dDropdown dropdown;
+    HitId openDropdownId = HitId::None;
 
     UINT dpi = 96;
     bool handlingDpiChange = false;
@@ -141,51 +169,42 @@ struct UiState {
     bool whatsNewUsesDwmCorners = false;
     bool overlayUsesDwmCorners = false;
     bool trimUsesDwmCorners = false;
-    int logicalW = 528;
-    int clientW = 528;
-    int clientH = kSimpleHeight;
+    int logicalW = 920;
+    int logicalH = 612;
+    int clientW = 920;
+    int clientH = 612;
 
-    std::wstring gpuPillText = L"Detecting GPU...";
-    std::wstring timerText = L"IDLE  00:00:00";
-    std::wstring telemetryText = L"Ready  \u2022  Press F11 to record";
-    float sysPeak = 0.0f;
-    float micPeak = 0.0f;
+    int activeTab = 0;  // 0 = Record, 1 = Clips, 2 = Settings
+    HitId hoveredHit = HitId::None;
+    HitId pressedHit = HitId::None;
+    HitId draggingSlider = HitId::None;
+    int hoveredClipRow = -1;
+    int hoveredClipAction = 0;  // 0=none, 1=play, 2=trim, 3=delete
+    int pressedClipRow = -1;
+    int pressedClipAction = 0;
+    int clipsScrollOffset = 0;
+    bool trackingMouseLeave = false;
 
-    // Detected hardware GPUs (toggleable via header GPU pill on laptops / multi-GPU PCs)
-    std::vector<AdapterInfo> gpus;
-    size_t selectedGpuListIdx = 0;
+    UiLayout layout{};
 
-    // Frameless header buttons & About dialog
-    HWND logoBtn = nullptr;
-    HWND gpuPillBtn = nullptr;
-    HWND updateBtn = nullptr;
-    HWND minBtn = nullptr;
-    HWND closeBtn = nullptr;
-
-    // All labels stored so they scale and reposition cleanly on resize & WM_DPICHANGED
-    HWND recordLabel = nullptr;
-    HWND windowLabel = nullptr;
-    HWND qualityLabel = nullptr;
-    HWND fileLabel = nullptr;
-    HWND soundLabel = nullptr;
-    HWND sysVolLabel = nullptr;
-    HWND micVolLabel = nullptr;
-    HWND encoderLabel = nullptr;
-    HWND sizeLabel = nullptr;
-    HWND fpsLabel = nullptr;
-    HWND advQualityLabel = nullptr;
-    HWND autoStopLabel = nullptr;
-    HWND outputDevLabel = nullptr;
-    HWND micDevLabel = nullptr;
-    HWND hkRecLabel = nullptr;
-    HWND hkPauseLabel = nullptr;
-    HWND saveToLabel = nullptr;
+    // Shared GDI resources used by secondary Win32 dialogs (About, What's New, Overlay, Review & Trim)
+    HFONT font = nullptr;
+    HFONT boldFont = nullptr;
+    HFONT brandFont = nullptr;
+    HFONT smallFont = nullptr;
+    HFONT overlayFont = nullptr;
+    HBRUSH bgBrush = nullptr;
+    HBRUSH cardBrush = nullptr;
+    HBRUSH surfaceBrush = nullptr;
     HICON logoIcon = nullptr;
     HICON logoIconLarge = nullptr;
+
     HWND aboutHwnd = nullptr;
     HWND whatsNewHwnd = nullptr;
     HWND overlayHwnd = nullptr;
     HWND trimHwnd = nullptr;
+
+    // Review & Trim studio state
     double trimDurationSec = 0.0;
     double trimStartSec = 0.0;
     double trimEndSec = 0.0;
@@ -204,78 +223,57 @@ struct UiState {
     std::vector<uint8_t> trimPreviewBgra;
     int trimPreviewW = 0;
     int trimPreviewH = 0;
-    std::wstring overlayText = L"REC  00:00";
+
+    // Live Confidence Preview capture source (active ONLY while idle on Record tab with livePreview=true)
+    std::unique_ptr<ICaptureSource> previewCapture;
+    std::wstring previewNotice;
+
+    // Dynamic UI state
+    std::wstring gpuPillText = L"Detecting GPU...";
+    std::wstring timerText = L"IDLE  00:00:00";
+    std::wstring telemetryText = L"Ready  \u2022  Press F11 to record";
+    std::wstring statusText = L"Ready \u2014 Videos save automatically to Videos\\RecBai.";
+    std::wstring storageText = L"Storage: --";
+    std::wstring outputPathText;
+    std::wstring overlayText = L"REC 00:00";
     COLORREF overlayDotCol = kColAccentRed;
     RECT activeMonitorRect{0, 0, 1920, 1080};
+    float sysPeak = 0.0f;
+    float micPeak = 0.0f;
 
-    // Simple Mode controls
-    HWND modeCombo = nullptr;
-    HWND windowCombo = nullptr;
-    HWND refreshBtn = nullptr;
-    HWND videoQualCombo = nullptr;
-    HWND formatCombo = nullptr;
-    HWND audioQualCombo = nullptr;
-    HWND micCheck = nullptr;
-    HWND cleanMicCheck = nullptr;
-    HWND sysVolSlider = nullptr;
-    HWND sysVolVal = nullptr;
-    HWND micVolSlider = nullptr;
-    HWND micVolVal = nullptr;
-    HWND recordBtn = nullptr;
-    HWND pauseBtn = nullptr;
-    HWND trimBtn = nullptr;
-    HWND openDirBtn = nullptr;
-    HWND toggleAdvBtn = nullptr;
-    HWND statusLabel = nullptr;
+    std::vector<AdapterInfo> gpus;
+    size_t selectedGpuListIdx = 0;
+    std::vector<WindowInfo> windows;
+    int selectedWindowIdx = 0;
+    std::vector<MonitorInfo> monitors;
+    std::vector<AudioDeviceInfo> sysDevices;
+    std::vector<AudioDeviceInfo> micDevices;
+    std::vector<ClipEntry> clips;
 
-    // Advanced panel controls
-    std::vector<HWND> advControls;
-    HWND codecCombo = nullptr;
-    HWND resCombo = nullptr;
-    HWND fpsCombo = nullptr;
-    HWND qualitySlider = nullptr;
-    HWND qualityValLabel = nullptr;
-    HWND cursorCheck = nullptr;
-    HWND cueCheck = nullptr;
-    HWND minOnRecCheck = nullptr;
-    HWND autoStopCombo = nullptr;
-    HWND showOverlayCheck = nullptr;
-    HWND postRecPopupCheck = nullptr;
-    HWND sysDevCombo = nullptr;
-    HWND micDevCombo = nullptr;
-    HWND hkRecBtn = nullptr;
-    HWND hkPauseBtn = nullptr;
-    int listeningHotkey = 0;  // 0 = none, 1 = capturing Rec Key, 2 = capturing Pause Key
+    int listeningHotkey = 0;  // 0 = none, 1 = Rec Key, 2 = Pause Key
     bool recordHotkeyRegistered = false;
     bool pauseHotkeyRegistered = false;
     HHOOK fallbackKeyHook = nullptr;
     bool recordFallbackDown = false;
     bool pauseFallbackDown = false;
-    HWND outputEdit = nullptr;
-    HWND browseBtn = nullptr;
 
     NOTIFYICONDATAW trayIcon{};
     HICON trayIconIdle = nullptr;
     HICON trayIconRec = nullptr;
     HICON trayIconPause = nullptr;
     bool trayAdded = false;
-    bool updatingControls = false;
     bool autoMinimizedForRec = false;
     bool pendingPostRecordReview = false;
     std::wstring activeRecordingPath;
     std::wstring lastSavedPath;
 
     AppSettings settings{};
-    std::vector<WindowInfo> windows;
-    std::vector<MonitorInfo> monitors;
-    std::vector<AudioDeviceInfo> sysDevices;
-    std::vector<AudioDeviceInfo> micDevices;
     RecorderEngine engine;
     bool wasRecording = false;
 
     std::atomic<bool> shuttingDown{false};
     std::atomic<bool> updateBusy{false};
-    int updateProgress = -1;  // -1 = hidden, 0..100 = mini progress bar beside Update button
+    int updateProgress = -1;
     std::thread updateThread;
     std::thread trimThread;
     std::atomic<bool> trimBusy{false};
@@ -288,8 +286,6 @@ struct UiState {
     std::mutex updateMutex;
 };
 
-// Bandicam-style 10%..100% quality curve mapped to hardware CQP (lower QP = sharper, higher = smaller).
-// 100% -> QP 16 (Near-Lossless), 80% -> QP 21 (Sharp & Small Default), 65% -> QP 25 (Balanced), 45% -> QP 29, 10% -> QP 38.
 uint32_t QualityPercentToQp(int pct) noexcept {
     const int p = std::clamp(pct, 10, 100);
     const int qp = 38 - ((p - 10) * 22) / 90;
@@ -297,8 +293,6 @@ uint32_t QualityPercentToQp(int pct) noexcept {
 }
 
 bool ApplyWindowRounding(HWND hwnd, int width, int height, UINT dpi = 96) {
-    // On Windows 11, let DWM render native hardware anti-aliased rounded corners & crisp 1px dark border.
-    // Calling SetWindowRgn on Windows 11 disables DWM composition and causes jagged double-corner artifacts.
     constexpr DWORD kDwmwaWindowCornerPreference = 33;
     constexpr DWORD kDwmwaBorderColor = 34;
     constexpr int kDwmwcpRound = 2;
@@ -307,12 +301,9 @@ bool ApplyWindowRounding(HWND hwnd, int width, int height, UINT dpi = 96) {
         DwmSetWindowAttribute(hwnd, kDwmwaBorderColor, &borderCol, sizeof(borderCol));
         return true;
     }
-    // Windows 10 fallback: GDI rounded region matching our painted outer border.
-    const int rad = S(kWindowRadius, dpi);
+    const int rad = S(kWindowRadiusDip, dpi);
     HRGN rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, rad, rad);
-    if (rgn) {
-        SetWindowRgn(hwnd, rgn, TRUE);  // Windows takes ownership of rgn
-    }
+    if (rgn) SetWindowRgn(hwnd, rgn, TRUE);
     return false;
 }
 
@@ -327,11 +318,15 @@ void ApplyDarkTitleBarAndMica(HWND hwnd) {
     const COLORREF borderCol = kColCardBorder;
     DwmSetWindowAttribute(hwnd, kDwmwaBorderColor, &borderCol, sizeof(borderCol));
     constexpr DWORD kDwmwaSystemBackdropType = 38;
+    // Prefer Mica Alt (4 = Tabbed/Mica Alt on Win11 22H2+) with fallback to Mica (2)
+    constexpr int kDwmSbtTabbed = 4;
     constexpr int kDwmSbtMainWindowMica = 2;
-    DwmSetWindowAttribute(hwnd, kDwmwaSystemBackdropType, &kDwmSbtMainWindowMica, sizeof(kDwmSbtMainWindowMica));
+    if (FAILED(DwmSetWindowAttribute(hwnd, kDwmwaSystemBackdropType, &kDwmSbtTabbed, sizeof(kDwmSbtTabbed)))) {
+        DwmSetWindowAttribute(hwnd, kDwmwaSystemBackdropType, &kDwmSbtMainWindowMica, sizeof(kDwmSbtMainWindowMica));
+    }
 }
 
-void DrawRoundedRect(HDC hdc, const RECT& rc, int radius, COLORREF fill, COLORREF border) {
+void DrawRoundedRectGdi(HDC hdc, const RECT& rc, int radius, COLORREF fill, COLORREF border) {
     HBRUSH br = CreateSolidBrush(fill);
     HPEN pen = CreatePen(PS_SOLID, 1, border);
     HGDIOBJ oldBr = SelectObject(hdc, br);
@@ -341,22 +336,6 @@ void DrawRoundedRect(HDC hdc, const RECT& rc, int radius, COLORREF fill, COLORRE
     SelectObject(hdc, oldPen);
     DeleteObject(br);
     DeleteObject(pen);
-}
-
-void DrawVuMeterBar(HDC hdc, const RECT& rc, float level) {
-    DrawRoundedRect(hdc, rc, 4, kColMeterBg, kColCardBorder);
-    const float clamped = std::clamp(level, 0.0f, 1.0f);
-    const int innerW = (rc.right - rc.left) - 2;
-    const int fillW = static_cast<int>(static_cast<float>(innerW) * clamped);
-    if (fillW <= 0) return;
-
-    const COLORREF col = (clamped > 0.90f) ? kColRecRed
-                       : (clamped > 0.70f) ? kColPausedAmber
-                                           : kColAccentGreen;
-    RECT fillRc{rc.left + 1, rc.top + 1, rc.left + 1 + fillW, rc.bottom - 1};
-    HBRUSH br = CreateSolidBrush(col);
-    FillRect(hdc, &fillRc, br);
-    DeleteObject(br);
 }
 
 std::string WideToUtf8(const std::wstring& w) {
@@ -383,17 +362,6 @@ bool EndsWithInsensitiveW(const std::wstring& s, const wchar_t* suffix) {
     return _wcsicmp(s.c_str() + (s.size() - len), suffix) == 0;
 }
 
-constexpr int kAboutWidth = 516;
-constexpr int kAboutHeight = 524;
-constexpr int kIdAboutCloseBtn = 201;
-constexpr int kIdAboutWhatsNewBtn = 202;
-
-constexpr int kWhatsNewWidth = 520;
-constexpr int kWhatsNewHeight = 440;
-constexpr int kIdWhatsNewCloseBtn = 203;
-
-void ShowWhatsNewWindow(UiState& st);
-
 void ClampPopupToWorkArea(int& x, int& y, int w, int h, HWND refHwnd) noexcept {
     HMONITOR hMon = refHwnd ? MonitorFromWindow(refHwnd, MONITOR_DEFAULTTONEAREST)
                             : MonitorFromPoint(POINT{x + w / 2, y + h / 2}, MONITOR_DEFAULTTOPRIMARY);
@@ -409,6 +377,47 @@ void ClampPopupToWorkArea(int& x, int& y, int w, int h, HWND refHwnd) noexcept {
     y = std::clamp<int>(y, work.top, maxY);
 }
 
+void RequestRepaint(UiState& st) {
+    if (st.hwnd && IsWindow(st.hwnd)) {
+        InvalidateRect(st.hwnd, nullptr, FALSE);
+    }
+}
+
+void SetUiStatus(UiState& st, const std::wstring& text) {
+    st.statusText = text;
+    RequestRepaint(st);
+}
+
+// Forward declarations
+void ShowWhatsNewWindow(UiState& st);
+void ShowAboutWindow(UiState& st);
+void ShowQuickTrimWindow(UiState& st, bool fromPostRecord = false);
+void PlayCueBeepAsync(bool enabled, DWORD freqHz, DWORD durationMs, bool doubleBeep = false, DWORD delayMs = 0);
+void RefreshClipsList(UiState& st);
+void UpdateStorageFreeText(UiState& st);
+void StopLivePreview(UiState& st);
+void RestartLivePreviewIfEnabled(UiState& st);
+bool RegisterConfiguredHotkeys(UiState& st);
+void UpdateTrayTooltip(UiState& st);
+void UpdateTrayIconState(UiState& st, bool recording, bool paused);
+void StartUpdateCheck(UiState& st, bool manual);
+void ApplyPendingUpdateIfAny(UiState& st);
+void ToggleRecording(UiState& st);
+void HandlePauseToggle(UiState& st);
+void BrowseOutputFile(UiState& st);
+void PopulateSourcesAndDevices(UiState& st, bool includeAudioDevices);
+
+// ==================== SECONDARY DIALOGS (ABOUT, WHAT'S NEW, OVERLAY, REVIEW & TRIM) ====================
+
+constexpr int kAboutWidth = 516;
+constexpr int kAboutHeight = 524;
+constexpr int kIdAboutCloseBtn = 201;
+constexpr int kIdAboutWhatsNewBtn = 202;
+
+constexpr int kWhatsNewWidth = 520;
+constexpr int kWhatsNewHeight = 440;
+constexpr int kIdWhatsNewCloseBtn = 203;
+
 LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto* st = reinterpret_cast<UiState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg) {
@@ -418,11 +427,8 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
             const UINT dpi = st ? st->dpi : 96u;
             ApplyDarkTitleBarAndMica(hwnd);
-            if (st) {
-                st->aboutUsesDwmCorners = ApplyWindowRounding(hwnd, S(kAboutWidth, dpi), S(kAboutHeight, dpi), dpi);
-            } else {
-                ApplyWindowRounding(hwnd, S(kAboutWidth, dpi), S(kAboutHeight, dpi), dpi);
-            }
+            const bool dwm = ApplyWindowRounding(hwnd, S(kAboutWidth, dpi), S(kAboutHeight, dpi), dpi);
+            if (st) st->aboutUsesDwmCorners = dwm;
 
             HWND whatsNewBtn = CreateWindowExW(
                 0, L"BUTTON", L"What's New",
@@ -445,9 +451,7 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         case WM_NCHITTEST: {
             POINT pt{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
             ScreenToClient(hwnd, &pt);
-            if (pt.y >= 0 && pt.y < S(56, st ? st->dpi : 96u)) {
-                return HTCAPTION;
-            }
+            if (pt.y >= 0 && pt.y < S(56, st ? st->dpi : 96u)) return HTCAPTION;
             return HTCLIENT;
         }
         case WM_KEYDOWN: {
@@ -480,7 +484,7 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                                           : (pressed ? kColSurface : kColBtnBg);
                 const COLORREF border = isPrimary ? kColAccentBlue : kColBtnBorder;
                 FillRect(hdc, &rc, st->bgBrush);
-                DrawRoundedRect(hdc, rc, S(8, st->dpi), fill, border);
+                DrawRoundedRectGdi(hdc, rc, S(8, st->dpi), fill, border);
                 SetBkMode(hdc, TRANSPARENT);
                 SetTextColor(hdc, kColText);
                 HGDIOBJ oldF = SelectObject(hdc, isPrimary ? (st->boldFont ? st->boldFont : st->font) : st->font);
@@ -514,18 +518,16 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             const UINT dpi = st->dpi;
             auto d = [dpi](int v) noexcept { return S(v, dpi); };
 
-            // Outer rounded border (only on Windows 10 GDI region fallback; Win11 DWM draws native crisp border)
             if (!st->aboutUsesDwmCorners) {
                 HPEN bPen = CreatePen(PS_SOLID, 1, kColCardBorder);
                 HGDIOBJ oldBr = SelectObject(hdc, GetStockObject(NULL_BRUSH));
                 HGDIOBJ oldPn = SelectObject(hdc, bPen);
-                RoundRect(hdc, 0, 0, cw, ch, d(kWindowRadius), d(kWindowRadius));
+                RoundRect(hdc, 0, 0, cw, ch, d(kWindowRadiusDip), d(kWindowRadiusDip));
                 SelectObject(hdc, oldBr);
                 SelectObject(hdc, oldPn);
                 DeleteObject(bPen);
             }
 
-            // Header with large icon + title
             if (st->logoIconLarge) {
                 DrawIconEx(hdc, d(20), d(16), st->logoIconLarge, d(32), d(32), 0, nullptr, DI_NORMAL);
             }
@@ -538,11 +540,10 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             SelectObject(hdc, st->smallFont);
             SetTextColor(hdc, kColMuted);
             RECT subRc{d(62), d(36), cw - d(20), d(54)};
-            DrawTextW(hdc, L"Zero-Copy GPU Screen & Game Recorder for Windows", -1, &subRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            DrawTextW(hdc, L"Pure Win32 + Direct2D / D3D11 Screen & Game Recorder", -1, &subRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
-            // Card 1: Created By
             RECT credCard{d(18), d(64), cw - d(18), d(146)};
-            DrawRoundedRect(hdc, credCard, d(12), kColCard, kColCardBorder);
+            DrawRoundedRectGdi(hdc, credCard, d(12), kColCard, kColCardBorder);
 
             SelectObject(hdc, st->boldFont ? st->boldFont : st->font);
             SetTextColor(hdc, kColAccentPurple);
@@ -558,29 +559,26 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 L"Gemini  \u2014  Co-Developer & Systems Architecture",
                 -1, &cBody, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
 
-            // Card 2: How We Made RecBai
             RECT howCard{d(18), d(156), cw - d(18), ch - d(58)};
-            DrawRoundedRect(hdc, howCard, d(12), kColCard, kColCardBorder);
+            DrawRoundedRectGdi(hdc, howCard, d(12), kColCard, kColCardBorder);
 
             SelectObject(hdc, st->boldFont ? st->boldFont : st->font);
             SetTextColor(hdc, kColAccentBlue);
             RECT hHead{d(32), d(166), cw - d(32), d(186)};
-            DrawTextW(hdc, L"HOW RECBAI WORKS", -1, &hHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            DrawTextW(hdc, L"HOW RECBAI v2 WORKS", -1, &hHead, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
             SelectObject(hdc, st->smallFont);
             SetTextColor(hdc, kColText);
             RECT hBody{d(32), d(190), cw - d(32), ch - d(66)};
             DrawTextW(
                 hdc,
-                L"\u2022 Pure C++20 & Native Win32 \u2014 zero Electron/WebView bloat, 0% idle CPU, Per-Monitor DPI v2, and native DWM Dark Mica.\n"
-                L"\u2022 Zero-Copy Direct3D 11 Pipeline \u2014 DXGI Desktop Duplication & WGC keep frames in GPU VRAM with hardware BGRA\u2192NV12 scaling.\n"
-                L"\u2022 Direct GPU Encoding \u2014 Async NVENC ring (Direct + Optimus Cross-GPU), AMD AMF (8-surface pool), and Intel QSV/MFT for HEVC/H.264/AV1.\n"
-                L"\u2022 Multi-Monitor & Overlay \u2014 Display picker, 30\u2013165 FPS pacing, pure-GPU cursor compositing, and compact capture-excluded status badge.\n"
-                L"\u2022 Low-Latency Audio Mixer \u2014 10 ms WASAPI hardware-QPC loopback + Clean Mic mixer with noise gate, auto-leveler, and live VU meters.\n"
-                L"\u2022 Review & Trim, Auto-Naming & Hotkeys \u2014 Frame-scrubbing Review & Trim, lossless FFmpeg stream-copy trim, active-game filenames, +faststart MP4/MKV, and F11/F12 hotkeys.",
+                L"\u2022 Pure Win32 + Direct2D 1.1 / D3D11 \u2014 GPU-rendered Fluent Dark Mica interface with DirectWrite typography, zero Electron/WebView bloat, and Per-Monitor DPI v2.\n"
+                L"\u2022 Zero-Copy Direct3D 11 Pipeline \u2014 DXGI Desktop Duplication & WGC with on-demand zero-copy Live Confidence Preview and hardware BGRA\u2192NV12 scaling.\n"
+                L"\u2022 Direct GPU Encoding \u2014 Async NVENC ring (Direct + Optimus Shared-Handle), AMD AMF (8-surface pool), and Intel QSV/MFT for HEVC/H.264/AV1 up to 165 FPS.\n"
+                L"\u2022 Low-Latency Audio Mixer \u2014 10 ms WASAPI hardware-QPC loopback + Clean Mic DSP with segmented LED VU meters.\n"
+                L"\u2022 Clips Library & Review/Trim Studio \u2014 On-demand clip browser, frame-scrubbing Review & Trim, lossless FFmpeg stream-copy trim, active-game naming, and F11/F12 hotkeys.",
                 -1, &hBody, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
 
-            // Footer note aligned dead-center with the What's New & Close buttons
             SelectObject(hdc, st->smallFont);
             SetTextColor(hdc, kColMuted);
             RECT footRc{d(20), ch - d(44), cw - d(216), ch - d(14)};
@@ -595,9 +593,7 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             return 0;
         }
         case WM_DESTROY: {
-            if (st && st->aboutHwnd == hwnd) {
-                st->aboutHwnd = nullptr;
-            }
+            if (st && st->aboutHwnd == hwnd) st->aboutHwnd = nullptr;
             return 0;
         }
     }
@@ -622,9 +618,7 @@ void ShowAboutWindow(UiState& st) {
         wc.lpszClassName = kAboutClass;
         wc.hIcon = st.logoIconLarge;
         wc.hIconSm = st.logoIcon;
-        if (RegisterClassExW(&wc)) {
-            classRegistered = true;
-        }
+        if (RegisterClassExW(&wc)) classRegistered = true;
     }
 
     const int aw = S(kAboutWidth, st.dpi);
@@ -640,9 +634,7 @@ void ShowAboutWindow(UiState& st) {
         WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
         x, y, aw, ah,
         st.hwnd, nullptr, hInst, &st);
-    if (st.aboutHwnd) {
-        SetForegroundWindow(st.aboutHwnd);
-    }
+    if (st.aboutHwnd) SetForegroundWindow(st.aboutHwnd);
 }
 
 LRESULT CALLBACK WhatsNewWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -656,11 +648,8 @@ LRESULT CALLBACK WhatsNewWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             const int curW = (cs && cs->cx > 0) ? cs->cx : S(kWhatsNewWidth, dpi);
             const int curH = (cs && cs->cy > 0) ? cs->cy : S(kWhatsNewHeight, dpi);
             ApplyDarkTitleBarAndMica(hwnd);
-            if (st) {
-                st->whatsNewUsesDwmCorners = ApplyWindowRounding(hwnd, curW, curH, dpi);
-            } else {
-                ApplyWindowRounding(hwnd, curW, curH, dpi);
-            }
+            const bool dwm = ApplyWindowRounding(hwnd, curW, curH, dpi);
+            if (st) st->whatsNewUsesDwmCorners = dwm;
 
             HWND okBtn = CreateWindowExW(
                 0, L"BUTTON", L"Got It",
@@ -676,9 +665,7 @@ LRESULT CALLBACK WhatsNewWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         case WM_NCHITTEST: {
             POINT pt{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
             ScreenToClient(hwnd, &pt);
-            if (pt.y >= 0 && pt.y < S(56, st ? st->dpi : 96u)) {
-                return HTCAPTION;
-            }
+            if (pt.y >= 0 && pt.y < S(56, st ? st->dpi : 96u)) return HTCAPTION;
             return HTCLIENT;
         }
         case WM_KEYDOWN: {
@@ -703,7 +690,7 @@ LRESULT CALLBACK WhatsNewWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 const RECT& rc = dis->rcItem;
                 const bool pressed = (dis->itemState & ODS_SELECTED) != 0;
                 FillRect(hdc, &rc, st->bgBrush);
-                DrawRoundedRect(hdc, rc, S(8, st->dpi), pressed ? kColSurface : kColAccentBlue, kColAccentBlue);
+                DrawRoundedRectGdi(hdc, rc, S(8, st->dpi), pressed ? kColSurface : kColAccentBlue, kColAccentBlue);
                 SetBkMode(hdc, TRANSPARENT);
                 SetTextColor(hdc, kColText);
                 HGDIOBJ oldF = SelectObject(hdc, st->boldFont ? st->boldFont : st->font);
@@ -739,7 +726,7 @@ LRESULT CALLBACK WhatsNewWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 HPEN bPen = CreatePen(PS_SOLID, 1, kColCardBorder);
                 HGDIOBJ oldBr = SelectObject(hdc, GetStockObject(NULL_BRUSH));
                 HGDIOBJ oldPn = SelectObject(hdc, bPen);
-                RoundRect(hdc, 0, 0, cw, ch, d(kWindowRadius), d(kWindowRadius));
+                RoundRect(hdc, 0, 0, cw, ch, d(kWindowRadiusDip), d(kWindowRadiusDip));
                 SelectObject(hdc, oldBr);
                 SelectObject(hdc, oldPn);
                 DeleteObject(bPen);
@@ -757,10 +744,10 @@ LRESULT CALLBACK WhatsNewWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             SelectObject(hdc, st->smallFont);
             SetTextColor(hdc, kColMuted);
             RECT subRc{d(62), d(36), cw - d(20), d(54)};
-            DrawTextW(hdc, L"Latest patches, encoder upgrades, and fixes", -1, &subRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            DrawTextW(hdc, L"Latest patches, Direct2D UI upgrades, and fixes", -1, &subRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
             RECT cardRc{d(18), d(64), cw - d(18), ch - d(58)};
-            DrawRoundedRect(hdc, cardRc, d(12), kColCard, kColCardBorder);
+            DrawRoundedRectGdi(hdc, cardRc, d(12), kColCard, kColCardBorder);
 
             SelectObject(hdc, st->smallFont);
             SetTextColor(hdc, kColText);
@@ -770,7 +757,7 @@ LRESULT CALLBACK WhatsNewWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             SelectObject(hdc, st->smallFont);
             SetTextColor(hdc, kColMuted);
             RECT footRc{d(20), ch - d(44), cw - d(116), ch - d(14)};
-            DrawTextW(hdc, L"View anytime via Logo \u2192 What's New", -1, &footRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            DrawTextW(hdc, L"View anytime via the version pill or Settings", -1, &footRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
             SelectObject(hdc, oldFont);
             BitBlt(hdcScreen, 0, 0, cw, ch, hdc, 0, 0, SRCCOPY);
@@ -781,9 +768,7 @@ LRESULT CALLBACK WhatsNewWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             return 0;
         }
         case WM_DESTROY: {
-            if (st && st->whatsNewHwnd == hwnd) {
-                st->whatsNewHwnd = nullptr;
-            }
+            if (st && st->whatsNewHwnd == hwnd) st->whatsNewHwnd = nullptr;
             return 0;
         }
     }
@@ -808,9 +793,7 @@ void ShowWhatsNewWindow(UiState& st) {
         wc.lpszClassName = kWhatsNewClass;
         wc.hIcon = st.logoIconLarge;
         wc.hIconSm = st.logoIcon;
-        if (RegisterClassExW(&wc)) {
-            classRegistered = true;
-        }
+        if (RegisterClassExW(&wc)) classRegistered = true;
     }
 
     const int ww = S(kWhatsNewWidth, st.dpi);
@@ -835,9 +818,7 @@ void ShowWhatsNewWindow(UiState& st) {
         WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
         x, y, ww, wh,
         st.hwnd, nullptr, hInst, &st);
-    if (st.whatsNewHwnd) {
-        SetForegroundWindow(st.whatsNewHwnd);
-    }
+    if (st.whatsNewHwnd) SetForegroundWindow(st.whatsNewHwnd);
 }
 
 LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -884,14 +865,13 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             HBITMAP bmp = CreateCompatibleBitmap(hdcScreen, cw, ch);
             HGDIOBJ oldBmp = SelectObject(hdc, bmp);
 
-            HBRUSH ovBg = CreateSolidBrush(RGB(16, 19, 26));
+            HBRUSH ovBg = CreateSolidBrush(RGB(13, 16, 23));
             FillRect(hdc, &cr, ovBg);
             DeleteObject(ovBg);
             if (!st->overlayUsesDwmCorners) {
-                DrawRoundedRect(hdc, cr, d(10), RGB(16, 19, 26), kColCardBorder);
+                DrawRoundedRectGdi(hdc, cr, d(10), RGB(13, 16, 23), kColCardBorder);
             }
 
-            // Compact status indicator dot
             const int dotSz = d(7);
             const int dotX = d(8);
             const int dotY = (ch - dotSz) / 2;
@@ -920,9 +900,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             return 0;
         }
         case WM_DESTROY: {
-            if (st && st->overlayHwnd == hwnd) {
-                st->overlayHwnd = nullptr;
-            }
+            if (st && st->overlayHwnd == hwnd) st->overlayHwnd = nullptr;
             return 0;
         }
     }
@@ -953,9 +931,7 @@ void ShowOrUpdateStatusOverlay(UiState& st, const std::wstring& text, COLORREF d
         wc.hInstance = hInst;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.lpszClassName = kOverlayClass;
-        if (RegisterClassExW(&wc)) {
-            classRegistered = true;
-        }
+        if (RegisterClassExW(&wc)) classRegistered = true;
     }
 
     const int ow = S(98, st.dpi);
@@ -993,9 +969,37 @@ void ShowOrUpdateStatusOverlay(UiState& st, const std::wstring& text, COLORREF d
     }
 }
 
-LRESULT HandleSliderCustomDraw(LPNMCUSTOMDRAW cd, HWND slider, COLORREF accent);
-void UpdateControlEnabledState(UiState& st, bool recording);
-void PlayCueBeepAsync(bool enabled, DWORD freqHz, DWORD durationMs, bool doubleBeep, DWORD delayMs);
+LRESULT HandleTrimSliderCustomDraw(LPNMCUSTOMDRAW cd, HWND slider, COLORREF accent) {
+    if (cd->dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+    if (cd->dwDrawStage == CDDS_ITEMPREPAINT) {
+        const UINT dpi = GetDpiForWindow(slider);
+        if (cd->dwItemSpec == TBCD_CHANNEL) {
+            RECT r = cd->rc;
+            const int mid = (r.top + r.bottom) / 2;
+            const int halfH = std::max(2, S(3, dpi));
+            const int rad = std::max(2, S(4, dpi));
+            RECT track{r.left, mid - halfH, r.right, mid + halfH};
+            DrawRoundedRectGdi(cd->hdc, track, rad, kColMeterBg, kColCardBorder);
+
+            RECT thumbRc{};
+            SendMessageW(slider, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&thumbRc));
+            const int thumbCenterX = std::clamp(
+                static_cast<int>((thumbRc.left + thumbRc.right) / 2),
+                static_cast<int>(track.left),
+                static_cast<int>(track.right));
+            if (thumbCenterX > track.left + 2) {
+                RECT filled{track.left, track.top, thumbCenterX, track.bottom};
+                DrawRoundedRectGdi(cd->hdc, filled, rad, accent, accent);
+            }
+            return CDRF_SKIPDEFAULT;
+        }
+        if (cd->dwItemSpec == TBCD_THUMB) {
+            DrawRoundedRectGdi(cd->hdc, cd->rc, std::max(3, S(6, dpi)), kColText, kColCardBorder);
+            return CDRF_SKIPDEFAULT;
+        }
+    }
+    return CDRF_DODEFAULT;
+}
 
 constexpr int kTrimWidth = 504;
 constexpr int kTrimHeight = 528;
@@ -1018,11 +1022,8 @@ std::wstring FormatSecondsTenth(double sec) {
     const int secs = (totalTenths % 600) / 10;
     const int tenths = totalTenths % 10;
     wchar_t buf[32]{};
-    if (hrs > 0) {
-        std::swprintf(buf, 32, L"%d:%02d:%02d.%d", hrs, mins, secs, tenths);
-    } else {
-        std::swprintf(buf, 32, L"%02d:%02d.%d", mins, secs, tenths);
-    }
+    if (hrs > 0) std::swprintf(buf, 32, L"%d:%02d:%02d.%d", hrs, mins, secs, tenths);
+    else std::swprintf(buf, 32, L"%02d:%02d.%d", mins, secs, tenths);
     return buf;
 }
 
@@ -1109,9 +1110,7 @@ void SplitFilePath(const std::wstring& fullPath,
 }
 
 void JoinTrimThread(UiState& st) {
-    if (st.trimThread.joinable()) {
-        st.trimThread.join();
-    }
+    if (st.trimThread.joinable()) st.trimThread.join();
 }
 
 void StopTrimPreviewWorker(UiState& st) {
@@ -1121,9 +1120,7 @@ void StopTrimPreviewWorker(UiState& st) {
         st.trimPreviewHasRequest = false;
     }
     st.trimPreviewCv.notify_all();
-    if (st.trimPreviewThread.joinable()) {
-        st.trimPreviewThread.join();
-    }
+    if (st.trimPreviewThread.joinable()) st.trimPreviewThread.join();
     st.trimPreviewer.Close();
     {
         std::lock_guard<std::mutex> lock(st.trimPreviewMutex);
@@ -1248,12 +1245,11 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             const int cw = cs->cx;
             const int ch = cs->cy;
             ApplyDarkTitleBarAndMica(hwnd);
+            const bool dwm = ApplyWindowRounding(hwnd, cw, ch, dpi);
             if (st) {
-                st->trimUsesDwmCorners = ApplyWindowRounding(hwnd, cw, ch, dpi);
+                st->trimUsesDwmCorners = dwm;
                 st->trimPreviewMaxW = std::max(160, cw - d(48));
                 st->trimPreviewMaxH = d(256);
-            } else {
-                ApplyWindowRounding(hwnd, cw, ch, dpi);
             }
 
             HINSTANCE hInst = cs->hInstance;
@@ -1266,7 +1262,6 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             std::wstring dir, stem, ext;
             if (st) SplitFilePath(st->trimSourcePath, dir, stem, ext);
 
-            // Row 1 inside Controls Card (y = 342): Name
             HWND lName = CreateWindowExW(0, L"STATIC", L"Name:", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
                                          d(28), d(344), d(46), d(24), hwnd, nullptr, hInst, nullptr);
             HWND nameEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", stem.c_str(),
@@ -1277,7 +1272,6 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                                           cw - d(64), d(344), d(38), d(24), hwnd,
                                           reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTrimExtLbl)), hInst, nullptr);
 
-            // Row 2 (y = 378): Start Slider + Custom Timestamp Edit
             HWND lStart = CreateWindowExW(0, L"STATIC", L"Start:", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
                                           d(28), d(378), d(46), d(24), hwnd, nullptr, hInst, nullptr);
             HWND sSl = CreateWindowExW(0, TRACKBAR_CLASSW, nullptr,
@@ -1289,7 +1283,6 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                                          cw - d(100), d(378), d(72), d(24), hwnd,
                                          reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTrimStartEdit)), hInst, nullptr);
 
-            // Row 3 (y = 412): End Slider + Custom Timestamp Edit
             HWND lEnd = CreateWindowExW(0, L"STATIC", L"End:", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
                                         d(28), d(412), d(46), d(24), hwnd, nullptr, hInst, nullptr);
             HWND eSl = CreateWindowExW(0, TRACKBAR_CLASSW, nullptr,
@@ -1301,13 +1294,11 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                                          cw - d(100), d(412), d(72), d(24), hwnd,
                                          reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTrimEndEdit)), hInst, nullptr);
 
-            // Row 4 (y = 442): Info label
             HWND infoLbl = CreateWindowExW(0, L"STATIC", L"Selection: 00:00.0  \u2022  Lossless trim (replaces original)",
                                            WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
                                            d(28), d(442), cw - d(56), d(20), hwnd,
                                            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTrimInfoLbl)), hInst, nullptr);
 
-            // Bottom Action Bar
             HWND delBtn = CreateWindowExW(0, L"BUTTON", L"Delete",
                                           WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
                                           d(18), ch - d(46), d(74), d(30), hwnd,
@@ -1328,8 +1319,7 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             setF(lStart, fNorm); setF(sEdit, fNorm);
             setF(lEnd, fNorm); setF(eEdit, fNorm);
             setF(infoLbl, fSmall);
-            setF(delBtn, fNorm);
-            setF(saveBtn, fNorm); setF(cancelBtn, fNorm);
+            setF(delBtn, fNorm); setF(saveBtn, fNorm); setF(cancelBtn, fNorm);
 
             if (st) {
                 st->trimStartSec = 0.0;
@@ -1368,11 +1358,8 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                 int sPos = static_cast<int>(SendMessageW(sSl, TBM_GETPOS, 0, 0));
                 int ePos = static_cast<int>(SendMessageW(eSl, TBM_GETPOS, 0, 0));
                 const bool movedStart = (reinterpret_cast<HWND>(lParam) == sSl);
-                if (movedStart && sPos >= ePos - 5) {
-                    sPos = std::max(0, ePos - 5);
-                } else if (!movedStart && ePos <= sPos + 5) {
-                    ePos = std::min(1000, sPos + 5);
-                }
+                if (movedStart && sPos >= ePos - 5) sPos = std::max(0, ePos - 5);
+                else if (!movedStart && ePos <= sPos + 5) ePos = std::min(1000, sPos + 5);
                 st->trimStartSec = (static_cast<double>(sPos) / 1000.0) * st->trimDurationSec;
                 st->trimEndSec = (static_cast<double>(ePos) / 1000.0) * st->trimDurationSec;
                 SyncTrimControlsFromTimes(hwnd, *st, true, true);
@@ -1385,10 +1372,10 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                 auto* hdr = reinterpret_cast<NMHDR*>(lParam);
                 if (hdr && hdr->code == NM_CUSTOMDRAW) {
                     if (hdr->idFrom == kIdTrimStartSlider) {
-                        return HandleSliderCustomDraw(reinterpret_cast<LPNMCUSTOMDRAW>(lParam), hdr->hwndFrom, kColAccentBlue);
+                        return HandleTrimSliderCustomDraw(reinterpret_cast<LPNMCUSTOMDRAW>(lParam), hdr->hwndFrom, kColAccentBlue);
                     }
                     if (hdr->idFrom == kIdTrimEndSlider) {
-                        return HandleSliderCustomDraw(reinterpret_cast<LPNMCUSTOMDRAW>(lParam), hdr->hwndFrom, kColAccentGreen);
+                        return HandleTrimSliderCustomDraw(reinterpret_cast<LPNMCUSTOMDRAW>(lParam), hdr->hwndFrom, kColAccentGreen);
                     }
                 }
             }
@@ -1471,11 +1458,10 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                 const std::wstring delPath = st->trimSourcePath;
                 StopTrimPreviewWorker(*st);
                 if (DeleteFileW(delPath.c_str())) {
-                    if (st->lastSavedPath == delPath) {
-                        st->lastSavedPath.clear();
-                    }
-                    SetWindowTextW(st->statusLabel, L"Recording deleted.");
-                    UpdateControlEnabledState(*st, st->engine.IsRecording());
+                    if (st->lastSavedPath == delPath) st->lastSavedPath.clear();
+                    if (st->activeTab == 1) RefreshClipsList(*st);
+                    UpdateStorageFreeText(*st);
+                    SetUiStatus(*st, L"Recording deleted.");
                     DestroyWindow(hwnd);
                 } else {
                     SetWindowTextW(GetDlgItem(hwnd, kIdTrimInfoLbl), L"Failed to delete file (it may be open in another app).");
@@ -1487,7 +1473,6 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             if (id == kIdTrimSaveBtn && code == BN_CLICKED) {
                 if (st->trimBusy.exchange(true, std::memory_order_acq_rel)) return 0;
 
-                // Commit any pending typed Start/End timestamps before saving
                 wchar_t sBuf[64]{}, eBuf[64]{};
                 GetWindowTextW(GetDlgItem(hwnd, kIdTrimStartEdit), sBuf, 64);
                 GetWindowTextW(GetDlgItem(hwnd, kIdTrimEndEdit), eBuf, 64);
@@ -1515,25 +1500,23 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
 
                 if (!renamed && !trimmed) {
                     st->trimBusy.store(false, std::memory_order_release);
-                    SetWindowTextW(st->statusLabel, L"No changes to save.");
+                    SetUiStatus(*st, L"No changes to save.");
                     DestroyWindow(hwnd);
                     return 0;
                 }
 
-                // Release preview decoder handle before renaming or replacing the source file
                 StopTrimPreviewWorker(*st);
 
                 if (!trimmed && renamed) {
                     if (MoveFileExW(srcW.c_str(), destW.c_str(), MOVEFILE_REPLACE_EXISTING)) {
                         st->lastSavedPath = destW;
-                        const std::wstring msgText = L"Renamed to " + newStem + ext + L".";
-                        SetWindowTextW(st->statusLabel, msgText.c_str());
+                        if (st->activeTab == 1) RefreshClipsList(*st);
+                        SetUiStatus(*st, L"Renamed to " + newStem + ext + L".");
                         PlayCueBeepAsync(st->settings.audioCue, 760, 70, false, 0);
                     } else {
-                        SetWindowTextW(st->statusLabel, L"Rename failed (file may be in use).");
+                        SetUiStatus(*st, L"Rename failed (file may be in use).");
                     }
                     st->trimBusy.store(false, std::memory_order_release);
-                    UpdateControlEnabledState(*st, st->engine.IsRecording());
                     DestroyWindow(hwnd);
                     return 0;
                 }
@@ -1544,8 +1527,7 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                 const std::string srcUtf8 = WideToUtf8(srcW);
                 const std::string tmpUtf8 = WideToUtf8(tmpW);
 
-                if (st->trimBtn) EnableWindow(st->trimBtn, FALSE);
-                SetWindowTextW(st->statusLabel, L"Trimming video (lossless stream copy)...");
+                SetUiStatus(*st, L"Trimming video (lossless stream copy)...");
                 DestroyWindow(hwnd);
 
                 JoinTrimThread(*st);
@@ -1604,7 +1586,7 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                     border = fill;
                 }
                 FillRect(hdc, &rc, st->bgBrush);
-                DrawRoundedRect(hdc, rc, S(8, st->dpi), fill, border);
+                DrawRoundedRectGdi(hdc, rc, S(8, st->dpi), fill, border);
                 SetBkMode(hdc, TRANSPARENT);
                 SetTextColor(hdc, kColText);
                 HGDIOBJ oldF = SelectObject(hdc, (isPrimary || isDelete) ? (st->boldFont ? st->boldFont : st->font) : st->font);
@@ -1641,7 +1623,7 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                 HPEN bPen = CreatePen(PS_SOLID, 1, kColCardBorder);
                 HGDIOBJ oldBr = SelectObject(hdc, GetStockObject(NULL_BRUSH));
                 HGDIOBJ oldPn = SelectObject(hdc, bPen);
-                RoundRect(hdc, 0, 0, cw, ch, d(kWindowRadius), d(kWindowRadius));
+                RoundRect(hdc, 0, 0, cw, ch, d(kWindowRadiusDip), d(kWindowRadiusDip));
                 SelectObject(hdc, oldBr);
                 SelectObject(hdc, oldPn);
                 DeleteObject(bPen);
@@ -1660,9 +1642,8 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             RECT subRc{d(20), d(34), cw - d(20), d(52)};
             DrawTextW(hdc, subStr.c_str(), -1, &subRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-            // Preview Card (y = 60 .. 324)
             RECT prevCard{d(18), d(60), cw - d(18), d(324)};
-            DrawRoundedRect(hdc, prevCard, d(12), RGB(10, 12, 16), kColCardBorder);
+            DrawRoundedRectGdi(hdc, prevCard, d(12), RGB(10, 12, 16), kColCardBorder);
 
             {
                 std::lock_guard<std::mutex> lock(st->trimPreviewMutex);
@@ -1680,7 +1661,7 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                     BITMAPINFO bmi{};
                     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
                     bmi.bmiHeader.biWidth = st->trimPreviewW;
-                    bmi.bmiHeader.biHeight = -st->trimPreviewH;  // top-down
+                    bmi.bmiHeader.biHeight = -st->trimPreviewH;
                     bmi.bmiHeader.biPlanes = 1;
                     bmi.bmiHeader.biBitCount = 32;
                     bmi.bmiHeader.biCompression = BI_RGB;
@@ -1696,9 +1677,8 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                 }
             }
 
-            // Controls Card (y = 332 .. ch - 56)
             RECT ctrlCard{d(18), d(332), cw - d(18), ch - d(56)};
-            DrawRoundedRect(hdc, ctrlCard, d(12), kColCard, kColCardBorder);
+            DrawRoundedRectGdi(hdc, ctrlCard, d(12), kColCard, kColCardBorder);
 
             SelectObject(hdc, oldFont);
             BitBlt(hdcScreen, 0, 0, cw, ch, hdc, 0, 0, SRCCOPY);
@@ -1711,9 +1691,7 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         case WM_DESTROY: {
             if (st) {
                 StopTrimPreviewWorker(*st);
-                if (st->trimHwnd == hwnd) {
-                    st->trimHwnd = nullptr;
-                }
+                if (st->trimHwnd == hwnd) st->trimHwnd = nullptr;
             }
             return 0;
         }
@@ -1721,10 +1699,10 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-void ShowQuickTrimWindow(UiState& st, bool fromPostRecord = false) {
+void ShowQuickTrimWindow(UiState& st, bool fromPostRecord) {
     if (st.engine.IsRecording() || st.trimBusy.load(std::memory_order_acquire)) return;
     if (st.lastSavedPath.empty() || GetFileAttributesW(st.lastSavedPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        SetWindowTextW(st.statusLabel, L"No saved recording available to review or trim.");
+        SetUiStatus(st, L"No saved recording available to review or trim.");
         return;
     }
     if (st.trimHwnd && IsWindow(st.trimHwnd)) {
@@ -1741,14 +1719,12 @@ void ShowQuickTrimWindow(UiState& st, bool fromPostRecord = false) {
             probed = true;
             break;
         }
-        if (attempt + 1 < maxTries) {
-            Sleep(40);
-        }
+        if (attempt + 1 < maxTries) Sleep(40);
     }
     if (!probed) {
         LogLine("WARN", "ReviewTrim: ProbeVideoDurationSec failed or too short (dur=%.3f) for %s",
                 durSec, utf8Path.c_str());
-        SetWindowTextW(st.statusLabel, L"Recording is too short or unreadable to review.");
+        SetUiStatus(st, L"Recording is too short or unreadable to review.");
         return;
     }
     st.trimSourcePath = st.lastSavedPath;
@@ -1766,9 +1742,7 @@ void ShowQuickTrimWindow(UiState& st, bool fromPostRecord = false) {
         wc.lpszClassName = kTrimClass;
         wc.hIcon = st.logoIconLarge;
         wc.hIconSm = st.logoIcon;
-        if (RegisterClassExW(&wc)) {
-            classRegistered = true;
-        }
+        if (RegisterClassExW(&wc)) classRegistered = true;
     }
 
     st.pendingPostRecordReview = false;
@@ -1797,9 +1771,7 @@ void ShowQuickTrimWindow(UiState& st, bool fromPostRecord = false) {
 }
 
 void QueueOrShowPostRecordReview(UiState& st) {
-    if (!st.settings.postRecordPopup || st.lastSavedPath.empty()) {
-        return;
-    }
+    if (!st.settings.postRecordPopup || st.lastSavedPath.empty()) return;
     const bool recBaiFocused =
         IsWindowVisible(st.hwnd) && !IsIconic(st.hwnd) && (GetForegroundWindow() == st.hwnd);
     if (recBaiFocused) {
@@ -1809,6 +1781,8 @@ void QueueOrShowPostRecordReview(UiState& st) {
         st.pendingPostRecordReview = true;
     }
 }
+
+// ==================== AUDIO CUES, HOTKEYS, FILE & TRAY HELPERS ====================
 
 std::wstring SanitizeFilePrefix(const std::wstring& raw) {
     std::wstring out;
@@ -1843,14 +1817,10 @@ std::wstring ExtractWindowPrefix(HWND targetHwnd) {
     }
     DWORD pid = 0;
     GetWindowThreadProcessId(targetHwnd, &pid);
-    if (pid == 0 || pid == GetCurrentProcessId()) {
-        return L"RecBai";
-    }
+    if (pid == 0 || pid == GetCurrentProcessId()) return L"RecBai";
     wchar_t titleBuf[128]{};
     if (GetWindowTextW(targetHwnd, titleBuf, 128) > 0) {
-        std::wstring title(titleBuf);
-        // Strip common trailing app/browser suffixes like " - Google Chrome" if very long, or keep clean game title.
-        const std::wstring clean = SanitizeFilePrefix(title);
+        const std::wstring clean = SanitizeFilePrefix(titleBuf);
         if (clean != L"RecBai") return clean;
     }
     HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
@@ -1894,17 +1864,17 @@ std::vector<uint8_t> BuildSineChimeWav(DWORD freqHz, DWORD durationMs) {
     wav[8] = 'W'; wav[9] = 'A'; wav[10] = 'V'; wav[11] = 'E';
     wav[12] = 'f'; wav[13] = 'm'; wav[14] = 't'; wav[15] = ' ';
     writeU32(16, 16u);
-    writeU16(20, 1u);           // PCM
-    writeU16(22, 1u);           // Mono
+    writeU16(20, 1u);
+    writeU16(22, 1u);
     writeU32(24, kSampleRate);
     writeU32(28, kSampleRate * 2u);
-    writeU16(32, 2u);           // Block align
-    writeU16(34, 16u);          // 16-bit
+    writeU16(32, 2u);
+    writeU16(34, 16u);
     wav[36] = 'd'; wav[37] = 'a'; wav[38] = 't'; wav[39] = 'a';
     writeU32(40, dataBytes);
 
     constexpr double kTwoPi = 6.28318530717958647692;
-    const uint32_t fadeSamples = std::min<uint32_t>(numSamples / 4u, 220u);  // 5 ms smooth envelope
+    const uint32_t fadeSamples = std::min<uint32_t>(numSamples / 4u, 220u);
     auto* pcm = reinterpret_cast<int16_t*>(wav.data() + 44u);
     for (uint32_t i = 0; i < numSamples; ++i) {
         double env = 1.0;
@@ -1920,15 +1890,14 @@ std::vector<uint8_t> BuildSineChimeWav(DWORD freqHz, DWORD durationMs) {
     return wav;
 }
 
-// Plays chime synchronously BEFORE recording/resuming starts so WASAPI loopback never records the beep.
 void PlayCueBeepSync(bool enabled, DWORD freqHz, DWORD durationMs) {
     if (!enabled) return;
     const auto wav = BuildSineChimeWav(freqHz, durationMs);
     PlaySoundW(reinterpret_cast<LPCWSTR>(wav.data()), nullptr, SND_MEMORY | SND_SYNC | SND_NODEFAULT);
-    Sleep(30);  // Let audio output buffer finish draining before WASAPI loopback opens
+    Sleep(30);
 }
 
-void PlayCueBeepAsync(bool enabled, DWORD freqHz, DWORD durationMs, bool doubleBeep = false, DWORD delayMs = 0) {
+void PlayCueBeepAsync(bool enabled, DWORD freqHz, DWORD durationMs, bool doubleBeep, DWORD delayMs) {
     if (!enabled) return;
     std::thread([freqHz, durationMs, doubleBeep, delayMs]() {
         if (delayMs > 0) Sleep(delayMs);
@@ -1955,49 +1924,93 @@ std::wstring FormatHotkey(UINT mod, UINT vk) {
     if (mod & MOD_ALT) out += L"Alt+";
     if (mod & MOD_SHIFT) out += L"Shift+";
 
-    if (vk >= VK_F1 && vk <= VK_F24) {
-        out += L"F" + std::to_wstring(vk - VK_F1 + 1);
-        return out;
-    }
+    if (vk >= VK_F1 && vk <= VK_F24) return out + L"F" + std::to_wstring(vk - VK_F1 + 1);
     if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) {
         out.push_back(static_cast<wchar_t>(vk));
         return out;
     }
-    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) {
-        out += L"Num" + std::to_wstring(vk - VK_NUMPAD0);
-        return out;
-    }
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) return out + L"Num" + std::to_wstring(vk - VK_NUMPAD0);
     switch (vk) {
-        case VK_SPACE:  out += L"Space"; return out;
-        case VK_TAB:    out += L"Tab"; return out;
-        case VK_INSERT: out += L"Ins"; return out;
-        case VK_DELETE: out += L"Del"; return out;
-        case VK_HOME:   out += L"Home"; return out;
-        case VK_END:    out += L"End"; return out;
-        case VK_PRIOR:  out += L"PgUp"; return out;
-        case VK_NEXT:   out += L"PgDn"; return out;
-        case VK_PAUSE:  out += L"Pause"; return out;
+        case VK_SPACE:  return out + L"Space";
+        case VK_TAB:    return out + L"Tab";
+        case VK_INSERT: return out + L"Ins";
+        case VK_DELETE: return out + L"Del";
+        case VK_HOME:   return out + L"Home";
+        case VK_END:    return out + L"End";
+        case VK_PRIOR:  return out + L"PgUp";
+        case VK_NEXT:   return out + L"PgDn";
+        case VK_PAUSE:  return out + L"Pause";
         default: break;
     }
     const UINT sc = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
     wchar_t nameBuf[32]{};
     if (sc != 0 && GetKeyNameTextW(static_cast<LONG>(sc << 16), nameBuf, 32) > 0) {
-        out += nameBuf;
-        return out;
+        return out + nameBuf;
     }
-    out += L"Key " + std::to_wstring(vk);
-    return out;
+    return out + L"Key " + std::to_wstring(vk);
 }
 
 uint32_t AudioPresetToBitrate(int preset) noexcept {
     switch (preset) {
-        case 0:  return 96;   // Mic-only compact voice bitrate when Game Audio is Off
-        case 1:  return 64;   // Low (64k • Small)
-        case 2:  return 96;   // Medium (96k • Compact Default)
-        case 3:  return 192;  // High (192k • Crisp)
-        case 4:  return 256;  // Ultra (256k • Studio)
+        case 0:  return 96;
+        case 1:  return 64;
+        case 2:  return 96;
+        case 3:  return 192;
+        case 4:  return 256;
         default: return 128;
     }
+}
+
+uint32_t FpsIndexToValue(int idx) noexcept {
+    static constexpr uint32_t kFpsTable[8] = {30u, 48u, 60u, 75u, 90u, 120u, 144u, 165u};
+    return kFpsTable[std::clamp(idx, 0, 7)];
+}
+
+VideoCodec CodecIndexToEnum(int idx) noexcept {
+    if (idx == 1) return VideoCodec::H264;
+    if (idx == 2) return VideoCodec::AV1;
+    return VideoCodec::HEVC;
+}
+
+const wchar_t* CodecShortName(int idx) noexcept {
+    if (idx == 1) return L"H.264";
+    if (idx == 2) return L"AV1";
+    return L"HEVC";
+}
+
+const wchar_t* ResolutionLabel(int idx) noexcept {
+    static constexpr const wchar_t* kLabels[5] = {
+        L"Original", L"1080p HD", L"900p Tiny", L"720p HD", L"480p Small"
+    };
+    return kLabels[std::clamp(idx, 0, 4)];
+}
+
+const wchar_t* QualityPresetLabel(int idx) noexcept {
+    static constexpr const wchar_t* kLabels[5] = {
+        L"Low (45% \u2022 Tiny)", L"Medium (65%)", L"High (80% \u2022 Default)", L"Ultra (100%)", L"Custom %"
+    };
+    return kLabels[std::clamp(idx, 0, 4)];
+}
+
+const wchar_t* AudioPresetLabel(int idx) noexcept {
+    static constexpr const wchar_t* kLabels[5] = {
+        L"Off (Mute)", L"Low (64k)", L"Medium (96k)", L"High (192k)", L"Ultra (256k)"
+    };
+    return kLabels[std::clamp(idx, 0, 4)];
+}
+
+const wchar_t* AutoStopLabel(int idx) noexcept {
+    static constexpr const wchar_t* kLabels[10] = {
+        L"Off", L"30 sec", L"60 sec", L"90 sec", L"120 sec",
+        L"20 MB (Discord)", L"25 MB (Discord)", L"50 MB (Discord)", L"100 MB (Discord)", L"1 GB (Discord)"
+    };
+    return kLabels[std::clamp(idx, 0, 9)];
+}
+
+const wchar_t* VendorEncoderTag(GpuVendor vendor) noexcept {
+    if (vendor == GpuVendor::Nvidia) return L"NVENC";
+    if (vendor == GpuVendor::Amd) return L"AMF";
+    return L"QSV / MFT";
 }
 
 std::wstring MakeTimestampedPath(const std::wstring& dir,
@@ -2036,382 +2049,56 @@ std::wstring ExtractDirectory(const std::wstring& fullPath) {
     return (slash != std::wstring::npos) ? fullPath.substr(0, slash) : L"";
 }
 
-std::wstring GetControlText(HWND ctrl) {
-    const int len = GetWindowTextLengthW(ctrl);
-    if (len <= 0) return {};
-    std::wstring buf(static_cast<size_t>(len), L'\0');
-    GetWindowTextW(ctrl, buf.data(), len + 1);
-    return buf;
-}
-
-VideoCodec SelectedCodec(const UiState& st) {
-    const LRESULT idx = SendMessageW(st.codecCombo, CB_GETCURSEL, 0, 0);
-    if (idx == 1) return VideoCodec::H264;
-    if (idx == 2) return VideoCodec::AV1;
-    return VideoCodec::HEVC;  // 0 = HEVC (Default)
-}
-
-int SelectedFormat(const UiState& st) {
-    return static_cast<int>(SendMessageW(st.formatCombo, CB_GETCURSEL, 0, 0));
-}
-
-void InvalidateLiveRegions(HWND hwnd) {
-    RECT cr{};
-    GetClientRect(hwnd, &cr);
-    const UINT dpi = GetDpiForWindow(hwnd);
-    const int cw = std::max(S(kMinClientWidth, dpi), static_cast<int>(cr.right - cr.left));
-    RECT timerRc{S(16, dpi), S(46, dpi), cw - S(16, dpi), S(102, dpi)};
-    RECT meterRc{S(16, dpi), S(300, dpi), cw - S(16, dpi), S(316, dpi)};
-    InvalidateRect(hwnd, &timerRc, FALSE);
-    InvalidateRect(hwnd, &meterRc, FALSE);
-}
-
-void UpdateQualityLabel(UiState& st) {
-    const int pct = static_cast<int>(SendMessageW(st.qualitySlider, TBM_GETPOS, 0, 0));
-    wchar_t buf[16]{};
-    std::swprintf(buf, 16, L"%d%%", pct);
-    SetWindowTextW(st.qualityValLabel, buf);
-}
-
-void ApplyVideoQualityPresetToUi(UiState& st, int preset) {
-    if (preset < 0 || preset > 3) return;
-    st.updatingControls = true;
-
-    // Presets adjust ONLY Quality % (never overwrite the user's chosen Size or FPS!).
-    int pct = 80;
-    if (preset == 0) pct = 45;
-    else if (preset == 1) pct = 65;
-    else if (preset == 2) pct = 80;
-    else if (preset == 3) pct = 100;
-
-    SendMessageW(st.qualitySlider, TBM_SETPOS, TRUE, pct);
-    InvalidateRect(st.qualitySlider, nullptr, FALSE);
-    UpdateQualityLabel(st);
-
-    st.settings.videoQualityPreset = preset;
-    st.settings.qualityPercent = pct;
-    st.settings.qp = QualityPercentToQp(pct);
-    st.updatingControls = false;
-}
-
-bool RegisterConfiguredHotkeys(UiState& st);
-void RefreshButtonLabels(UiState& st, bool recording, bool paused);
-
-const wchar_t* VendorEncoderTag(GpuVendor vendor) noexcept {
-    if (vendor == GpuVendor::Nvidia) return L"NVENC";
-    if (vendor == GpuVendor::Amd) return L"AMF";
-    return L"QSV / MFT";
-}
-
-void UpdateGpuPillDisplay(UiState& st) {
-    if (st.gpus.empty()) {
-        st.gpuPillText = L"D3D11 Probe Failed";
+void UpdateStorageFreeText(UiState& st) {
+    std::wstring dir = st.settings.outputDir.empty() ? GetDefaultVideosDir() : st.settings.outputDir;
+    ULARGE_INTEGER freeAvail{};
+    if (GetDiskFreeSpaceExW(dir.c_str(), &freeAvail, nullptr, nullptr)) {
+        const double gb = static_cast<double>(freeAvail.QuadPart) / (1024.0 * 1024.0 * 1024.0);
+        wchar_t buf[64]{};
+        if (gb >= 100.0) std::swprintf(buf, 64, L"Storage: %.0f GB free", gb);
+        else std::swprintf(buf, 64, L"Storage: %.1f GB free", gb);
+        st.storageText = buf;
     } else {
-        if (st.selectedGpuListIdx >= st.gpus.size()) {
-            st.selectedGpuListIdx = 0;
-        }
-        const auto& info = st.gpus[st.selectedGpuListIdx];
-        const wchar_t* tag = VendorEncoderTag(info.vendor);
-        wchar_t gpuText[256]{};
-        if (st.gpus.size() > 1) {
-            std::swprintf(gpuText, 256, L"%ls  \u2022  %ls  \u21C4", info.name.c_str(), tag);
-        } else {
-            std::swprintf(gpuText, 256, L"%ls  \u2022  %ls", info.name.c_str(), tag);
-        }
-        st.gpuPillText = gpuText;
-    }
-    if (st.gpuPillBtn) {
-        SetWindowTextW(st.gpuPillBtn, st.gpuPillText.c_str());
-        InvalidateRect(st.gpuPillBtn, nullptr, TRUE);
+        st.storageText = L"Storage: --";
     }
 }
 
-void RecreateFontsForDpi(UiState& st, UINT dpi) {
-    dpi = (dpi > 0) ? dpi : 96u;
-    if (st.font) { DeleteObject(st.font); st.font = nullptr; }
-    if (st.boldFont) { DeleteObject(st.boldFont); st.boldFont = nullptr; }
-    if (st.brandFont) { DeleteObject(st.brandFont); st.brandFont = nullptr; }
-    if (st.timerFont) { DeleteObject(st.timerFont); st.timerFont = nullptr; }
-    if (st.smallFont) { DeleteObject(st.smallFont); st.smallFont = nullptr; }
-    if (st.overlayFont) { DeleteObject(st.overlayFont); st.overlayFont = nullptr; }
+void RefreshClipsList(UiState& st) {
+    st.clips.clear();
+    const std::wstring dir = st.settings.outputDir.empty() ? GetDefaultVideosDir() : st.settings.outputDir;
+    if (dir.empty()) return;
 
-    NONCLIENTMETRICSW ncm{};
-    ncm.cbSize = sizeof(ncm);
-    if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, dpi)) {
-        st.font = CreateFontIndirectW(&ncm.lfMessageFont);
-        ncm.lfMessageFont.lfWeight = FW_SEMIBOLD;
-        st.boldFont = CreateFontIndirectW(&ncm.lfMessageFont);
-    } else {
-        st.font = CreateFontW(-S(12, dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                              CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-        st.boldFont = CreateFontW(-S(12, dpi), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                  CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-    }
-    st.brandFont = CreateFontW(-S(20, dpi), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-    st.timerFont = CreateFontW(-S(22, dpi), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-    st.smallFont = CreateFontW(-S(13, dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-    st.overlayFont = CreateFontW(-S(11, dpi), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    const std::wstring search = (dir.back() == L'\\' || dir.back() == L'/') ? (dir + L"*") : (dir + L"\\*");
+    WIN32_FIND_DATAW fd{};
+    HANDLE hFind = FindFirstFileW(search.c_str(), &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return;
 
-    HINSTANCE hInst = GetModuleHandleW(nullptr);
-    if (st.logoIcon) { DestroyIcon(st.logoIcon); st.logoIcon = nullptr; }
-    if (st.logoIconLarge) { DestroyIcon(st.logoIconLarge); st.logoIconLarge = nullptr; }
-    st.logoIcon = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON,
-                                                S(20, dpi), S(20, dpi), LR_DEFAULTCOLOR));
-    st.logoIconLarge = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON,
-                                                     S(32, dpi), S(32, dpi), LR_DEFAULTCOLOR));
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+        std::wstring fn(fd.cFileName);
+        if (!EndsWithInsensitiveW(fn, L".mp4") && !EndsWithInsensitiveW(fn, L".mkv")) continue;
 
-    // Re-apply scaled fonts to all existing child controls (critical on WM_DPICHANGED)
-    if (st.hwnd) {
-        EnumChildWindows(st.hwnd, [](HWND child, LPARAM lp) -> BOOL {
-            const auto* s = reinterpret_cast<const UiState*>(lp);
-            HFONT f = s->font;
-            if (child == s->statusLabel) f = s->smallFont;
-            else if (child == s->qualityValLabel) f = s->boldFont;
-            if (f) SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(f), FALSE);
-            return TRUE;
-        }, reinterpret_cast<LPARAM>(&st));
-    }
+        ClipEntry entry{};
+        entry.fileName = fn;
+        entry.fullPath = (dir.back() == L'\\' || dir.back() == L'/') ? (dir + fn) : (dir + L"\\" + fn);
+        entry.sizeBytes = (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | static_cast<uint64_t>(fd.nFileSizeLow);
+        entry.writeTime = fd.ftLastWriteTime;
 
-    const int cbSelH = S(18, dpi);
-    HWND combos[] = {
-        st.modeCombo, st.windowCombo, st.videoQualCombo, st.formatCombo,
-        st.audioQualCombo, st.codecCombo, st.resCombo, st.fpsCombo,
-        st.autoStopCombo, st.sysDevCombo, st.micDevCombo
-    };
-    for (HWND cb : combos) {
-        if (cb) {
-            SendMessageW(cb, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), cbSelH);
+        FILETIME localFt{};
+        SYSTEMTIME sysT{};
+        if (FileTimeToLocalFileTime(&fd.ftLastWriteTime, &localFt) && FileTimeToSystemTime(&localFt, &sysT)) {
+            wchar_t dt[64]{};
+            std::swprintf(dt, 64, L"%04u-%02u-%02u %02u:%02u", sysT.wYear, sysT.wMonth, sysT.wDay, sysT.wHour, sysT.wMinute);
+            entry.dateText = dt;
         }
-    }
-}
+        st.clips.push_back(std::move(entry));
+    } while (FindNextFileW(hFind, &fd) && st.clips.size() < 120);
+    FindClose(hFind);
 
-void LayoutControls(UiState& st, int cw, int ch) {
-    if (!st.hwnd || !st.modeCombo) return;
-    const UINT dpi = st.dpi;
-    auto d = [dpi](int v) noexcept { return S(v, dpi); };
-
-    cw = std::max(d(kMinClientWidth), cw);
-    st.clientW = cw;
-    st.clientH = ch;
-
-    HDWP hdwp = BeginDeferWindowPos(60);
-    auto move = [&](HWND h, int x, int y, int w, int hgt) {
-        if (!h) return;
-        const int cwSafe = std::max(1, w);
-        const int chSafe = std::max(1, hgt);
-        if (hdwp) {
-            hdwp = DeferWindowPos(hdwp, h, nullptr, x, y, cwSafe, chSafe, SWP_NOZORDER | SWP_NOACTIVATE);
-        } else {
-            SetWindowPos(h, nullptr, x, y, cwSafe, chSafe, SWP_NOZORDER | SWP_NOACTIVATE);
-        }
-    };
-
-    // Header
-    move(st.logoBtn, d(16), d(10), d(28), d(28));
-    move(st.updateBtn, cw - d(136), d(11), d(56), d(26));
-    move(st.minBtn, cw - d(74), d(11), d(28), d(26));
-    move(st.closeBtn, cw - d(42), d(11), d(28), d(26));
-    const int pillX = d(178);
-    const int pillRight = (st.updateProgress >= 0) ? (cw - d(208)) : (cw - d(144));
-    const int pillW = std::max(d(96), pillRight - pillX);
-    move(st.gpuPillBtn, pillX, d(11), pillW, d(26));
-
-    const int innerRight = cw - d(30);
-    const int midX = cw / 2;
-
-    // Card 2: Capture & Video Quality
-    move(st.recordLabel, d(28), d(122), d(64), d(24));
-    move(st.modeCombo, d(96), d(122), innerRight - d(96), d(140));
-
-    move(st.windowLabel, d(28), d(154), d(64), d(24));
-    move(st.refreshBtn, innerRight - d(68), d(154), d(68), d(24));
-    move(st.windowCombo, d(96), d(154), (innerRight - d(74)) - d(96), d(200));
-
-    const int fileComboW = d(114);
-    const int fileLblW = d(36);
-    const int fileComboX = innerRight - fileComboW;
-    const int fileLblX = fileComboX - fileLblW - d(4);
-    move(st.qualityLabel, d(28), d(188), d(64), d(24));
-    move(st.formatCombo, fileComboX, d(188), fileComboW, d(120));
-    move(st.fileLabel, fileLblX, d(188), fileLblW, d(24));
-    move(st.videoQualCombo, d(96), d(188), std::max(d(120), fileLblX - d(10) - d(96)), d(160));
-
-    // Card 3: Audio Mixer & VU Meters
-    const int cleanW = d(94);
-    const int micChkW = d(98);
-    const int cleanX = innerRight - cleanW;
-    const int micChkX = cleanX - micChkW - d(6);
-    move(st.soundLabel, d(28), d(246), d(64), d(24));
-    move(st.cleanMicCheck, cleanX, d(247), cleanW, d(22));
-    move(st.micCheck, micChkX, d(247), micChkW, d(22));
-    move(st.audioQualCombo, d(96), d(246), std::max(d(120), micChkX - d(8) - d(96)), d(160));
-
-    const int valW = d(38);
-    const int sysValX = midX - valW - d(8);
-    move(st.sysVolLabel, d(28), d(278), d(64), d(22));
-    move(st.sysVolSlider, d(94), d(277), std::max(d(60), sysValX - d(4) - d(94)), d(24));
-    move(st.sysVolVal, sysValX, d(278), valW, d(22));
-
-    const int micLblX = midX + d(6);
-    const int micSliderX = micLblX + d(56);
-    const int micValX = innerRight - valW;
-    move(st.micVolLabel, micLblX, d(278), d(54), d(22));
-    move(st.micVolSlider, micSliderX, d(277), std::max(d(60), micValX - d(4) - micSliderX), d(24));
-    move(st.micVolVal, micValX, d(278), valW, d(22));
-
-    // Primary Action Bar
-    const int advBtnW = d(66);
-    const int dirBtnW = d(58);
-    const int trimBtnW = d(54);
-    const int pauseBtnW = d(92);
-    const int gap = d(6);
-    int rx = cw - d(16) - advBtnW;
-    move(st.toggleAdvBtn, rx, d(334), advBtnW, d(38));
-    rx -= (dirBtnW + gap);
-    move(st.openDirBtn, rx, d(334), dirBtnW, d(38));
-    rx -= (trimBtnW + gap);
-    move(st.trimBtn, rx, d(334), trimBtnW, d(38));
-    rx -= (pauseBtnW + gap);
-    move(st.pauseBtn, rx, d(334), pauseBtnW, d(38));
-    const int recBtnW = std::max(d(140), rx - gap - d(16));
-    move(st.recordBtn, d(16), d(334), recBtnW, d(38));
-
-    move(st.statusLabel, d(18), d(378), cw - d(36), d(20));
-
-    // Card 4: Advanced Panel
-    const int fpsW = d(72);
-    const int fpsLblW = d(30);
-    const int resW = d(114);
-    const int resLblW = d(34);
-    const int fpsX = innerRight - fpsW;
-    const int fpsLblX = fpsX - fpsLblW - d(4);
-    const int resX = fpsLblX - resW - d(10);
-    const int resLblX = resX - resLblW - d(4);
-    move(st.encoderLabel, d(28), d(410), d(56), d(24));
-    move(st.fpsCombo, fpsX, d(410), fpsW, d(220));
-    move(st.fpsLabel, fpsLblX, d(410), fpsLblW, d(24));
-    move(st.resCombo, resX, d(410), resW, d(140));
-    move(st.sizeLabel, resLblX, d(410), resLblW, d(24));
-    move(st.codecCombo, d(88), d(410), std::max(d(100), resLblX - d(10) - d(88)), d(120));
-
-    const int autoStopW = d(136);
-    const int autoStopLblW = d(68);
-    const int qValW = d(38);
-    const int autoStopX = innerRight - autoStopW;
-    const int autoStopLblX = autoStopX - autoStopLblW - d(4);
-    const int qValX = autoStopLblX - qValW - d(10);
-    move(st.advQualityLabel, d(28), d(444), d(56), d(24));
-    move(st.autoStopCombo, autoStopX, d(444), autoStopW, d(260));
-    move(st.autoStopLabel, autoStopLblX, d(444), autoStopLblW, d(24));
-    move(st.qualityValLabel, qValX, d(444), qValW, d(24));
-    move(st.qualitySlider, d(88), d(443), std::max(d(70), qValX - d(4) - d(88)), d(24));
-
-    // Row 3: Checkboxes row 1
-    const int chkSpan = innerRight - d(28);
-    const int c1W = d(68), c2W = d(58), c3W = d(122), c4W = d(172);
-    const int extraGap = std::max(d(6), (chkSpan - (c1W + c2W + c3W + c4W)) / 3);
-    int cx = d(28);
-    move(st.cursorCheck, cx, d(478), c1W, d(22)); cx += c1W + extraGap;
-    move(st.cueCheck, cx, d(478), c2W, d(22)); cx += c2W + extraGap;
-    move(st.minOnRecCheck, cx, d(478), c3W, d(22)); cx += c3W + extraGap;
-    move(st.showOverlayCheck, cx, d(478), std::max(c4W, innerRight - cx), d(22));
-
-    // Row 4: Post-Recording Review & Trim Popup Toggle
-    move(st.postRecPopupCheck, d(28), d(508), innerRight - d(28), d(22));
-
-    // Row 5: Audio devices
-    move(st.outputDevLabel, d(28), d(538), d(50), d(24));
-    move(st.sysDevCombo, d(82), d(538), std::max(d(100), midX - d(10) - d(82)), d(200));
-    move(st.micDevLabel, midX + d(6), d(538), d(34), d(24));
-    move(st.micDevCombo, midX + d(44), d(538), std::max(d(100), innerRight - (midX + d(44))), d(200));
-
-    // Row 6: Hotkeys
-    move(st.hkRecLabel, d(28), d(572), d(60), d(24));
-    move(st.hkRecBtn, d(92), d(571), std::max(d(100), midX - d(14) - d(92)), d(26));
-    move(st.hkPauseLabel, midX + d(6), d(572), d(72), d(24));
-    move(st.hkPauseBtn, midX + d(82), d(571), std::max(d(100), innerRight - (midX + d(82))), d(26));
-
-    // Row 7: Save To
-    move(st.saveToLabel, d(28), d(606), d(56), d(24));
-    move(st.browseBtn, innerRight - d(68), d(606), d(68), d(24));
-    move(st.outputEdit, d(88), d(606), std::max(d(140), (innerRight - d(74)) - d(88)), d(24));
-
-    if (hdwp) {
-        EndDeferWindowPos(hdwp);
-    }
-}
-
-void ApplyAdvancedPanelVisibility(UiState& st, bool show) {
-    if (!show && st.listeningHotkey != 0) {
-        st.listeningHotkey = 0;
-        RegisterConfiguredHotkeys(st);
-        RefreshButtonLabels(st, st.engine.IsRecording(), st.engine.IsPaused());
-    }
-    st.settings.showAdvanced = show;
-    const int cmd = show ? SW_SHOW : SW_HIDE;
-    for (HWND h : st.advControls) {
-        ShowWindow(h, cmd);
-    }
-    SetWindowTextW(st.toggleAdvBtn, show ? L"Simple \u25B4" : L"More \u25BE");
-
-    const int curW = S(std::max(kMinClientWidth, st.logicalW), st.dpi);
-    const int targetH = S(show ? kAdvancedHeight : kSimpleHeight, st.dpi);
-    st.clientW = curW;
-    st.clientH = targetH;
-    SetWindowPos(st.hwnd, nullptr, 0, 0, curW, targetH, SWP_NOMOVE | SWP_NOZORDER);
-    st.usesDwmCorners = ApplyWindowRounding(st.hwnd, curW, targetH, st.dpi);
-    LayoutControls(st, curW, targetH);
-    InvalidateRect(st.hwnd, nullptr, TRUE);
-}
-
-AppSettings ReadSettingsFromUi(const UiState& st) {
-    AppSettings s = st.settings;
-    s.captureMode = static_cast<int>(SendMessageW(st.modeCombo, CB_GETCURSEL, 0, 0));
-    s.outputFormat = static_cast<int>(SendMessageW(st.formatCombo, CB_GETCURSEL, 0, 0));
-    s.videoQualityPreset = static_cast<int>(SendMessageW(st.videoQualCombo, CB_GETCURSEL, 0, 0));
-    s.audioQualityPreset = static_cast<int>(SendMessageW(st.audioQualCombo, CB_GETCURSEL, 0, 0));
-    s.codec = static_cast<int>(SendMessageW(st.codecCombo, CB_GETCURSEL, 0, 0));
-    s.resolution = static_cast<int>(SendMessageW(st.resCombo, CB_GETCURSEL, 0, 0));
-    s.fpsIndex = static_cast<int>(SendMessageW(st.fpsCombo, CB_GETCURSEL, 0, 0));
-    s.qualityPercent = static_cast<int>(SendMessageW(st.qualitySlider, TBM_GETPOS, 0, 0));
-    s.rateControl = 1;
-    s.qp = QualityPercentToQp(s.qualityPercent);
-
-    s.enableMic = (SendMessageW(st.micCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    s.cleanMic = (SendMessageW(st.cleanMicCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    s.systemVolumePct = static_cast<int>(SendMessageW(st.sysVolSlider, TBM_GETPOS, 0, 0));
-    s.micVolumePct = static_cast<int>(SendMessageW(st.micVolSlider, TBM_GETPOS, 0, 0));
-
-    const LRESULT sysIdx = SendMessageW(st.sysDevCombo, CB_GETCURSEL, 0, 0);
-    s.sysAudioDeviceId = (sysIdx > 0 && static_cast<size_t>(sysIdx - 1) < st.sysDevices.size())
-                             ? st.sysDevices[static_cast<size_t>(sysIdx - 1)].id : L"";
-    const LRESULT micIdx = SendMessageW(st.micDevCombo, CB_GETCURSEL, 0, 0);
-    s.micAudioDeviceId = (micIdx > 0 && static_cast<size_t>(micIdx - 1) < st.micDevices.size())
-                             ? st.micDevices[static_cast<size_t>(micIdx - 1)].id : L"";
-
-    if (s.captureMode == 0) {
-        const LRESULT monSel = SendMessageW(st.windowCombo, CB_GETCURSEL, 0, 0);
-        if (monSel >= 0) s.monitorIndex = static_cast<int>(monSel);
-    }
-    s.showOverlay = (SendMessageW(st.showOverlayCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    s.captureCursor = (SendMessageW(st.cursorCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    s.audioCue = (SendMessageW(st.cueCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    s.minimizeOnRecord = (SendMessageW(st.minOnRecCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    s.postRecordPopup = (SendMessageW(st.postRecPopupCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    s.autoStopMode = static_cast<int>(SendMessageW(st.autoStopCombo, CB_GETCURSEL, 0, 0));
-
-    s.outputDir = ExtractDirectory(GetControlText(st.outputEdit));
-    return s;
+    std::sort(st.clips.begin(), st.clips.end(), [](const ClipEntry& a, const ClipEntry& b) {
+        return CompareFileTime(&a.writeTime, &b.writeTime) > 0;
+    });
+    st.clipsScrollOffset = 0;
 }
 
 UiState* gHotkeyHookState = nullptr;
@@ -2441,7 +2128,6 @@ LRESULT CALLBACK FallbackHotkeyProc(int nCode, WPARAM wParam, LPARAM lParam) {
                         }
                     }
                 };
-
                 UiState& st = *gHotkeyHookState;
                 checkBinding(st.recordHotkeyRegistered, st.settings.hotkeyRecordMod, st.settings.hotkeyRecord,
                              st.recordFallbackDown, kHotkeyIdRecord);
@@ -2450,7 +2136,6 @@ LRESULT CALLBACK FallbackHotkeyProc(int nCode, WPARAM wParam, LPARAM lParam) {
                     checkBinding(st.pauseHotkeyRegistered, st.settings.hotkeyPauseMod, st.settings.hotkeyPause,
                                  st.pauseFallbackDown, kHotkeyIdPause);
                 }
-
             }
         }
     }
@@ -2462,9 +2147,7 @@ void UnhookFallbackHotkeys(UiState& st) {
         UnhookWindowsHookEx(st.fallbackKeyHook);
         st.fallbackKeyHook = nullptr;
     }
-    if (gHotkeyHookState == &st) {
-        gHotkeyHookState = nullptr;
-    }
+    if (gHotkeyHookState == &st) gHotkeyHookState = nullptr;
     st.recordFallbackDown = false;
     st.pauseFallbackDown = false;
 }
@@ -2478,10 +2161,7 @@ bool RegisterConfiguredHotkeys(UiState& st) {
     if (st.listeningHotkey != 0) return true;
 
     auto tryRegister = [&](int id, UINT mod, UINT vk) -> bool {
-        // Windows reserves unmodified F12 for the system debugger, so RegisterHotKey is unreliable for it.
-        if (vk == VK_F12 && mod == 0) {
-            return false;
-        }
+        if (vk == VK_F12 && mod == 0) return false;
         return RegisterHotKey(st.hwnd, id, mod | MOD_NOREPEAT, vk) != 0;
     };
 
@@ -2505,88 +2185,155 @@ bool RegisterConfiguredHotkeys(UiState& st) {
     return true;
 }
 
-void RefreshButtonLabels(UiState& st, bool recording, bool paused) {
-    const std::wstring recKey = FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord);
-    const std::wstring pauseKey = FormatHotkey(st.settings.hotkeyPauseMod, st.settings.hotkeyPause);
+HICON CreateStatusBadgeIcon(HICON baseIcon, COLORREF dotColor) {
+    constexpr int sz = 16;
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = sz;
+    bmi.bmiHeader.biHeight = -sz;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
 
-    wchar_t buf[80]{};
-    std::swprintf(buf, 80, L"%ls (%ls)",
-                  recording ? L"\u25A0 Stop Recording" : L"\u25CF Start Recording",
-                  recKey.c_str());
-    SetWindowTextW(st.recordBtn, buf);
-    InvalidateRect(st.recordBtn, nullptr, TRUE);
-
-    std::swprintf(buf, 80, L"%ls (%ls)",
-                  paused ? L"Resume" : L"Pause",
-                  pauseKey.c_str());
-    SetWindowTextW(st.pauseBtn, buf);
-    InvalidateRect(st.pauseBtn, nullptr, TRUE);
-
-    if (st.hkRecBtn) {
-        SetWindowTextW(st.hkRecBtn, (st.listeningHotkey == 1) ? L"Press key..." : recKey.c_str());
-        InvalidateRect(st.hkRecBtn, nullptr, TRUE);
+    void* bits = nullptr;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HBITMAP colorBmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HBITMAP maskBmp = CreateBitmap(sz, sz, 1, 1, nullptr);
+    if (!colorBmp || !maskBmp || !bits) {
+        if (colorBmp) DeleteObject(colorBmp);
+        if (maskBmp) DeleteObject(maskBmp);
+        if (dc) DeleteDC(dc);
+        return nullptr;
     }
-    if (st.hkPauseBtn) {
-        SetWindowTextW(st.hkPauseBtn, (st.listeningHotkey == 2) ? L"Press key..." : pauseKey.c_str());
-        InvalidateRect(st.hkPauseBtn, nullptr, TRUE);
+
+    std::memset(bits, 0, sz * sz * 4);
+    HGDIOBJ oldBmp = SelectObject(dc, colorBmp);
+    if (baseIcon) DrawIconEx(dc, 0, 0, baseIcon, sz, sz, 0, nullptr, DI_NORMAL);
+    SelectObject(dc, oldBmp);
+    DeleteDC(dc);
+
+    auto* px = static_cast<uint8_t*>(bits);
+    const float cx = 12.0f, cy = 12.0f;
+    for (int y = 7; y < sz; ++y) {
+        for (int x = 7; x < sz; ++x) {
+            const float dx = static_cast<float>(x) - cx;
+            const float dy = static_cast<float>(y) - cy;
+            const float d2 = dx * dx + dy * dy;
+            if (d2 <= 16.0f) {
+                const size_t idx = (static_cast<size_t>(y) * sz + static_cast<size_t>(x)) * 4;
+                if (d2 <= 9.5f) {
+                    px[idx + 0] = GetBValue(dotColor);
+                    px[idx + 1] = GetGValue(dotColor);
+                    px[idx + 2] = GetRValue(dotColor);
+                    px[idx + 3] = 255;
+                } else {
+                    px[idx + 0] = 20;
+                    px[idx + 1] = 20;
+                    px[idx + 2] = 24;
+                    px[idx + 3] = 255;
+                }
+            }
+        }
     }
+
+    ICONINFO ii{};
+    ii.fIcon = TRUE;
+    ii.hbmMask = maskBmp;
+    ii.hbmColor = colorBmp;
+    HICON out = CreateIconIndirect(&ii);
+    DeleteObject(colorBmp);
+    DeleteObject(maskBmp);
+    return out;
+}
+
+void AddTrayIcon(UiState& st) {
+    if (st.trayAdded) return;
+    st.trayIconIdle = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101));
+    if (!st.trayIconIdle) st.trayIconIdle = LoadIconW(nullptr, IDI_APPLICATION);
+    st.trayIconRec = CreateStatusBadgeIcon(st.trayIconIdle, RGB(239, 68, 68));
+    st.trayIconPause = CreateStatusBadgeIcon(st.trayIconIdle, RGB(245, 158, 11));
+
+    st.trayIcon.cbSize = sizeof(st.trayIcon);
+    st.trayIcon.hWnd = st.hwnd;
+    st.trayIcon.uID = 1;
+    st.trayIcon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    st.trayIcon.uCallbackMessage = kWmTrayIcon;
+    st.trayIcon.hIcon = st.trayIconIdle;
+    const std::wstring tip = L"RecBai \u2014 GPU Recorder (" +
+        FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord) + L")";
+    wcsncpy_s(st.trayIcon.szTip, tip.c_str(), _TRUNCATE);
+    if (Shell_NotifyIconW(NIM_ADD, &st.trayIcon)) st.trayAdded = true;
+}
+
+void UpdateTrayIconState(UiState& st, bool recording, bool paused) {
+    if (!st.trayAdded) return;
+    const std::wstring key = FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord);
+    std::wstring tip;
     if (!recording) {
-        st.telemetryText = L"Ready  \u2022  Press " + recKey + L" to record";
-        InvalidateLiveRegions(st.hwnd);
+        st.trayIcon.hIcon = st.trayIconIdle;
+        tip = L"RecBai \u2014 GPU Recorder (" + key + L")";
+    } else if (paused) {
+        st.trayIcon.hIcon = st.trayIconPause ? st.trayIconPause : st.trayIconIdle;
+        tip = L"RecBai \u2014 PAUSED";
+    } else {
+        st.trayIcon.hIcon = st.trayIconRec ? st.trayIconRec : st.trayIconIdle;
+        tip = L"RecBai \u2014 RECORDING (" + key + L" to stop)";
+    }
+    wcsncpy_s(st.trayIcon.szTip, tip.c_str(), _TRUNCATE);
+    st.trayIcon.uFlags = NIF_ICON | NIF_TIP;
+    Shell_NotifyIconW(NIM_MODIFY, &st.trayIcon);
+}
+
+void UpdateTrayTooltip(UiState& st) {
+    UpdateTrayIconState(st, st.engine.IsRecording(), st.engine.IsPaused());
+}
+
+void RemoveTrayIcon(UiState& st) {
+    if (st.trayAdded) {
+        Shell_NotifyIconW(NIM_DELETE, &st.trayIcon);
+        st.trayAdded = false;
     }
 }
 
-void UpdateVolumeLabels(UiState& st) {
-    const int sysV = static_cast<int>(SendMessageW(st.sysVolSlider, TBM_GETPOS, 0, 0));
-    const int micV = static_cast<int>(SendMessageW(st.micVolSlider, TBM_GETPOS, 0, 0));
-    wchar_t b1[16]{}, b2[16]{};
-    std::swprintf(b1, 16, L"%d%%", sysV);
-    std::swprintf(b2, 16, L"%d%%", micV);
-    SetWindowTextW(st.sysVolVal, b1);
-    SetWindowTextW(st.micVolVal, b2);
-}
+void RecreateDialogGdiResources(UiState& st, UINT dpi) {
+    dpi = (dpi > 0) ? dpi : 96u;
+    if (st.font) { DeleteObject(st.font); st.font = nullptr; }
+    if (st.boldFont) { DeleteObject(st.boldFont); st.boldFont = nullptr; }
+    if (st.brandFont) { DeleteObject(st.brandFont); st.brandFont = nullptr; }
+    if (st.smallFont) { DeleteObject(st.smallFont); st.smallFont = nullptr; }
+    if (st.overlayFont) { DeleteObject(st.overlayFont); st.overlayFont = nullptr; }
 
-void UpdateControlEnabledState(UiState& st, bool recording) {
-    const LRESULT modeIdx = SendMessageW(st.modeCombo, CB_GETCURSEL, 0, 0);
-    const bool isFullscreenMode = (modeIdx == 0);
-    const bool isWindowMode = (modeIdx == 2);
-    const bool sysAudioOn = (SendMessageW(st.audioQualCombo, CB_GETCURSEL, 0, 0) > 0);
-    const bool micOn = (SendMessageW(st.micCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    NONCLIENTMETRICSW ncm{};
+    ncm.cbSize = sizeof(ncm);
+    if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, dpi)) {
+        st.font = CreateFontIndirectW(&ncm.lfMessageFont);
+        ncm.lfMessageFont.lfWeight = FW_SEMIBOLD;
+        st.boldFont = CreateFontIndirectW(&ncm.lfMessageFont);
+    } else {
+        st.font = CreateFontW(-S(12, dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                              CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+        st.boldFont = CreateFontW(-S(12, dpi), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                  CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    }
+    st.brandFont = CreateFontW(-S(19, dpi), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    st.smallFont = CreateFontW(-S(13, dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    st.overlayFont = CreateFontW(-S(11, dpi), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
 
-    if (st.gpuPillBtn) EnableWindow(st.gpuPillBtn, !recording);
-    if (st.updateBtn) EnableWindow(st.updateBtn, !recording && !st.updateBusy.load(std::memory_order_acquire));
-    EnableWindow(st.modeCombo, !recording);
-    EnableWindow(st.windowCombo, !recording && (isFullscreenMode || isWindowMode));
-    EnableWindow(st.refreshBtn, !recording && (isFullscreenMode || isWindowMode));
-    EnableWindow(st.videoQualCombo, !recording);
-    EnableWindow(st.formatCombo, !recording);
-    EnableWindow(st.audioQualCombo, !recording);
-    EnableWindow(st.micCheck, !recording);
-    EnableWindow(st.cleanMicCheck, !recording && micOn);
-    EnableWindow(st.sysVolSlider, sysAudioOn);
-    EnableWindow(st.micVolSlider, micOn);
-
-    EnableWindow(st.codecCombo, !recording);
-    EnableWindow(st.resCombo, !recording);
-    EnableWindow(st.fpsCombo, !recording);
-    EnableWindow(st.qualitySlider, !recording);
-    EnableWindow(st.autoStopCombo, !recording);
-    EnableWindow(st.showOverlayCheck, !recording);
-    EnableWindow(st.cursorCheck, !recording);
-    EnableWindow(st.cueCheck, !recording);
-    EnableWindow(st.minOnRecCheck, !recording);
-    EnableWindow(st.postRecPopupCheck, !recording);
-    EnableWindow(st.sysDevCombo, !recording && sysAudioOn);
-    EnableWindow(st.micDevCombo, !recording && micOn);
-    EnableWindow(st.hkRecBtn, !recording);
-    EnableWindow(st.hkPauseBtn, !recording);
-    EnableWindow(st.outputEdit, !recording);
-    EnableWindow(st.browseBtn, !recording);
-
-    EnableWindow(st.pauseBtn, recording);
-    EnableWindow(st.trimBtn, !recording && !st.lastSavedPath.empty() && !st.trimBusy.load(std::memory_order_acquire));
-
-    RefreshButtonLabels(st, recording, st.engine.IsPaused());
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    if (st.logoIcon) { DestroyIcon(st.logoIcon); st.logoIcon = nullptr; }
+    if (st.logoIconLarge) { DestroyIcon(st.logoIconLarge); st.logoIconLarge = nullptr; }
+    st.logoIcon = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON,
+                                                S(20, dpi), S(20, dpi), LR_DEFAULTCOLOR));
+    st.logoIconLarge = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON,
+                                                     S(32, dpi), S(32, dpi), LR_DEFAULTCOLOR));
 }
 
 void PostUpdateStatus(UiState& st, const std::wstring& msg) {
@@ -2601,25 +2348,16 @@ void PostUpdateStatus(UiState& st, const std::wstring& msg) {
 }
 
 void JoinUpdateThread(UiState& st) {
-    if (st.updateThread.joinable()) {
-        st.updateThread.join();
-    }
+    if (st.updateThread.joinable()) st.updateThread.join();
 }
-
 
 void StartUpdateCheck(UiState& st, bool manual) {
     if (st.updateBusy.exchange(true, std::memory_order_acq_rel)) {
-        if (manual && st.statusLabel && !st.engine.IsRecording()) {
-            SetWindowTextW(st.statusLabel, L"Already checking for updates...");
-        }
+        if (manual && !st.engine.IsRecording()) SetUiStatus(st, L"Already checking for updates...");
         return;
     }
-    if (st.updateBtn) {
-        EnableWindow(st.updateBtn, FALSE);
-    }
-    if (manual && st.statusLabel && !st.engine.IsRecording()) {
-        SetWindowTextW(st.statusLabel, L"Checking for updates...");
-    }
+    if (manual && !st.engine.IsRecording()) SetUiStatus(st, L"Checking for updates...");
+    RequestRepaint(st);
     JoinUpdateThread(st);
 
     st.updateThread = std::thread([&st, manual]() {
@@ -2682,16 +2420,13 @@ void StartUpdateCheck(UiState& st, bool manual) {
             }
         } else if (manual) {
             st.updateBusy.store(false, std::memory_order_release);
-            if (!info.error.empty()) {
-                PostUpdateStatus(st, L"Update check failed: " + Utf8ToWide(info.error));
-            } else {
-                PostUpdateStatus(st, L"You are up to date (v" + Utf8ToWide(kAppVersion) + L").");
-            }
+            if (!info.error.empty()) PostUpdateStatus(st, L"Update check failed: " + Utf8ToWide(info.error));
+            else PostUpdateStatus(st, L"You are up to date (v" + Utf8ToWide(kAppVersion) + L").");
             return;
         }
         st.updateBusy.store(false, std::memory_order_release);
         if (!st.shuttingDown.load(std::memory_order_acquire) && st.hwnd) {
-            PostMessageW(st.hwnd, kWmUpdateStatus, 1, 0);  // Re-enable Update button silently
+            PostMessageW(st.hwnd, kWmUpdateStatus, 1, 0);
         }
     });
 }
@@ -2703,9 +2438,7 @@ void ApplyPendingUpdateIfAny(UiState& st) {
         url = std::move(st.pendingUpdateUrl);
         ver = std::move(st.pendingUpdateVersion);
     }
-    if (url.empty() || st.updateBusy.exchange(true, std::memory_order_acq_rel)) {
-        return;
-    }
+    if (url.empty() || st.updateBusy.exchange(true, std::memory_order_acq_rel)) return;
     JoinUpdateThread(st);
 
     st.updateThread = std::thread([&st, url, ver]() {
@@ -2734,49 +2467,222 @@ void ApplyPendingUpdateIfAny(UiState& st) {
     });
 }
 
-void PopulateWindowList(UiState& st) {
-    const LRESULT modeIdx = SendMessageW(st.modeCombo, CB_GETCURSEL, 0, 0);
-    SendMessageW(st.windowCombo, CB_RESETCONTENT, 0, 0);
+// ==================== LIVE CONFIDENCE PREVIEW & SOURCES ====================
 
-    if (modeIdx == 0) {
-        if (st.windowLabel) SetWindowTextW(st.windowLabel, L"Display:");
-        st.monitors = D3DContext::ListDisplayMonitors();
-        for (size_t i = 0; i < st.monitors.size(); ++i) {
-            const LRESULT idx = SendMessageW(st.windowCombo, CB_ADDSTRING, 0,
-                                             reinterpret_cast<LPARAM>(st.monitors[i].name.c_str()));
-            if (idx >= 0) {
-                SendMessageW(st.windowCombo, CB_SETITEMDATA, static_cast<WPARAM>(idx), static_cast<LPARAM>(i));
-            }
-        }
-        if (!st.monitors.empty()) {
-            const int sel = std::clamp(st.settings.monitorIndex, 0, static_cast<int>(st.monitors.size() - 1));
-            SendMessageW(st.windowCombo, CB_SETCURSEL, sel, 0);
-        }
+void StopLivePreview(UiState& st) {
+    if (st.hwnd) KillTimer(st.hwnd, kPreviewTimerId);
+    if (st.previewCapture) {
+        st.previewCapture->ReleaseFrame();
+        st.previewCapture.reset();
+    }
+    st.renderer.ClearPreviewFrame();
+}
+
+void StartLivePreview(UiState& st) {
+    StopLivePreview(st);
+    st.previewNotice.clear();
+
+    if (!st.settings.livePreview || st.activeTab != 0 || st.engine.IsRecording() ||
+        !st.hwnd || !IsWindowVisible(st.hwnd) || IsIconic(st.hwnd) || !st.renderer.IsReady()) {
         return;
     }
 
-    if (st.windowLabel) SetWindowTextW(st.windowLabel, L"Window:");
-    st.windows = ListCapturableWindows();
-    for (const auto& w : st.windows) {
-        if (w.hwnd == st.hwnd) continue;
-        const LRESULT idx = SendMessageW(st.windowCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(w.title.c_str()));
-        if (idx >= 0) {
-            SendMessageW(st.windowCombo, CB_SETITEMDATA, static_cast<WPARAM>(idx), reinterpret_cast<LPARAM>(w.hwnd));
-        }
+    D3DContext& gpu = st.renderer.Gpu();
+    if (!gpu.Device()) {
+        st.previewNotice = L"Preview unavailable (D3D11 not ready)";
+        return;
     }
-    if (SendMessageW(st.windowCombo, CB_GETCOUNT, 0, 0) > 0) {
-        SendMessageW(st.windowCombo, CB_SETCURSEL, 0, 0);
+
+    if (st.settings.captureMode == 2) {
+        if (st.windows.empty() || st.selectedWindowIdx < 0 ||
+            static_cast<size_t>(st.selectedWindowIdx) >= st.windows.size()) {
+            st.previewNotice = L"Select a window to preview";
+            return;
+        }
+        HWND targetHwnd = st.windows[static_cast<size_t>(st.selectedWindowIdx)].hwnd;
+        if (!targetHwnd || !IsWindow(targetHwnd) || !IsWindowVisible(targetHwnd) || IsIconic(targetHwnd)) {
+            st.previewNotice = L"Selected window is minimized or closed";
+            return;
+        }
+        auto wgc = std::make_unique<WgcCapture>();
+        if (!wgc->InitializeForWindow(gpu, targetHwnd, st.settings.captureCursor, 15u)) {
+            st.previewNotice = L"Window preview unavailable";
+            return;
+        }
+        st.previewCapture = std::move(wgc);
+    } else {
+        uint32_t outIdx = 0;
+        if (st.settings.captureMode == 0 && !st.monitors.empty()) {
+            const size_t mIdx = static_cast<size_t>(
+                std::clamp(st.settings.monitorIndex, 0, static_cast<int>(st.monitors.size() - 1)));
+            const auto& m = st.monitors[mIdx];
+            if (m.adapterIndex != gpu.Info().adapterIndex) {
+                st.previewNotice = L"Preview unavailable on secondary GPU display";
+                return;
+            }
+            outIdx = m.outputIndex;
+        }
+        auto dxgi = std::make_unique<DxgiCapture>();
+        if (!dxgi->Initialize(gpu, outIdx, st.settings.captureCursor)) {
+            st.previewNotice = L"Desktop preview unavailable";
+            return;
+        }
+        st.previewCapture = std::move(dxgi);
+    }
+
+    SetTimer(st.hwnd, kPreviewTimerId, 66, nullptr);
+}
+
+void RestartLivePreviewIfEnabled(UiState& st) {
+    if (st.settings.livePreview && st.activeTab == 0 && !st.engine.IsRecording() &&
+        st.hwnd && IsWindowVisible(st.hwnd) && !IsIconic(st.hwnd)) {
+        StartLivePreview(st);
+    } else {
+        StopLivePreview(st);
+    }
+    RequestRepaint(st);
+}
+
+void TickLivePreview(UiState& st) {
+    if (!st.previewCapture || st.engine.IsRecording() || st.activeTab != 0 ||
+        !IsWindowVisible(st.hwnd) || IsIconic(st.hwnd)) {
+        StopLivePreview(st);
+        return;
+    }
+
+    CapturedFrame frame{};
+    const CaptureResult res = st.previewCapture->AcquireFrame(0, frame);
+    if (res == CaptureResult::Frame && frame.texture) {
+        if (st.renderer.UpdatePreviewFrame(frame.texture, frame.width, frame.height)) {
+            RequestRepaint(st);
+        }
+        st.previewCapture->ReleaseFrame();
+    } else if (res == CaptureResult::AccessLost) {
+        if (!st.previewCapture->Recreate()) {
+            StopLivePreview(st);
+            st.previewNotice = L"Preview paused (display mode changed)";
+            RequestRepaint(st);
+        }
+    } else if (res == CaptureResult::Closed || res == CaptureResult::Error) {
+        StopLivePreview(st);
+        st.previewNotice = L"Target window closed";
+        RequestRepaint(st);
     }
 }
 
-void UpdateTrayIconState(UiState& st, bool recording, bool paused);
+void UpdateGpuPillText(UiState& st) {
+    if (st.gpus.empty()) {
+        st.gpuPillText = L"D3D11 Probe Failed";
+        return;
+    }
+    if (st.selectedGpuListIdx >= st.gpus.size()) st.selectedGpuListIdx = 0;
+    const auto& info = st.gpus[st.selectedGpuListIdx];
+    const wchar_t* tag = VendorEncoderTag(info.vendor);
+    wchar_t buf[256]{};
+    if (st.gpus.size() > 1) {
+        std::swprintf(buf, 256, L"%ls  \u2022  %ls  \u21C4", info.name.c_str(), tag);
+    } else {
+        std::swprintf(buf, 256, L"%ls  \u2022  %ls", info.name.c_str(), tag);
+    }
+    st.gpuPillText = buf;
+}
+
+void PopulateSourcesAndDevices(UiState& st, bool includeAudioDevices) {
+    st.monitors = D3DContext::ListDisplayMonitors();
+    if (!st.monitors.empty()) {
+        st.settings.monitorIndex = std::clamp(st.settings.monitorIndex, 0, static_cast<int>(st.monitors.size() - 1));
+    } else {
+        st.settings.monitorIndex = 0;
+    }
+
+    HWND prevWin = nullptr;
+    if (st.selectedWindowIdx >= 0 && static_cast<size_t>(st.selectedWindowIdx) < st.windows.size()) {
+        prevWin = st.windows[static_cast<size_t>(st.selectedWindowIdx)].hwnd;
+    }
+    st.windows.clear();
+    for (auto& w : ListCapturableWindows()) {
+        if (w.hwnd != st.hwnd) st.windows.push_back(std::move(w));
+    }
+    st.selectedWindowIdx = 0;
+    if (prevWin) {
+        for (size_t i = 0; i < st.windows.size(); ++i) {
+            if (st.windows[i].hwnd == prevWin) {
+                st.selectedWindowIdx = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+
+    if (includeAudioDevices) {
+        st.sysDevices = ListAudioDevices(true);
+        st.micDevices = ListAudioDevices(false);
+    }
+}
+
+std::wstring ActiveTargetLabel(const UiState& st) {
+    if (st.settings.captureMode == 0) {
+        if (!st.monitors.empty()) {
+            const size_t idx = static_cast<size_t>(
+                std::clamp(st.settings.monitorIndex, 0, static_cast<int>(st.monitors.size() - 1)));
+            return st.monitors[idx].name;
+        }
+        return L"Primary Display";
+    }
+    if (st.settings.captureMode == 1) {
+        return L"Auto-detecting active game window";
+    }
+    if (!st.windows.empty() && st.selectedWindowIdx >= 0 &&
+        static_cast<size_t>(st.selectedWindowIdx) < st.windows.size()) {
+        return st.windows[static_cast<size_t>(st.selectedWindowIdx)].title;
+    }
+    return L"No windows found (click Refresh)";
+}
+
+int SelectedAudioDeviceIndex(const std::vector<AudioDeviceInfo>& list, const std::wstring& savedId) {
+    if (savedId.empty()) return 0;
+    for (size_t i = 0; i < list.size(); ++i) {
+        if (list[i].id == savedId) return static_cast<int>(i + 1);
+    }
+    return 0;
+}
+
+std::wstring SelectedAudioDeviceLabel(const std::vector<AudioDeviceInfo>& list,
+                                      const std::wstring& savedId,
+                                      const wchar_t* defaultLabel) {
+    const int idx = SelectedAudioDeviceIndex(list, savedId);
+    if (idx > 0 && static_cast<size_t>(idx - 1) < list.size()) {
+        return list[static_cast<size_t>(idx - 1)].name;
+    }
+    return defaultLabel;
+}
+
+void ApplyVideoQualityPreset(UiState& st, int preset) {
+    if (preset < 0 || preset > 3) return;
+    int pct = 80;
+    if (preset == 0) pct = 45;
+    else if (preset == 1) pct = 65;
+    else if (preset == 2) pct = 80;
+    else if (preset == 3) pct = 100;
+
+    st.settings.videoQualityPreset = preset;
+    st.settings.qualityPercent = pct;
+    st.settings.qp = QualityPercentToQp(pct);
+}
+
+void RefreshIdleTelemetry(UiState& st) {
+    if (!st.engine.IsRecording()) {
+        const std::wstring recKey = FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord);
+        st.telemetryText = L"Ready  \u2022  Press " + recKey + L" to record";
+    }
+}
 
 void ToggleRecording(UiState& st) {
+    st.dropdown.Close();
     if (st.listeningHotkey != 0) {
         st.listeningHotkey = 0;
         RegisterConfiguredHotkeys(st);
-        RefreshButtonLabels(st, st.engine.IsRecording(), st.engine.IsPaused());
     }
+
     if (st.engine.IsRecording()) {
         KillTimer(st.hwnd, kStatsTimerId);
         HideStatusOverlay(st);
@@ -2784,13 +2690,10 @@ void ToggleRecording(UiState& st) {
         const auto stats = st.engine.GetStats();
         PlayCueBeepAsync(st.settings.audioCue, 520, 90);
         if (!st.activeRecordingPath.empty()) {
-            if (stats.bytesWritten > 0) {
-                st.lastSavedPath = st.activeRecordingPath;
-            }
+            if (stats.bytesWritten > 0) st.lastSavedPath = st.activeRecordingPath;
             st.activeRecordingPath.clear();
         }
         UpdateTrayIconState(st, false, false);
-        UpdateControlEnabledState(st, false);
         st.timerText = L"IDLE  00:00:00";
         st.sysPeak = 0.0f;
         st.micPeak = 0.0f;
@@ -2801,26 +2704,25 @@ void ToggleRecording(UiState& st) {
                       static_cast<double>(stats.bytesWritten) / (1024.0 * 1024.0),
                       static_cast<unsigned long long>(stats.videoDrops));
         st.telemetryText = msg;
-        SetWindowTextW(st.statusLabel, msg);
-        InvalidateLiveRegions(st.hwnd);
+        st.statusText = msg;
 
         st.wasRecording = false;
-        const std::wstring nextFile = MakeTimestampedPath(
-            st.settings.outputDir, L"RecBai", SelectedFormat(st), SelectedCodec(st));
-        SetWindowTextW(st.outputEdit, nextFile.c_str());
+        st.outputPathText = MakeTimestampedPath(
+            st.settings.outputDir, L"RecBai", st.settings.outputFormat, CodecIndexToEnum(st.settings.codec));
+        UpdateStorageFreeText(st);
+        if (st.activeTab == 1) RefreshClipsList(st);
 
         if (st.autoMinimizedForRec) {
             st.autoMinimizedForRec = false;
             ShowWindow(st.hwnd, SW_RESTORE);
         }
-        if (stats.bytesWritten > 0) {
-            QueueOrShowPostRecordReview(st);
-        }
+        RestartLivePreviewIfEnabled(st);
+        if (stats.bytesWritten > 0) QueueOrShowPostRecordReview(st);
         ApplyPendingUpdateIfAny(st);
+        RequestRepaint(st);
         return;
     }
 
-    st.settings = ReadSettingsFromUi(st);
     SaveAppSettings(st.settings);
 
     RecorderConfig cfg{};
@@ -2828,25 +2730,21 @@ void ToggleRecording(UiState& st) {
         cfg.mode = CaptureMode::Game;
     } else if (st.settings.captureMode == 2) {
         cfg.mode = CaptureMode::Window;
-        const LRESULT sel = SendMessageW(st.windowCombo, CB_GETCURSEL, 0, 0);
-        if (sel >= 0) {
-            HWND itemHwnd = reinterpret_cast<HWND>(
-                SendMessageW(st.windowCombo, CB_GETITEMDATA, static_cast<WPARAM>(sel), 0));
+        if (st.selectedWindowIdx >= 0 && static_cast<size_t>(st.selectedWindowIdx) < st.windows.size()) {
+            HWND itemHwnd = st.windows[static_cast<size_t>(st.selectedWindowIdx)].hwnd;
             if (itemHwnd && IsWindow(itemHwnd) && IsWindowVisible(itemHwnd) && !IsIconic(itemHwnd)) {
                 cfg.targetWindow = itemHwnd;
             } else {
-                cfg.targetWindow = FindWindowByTitleSubstring(GetControlText(st.windowCombo));
+                cfg.targetWindow = FindWindowByTitleSubstring(st.windows[static_cast<size_t>(st.selectedWindowIdx)].title);
             }
         }
         if (!cfg.targetWindow) {
-            SetWindowTextW(st.statusLabel, L"Selected window closed \u2014 click Refresh.");
+            SetUiStatus(st, L"Selected window closed \u2014 click Refresh.");
             return;
         }
     } else {
         cfg.mode = CaptureMode::Fullscreen;
-        if (st.monitors.empty()) {
-            st.monitors = D3DContext::ListDisplayMonitors();
-        }
+        if (st.monitors.empty()) st.monitors = D3DContext::ListDisplayMonitors();
         const int monIdx = std::clamp(st.settings.monitorIndex, 0,
                                       st.monitors.empty() ? 0 : static_cast<int>(st.monitors.size() - 1));
         if (!st.monitors.empty()) {
@@ -2856,6 +2754,7 @@ void ToggleRecording(UiState& st) {
             st.activeMonitorRect = m.desktopRect;
         }
     }
+
     if (cfg.mode != CaptureMode::Fullscreen) {
         HWND monRef = (cfg.mode == CaptureMode::Window && cfg.targetWindow && IsWindow(cfg.targetWindow))
                           ? cfg.targetWindow
@@ -2865,51 +2764,36 @@ void ToggleRecording(UiState& st) {
                                : MonitorFromWindow(st.hwnd, MONITOR_DEFAULTTOPRIMARY);
         MONITORINFO mi{};
         mi.cbSize = sizeof(mi);
-        if (hMon && GetMonitorInfoW(hMon, &mi)) {
-            st.activeMonitorRect = mi.rcMonitor;
-        } else {
-            st.activeMonitorRect = RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
-        }
+        if (hMon && GetMonitorInfoW(hMon, &mi)) st.activeMonitorRect = mi.rcMonitor;
+        else st.activeMonitorRect = RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
     }
 
     cfg.encodeAdapterIndex = st.settings.preferredGpuIndex;
-    cfg.codec = SelectedCodec(st);
-    if (st.settings.resolution == 1) {
-        cfg.outWidth = 1920; cfg.outHeight = 1080;
-    } else if (st.settings.resolution == 2) {
-        cfg.outWidth = 1600; cfg.outHeight = 900;
-    } else if (st.settings.resolution == 3) {
-        cfg.outWidth = 1280; cfg.outHeight = 720;
-    } else if (st.settings.resolution == 4) {
-        cfg.outWidth = 854;  cfg.outHeight = 480;
-    }
+    cfg.codec = CodecIndexToEnum(st.settings.codec);
+    if (st.settings.resolution == 1)      { cfg.outWidth = 1920; cfg.outHeight = 1080; }
+    else if (st.settings.resolution == 2) { cfg.outWidth = 1600; cfg.outHeight = 900; }
+    else if (st.settings.resolution == 3) { cfg.outWidth = 1280; cfg.outHeight = 720; }
+    else if (st.settings.resolution == 4) { cfg.outWidth = 854;  cfg.outHeight = 480; }
 
-    cfg.fps = (st.settings.fpsIndex == 0) ? 30u
-            : (st.settings.fpsIndex == 1) ? 48u
-            : (st.settings.fpsIndex == 3) ? 75u
-            : (st.settings.fpsIndex == 4) ? 90u
-            : (st.settings.fpsIndex == 5) ? 120u
-            : (st.settings.fpsIndex == 6) ? 144u
-            : (st.settings.fpsIndex == 7) ? 165u : 60u;
+    cfg.fps = FpsIndexToValue(st.settings.fpsIndex);
     cfg.rateControl = RateControlMode::CQP;
     cfg.qp = QualityPercentToQp(st.settings.qualityPercent);
     cfg.bitrateKbps = 15000;
 
-    std::wstring outW = GetControlText(st.outputEdit);
+    std::wstring outW = st.outputPathText;
     std::wstring autoPrefix = L"RecBai";
-    if (cfg.mode == CaptureMode::Window && cfg.targetWindow) {
-        autoPrefix = ExtractWindowPrefix(cfg.targetWindow);
-    } else if (cfg.mode == CaptureMode::Game) {
-        autoPrefix = ExtractWindowPrefix(GetForegroundWindow());
-    }
+    if (cfg.mode == CaptureMode::Window && cfg.targetWindow) autoPrefix = ExtractWindowPrefix(cfg.targetWindow);
+    else if (cfg.mode == CaptureMode::Game) autoPrefix = ExtractWindowPrefix(GetForegroundWindow());
+
     const size_t outSlash = outW.find_last_of(L"\\/");
     const std::wstring curFileName = (outSlash != std::wstring::npos) ? outW.substr(outSlash + 1) : outW;
     const bool isAutoDefaultName = outW.empty() || curFileName.rfind(L"RecBai_", 0) == 0;
     if (isAutoDefaultName) {
         const std::wstring dir = st.settings.outputDir.empty() ? GetDefaultVideosDir() : st.settings.outputDir;
         outW = MakeTimestampedPath(dir, autoPrefix.c_str(), st.settings.outputFormat, cfg.codec);
-        SetWindowTextW(st.outputEdit, outW.c_str());
+        st.outputPathText = outW;
     }
+
     cfg.enableSystemAudio = (st.settings.audioQualityPreset > 0);
     cfg.enableMic = st.settings.enableMic;
     cfg.cleanMic = st.settings.cleanMic;
@@ -2918,8 +2802,8 @@ void ToggleRecording(UiState& st) {
     cfg.audioBitrateKbps = AudioPresetToBitrate(st.settings.audioQualityPreset);
     cfg.systemVolume = static_cast<float>(st.settings.systemVolumePct) / 100.0f;
     cfg.micVolume = static_cast<float>(st.settings.micVolumePct) / 100.0f;
-
     cfg.captureCursor = st.settings.captureCursor;
+
     cfg.autoStopSeconds = 0;
     cfg.autoStopBytes = 0;
     switch (st.settings.autoStopMode) {
@@ -2939,55 +2823,50 @@ void ToggleRecording(UiState& st) {
     if (!outDir.empty()) CreateDirectoryW(outDir.c_str(), nullptr);
     cfg.outputPath = WideToUtf8(outW);
 
-    // Play start chime BEFORE opening WASAPI loopback so the beep is never recorded into the video.
+    // Stop Live Confidence Preview BEFORE starting capture so DXGI duplication never collides.
+    StopLivePreview(st);
     PlayCueBeepSync(st.settings.audioCue, 880, 75);
 
     if (st.engine.Start(cfg)) {
         st.pendingPostRecordReview = false;
-        if (st.trimHwnd && IsWindow(st.trimHwnd)) {
-            DestroyWindow(st.trimHwnd);
-        }
+        if (st.trimHwnd && IsWindow(st.trimHwnd)) DestroyWindow(st.trimHwnd);
         st.activeRecordingPath = outW;
         st.wasRecording = true;
         UpdateTrayIconState(st, true, false);
         SetTimer(st.hwnd, kStatsTimerId, 100, nullptr);
-        UpdateControlEnabledState(st, true);
         st.timerText = L"\u25CF REC  00:00:00";
         st.telemetryText = L"Starting capture...";
-        SetWindowTextW(st.statusLabel, L"Recording in progress...");
+        st.statusText = L"Recording in progress...";
         ShowOrUpdateStatusOverlay(st, L"REC 00:00", kColAccentRed);
-        InvalidateLiveRegions(st.hwnd);
+        RequestRepaint(st);
 
         if (st.settings.minimizeOnRecord && IsWindowVisible(st.hwnd)) {
             st.autoMinimizedForRec = true;
             ShowWindow(st.hwnd, SW_HIDE);
         }
+    } else {
+        RestartLivePreviewIfEnabled(st);
     }
 }
 
 void HandlePauseToggle(UiState& st) {
     if (!st.engine.IsRecording()) return;
     if (st.engine.IsPaused()) {
-        // Resuming: play chime BEFORE unpausing audio so the beep is never recorded.
         PlayCueBeepSync(st.settings.audioCue, 780, 60);
         const bool nowPaused = st.engine.TogglePause();
         UpdateTrayIconState(st, true, nowPaused);
-        RefreshButtonLabels(st, true, nowPaused);
     } else {
-        // Pausing: pause audio FIRST, then play chime.
         const bool nowPaused = st.engine.TogglePause();
         PlayCueBeepAsync(st.settings.audioCue, 620, 60, false, 25);
         UpdateTrayIconState(st, true, nowPaused);
-        RefreshButtonLabels(st, true, nowPaused);
     }
-    InvalidateLiveRegions(st.hwnd);
+    RequestRepaint(st);
 }
 
 void BrowseOutputFile(UiState& st) {
     wchar_t fileBuf[MAX_PATH]{};
-    const std::wstring current = GetControlText(st.outputEdit);
-    if (!current.empty() && current.size() < MAX_PATH) {
-        wcscpy_s(fileBuf, current.c_str());
+    if (!st.outputPathText.empty() && st.outputPathText.size() < MAX_PATH) {
+        wcscpy_s(fileBuf, st.outputPathText.c_str());
     }
 
     OPENFILENAMEW ofn{};
@@ -2997,7 +2876,7 @@ void BrowseOutputFile(UiState& st) {
     ofn.nMaxFile = MAX_PATH;
 #ifdef FR_ENABLE_FFMPEG
     ofn.lpstrFilter = L"MP4 Video (*.mp4)\0*.mp4\0Matroska Video (*.mkv)\0*.mkv\0All Files (*.*)\0*.*\0";
-    ofn.lpstrDefExt = (SelectedFormat(st) == 0) ? L"mp4" : L"mkv";
+    ofn.lpstrDefExt = (st.settings.outputFormat == 0) ? L"mp4" : L"mkv";
 #else
     ofn.lpstrFilter = L"HEVC Bitstream (*.hevc)\0*.hevc\0H.264 Bitstream (*.h264)\0*.h264\0All Files (*.*)\0*.*\0";
     ofn.lpstrDefExt = L"hevc";
@@ -3005,585 +2884,1240 @@ void BrowseOutputFile(UiState& st) {
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
 
     if (GetSaveFileNameW(&ofn)) {
-        SetWindowTextW(st.outputEdit, fileBuf);
+        st.outputPathText = fileBuf;
         st.settings.outputDir = ExtractDirectory(fileBuf);
-        if (EndsWithInsensitiveW(fileBuf, L".mkv")) {
-            SendMessageW(st.formatCombo, CB_SETCURSEL, 1, 0);
-            st.settings.outputFormat = 1;
-            UpdateControlEnabledState(st, st.engine.IsRecording());
-        } else if (EndsWithInsensitiveW(fileBuf, L".mp4")) {
-            SendMessageW(st.formatCombo, CB_SETCURSEL, 0, 0);
-            st.settings.outputFormat = 0;
-            UpdateControlEnabledState(st, st.engine.IsRecording());
-        }
+        if (EndsWithInsensitiveW(fileBuf, L".mkv")) st.settings.outputFormat = 1;
+        else if (EndsWithInsensitiveW(fileBuf, L".mp4")) st.settings.outputFormat = 0;
         SaveAppSettings(st.settings);
+        UpdateStorageFreeText(st);
+        if (st.activeTab == 1) RefreshClipsList(st);
+        RequestRepaint(st);
     }
 }
 
-HICON CreateStatusBadgeIcon(HICON baseIcon, COLORREF dotColor) {
-    constexpr int sz = 16;
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = sz;
-    bmi.bmiHeader.biHeight = -sz;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
+void OpenVideosFolder(const UiState& st) {
+    std::wstring dir = ExtractDirectory(st.outputPathText);
+    if (dir.empty()) dir = st.settings.outputDir.empty() ? GetDefaultVideosDir() : st.settings.outputDir;
+    CreateDirectoryW(dir.c_str(), nullptr);
+    ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
 
-    void* bits = nullptr;
-    HDC dc = CreateCompatibleDC(nullptr);
-    HBITMAP colorBmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    HBITMAP maskBmp = CreateBitmap(sz, sz, 1, 1, nullptr);
-    if (!colorBmp || !maskBmp || !bits) {
-        if (colorBmp) DeleteObject(colorBmp);
-        if (maskBmp) DeleteObject(maskBmp);
-        if (dc) DeleteDC(dc);
-        return nullptr;
+// ==================== DIRECT2D FLUENT LAYOUT & HIT-TESTING ====================
+
+void ComputeLayout(UiState& st) {
+    UiLayout& L = st.layout;
+    L = UiLayout{};
+
+    const float W = std::max(kMinDipWidth, st.renderer.DipWidth());
+    const float H = std::max(kMinDipHeight, st.renderer.DipHeight());
+    const float headerH = 48.0f;
+    const float footerH = 26.0f;
+    const float sideW = 148.0f;
+
+    // Header
+    L.logoRc = D2D1::RectF(14.0f, 10.0f, 124.0f, 38.0f);
+    L.verRc = D2D1::RectF(128.0f, 13.0f, 184.0f, 35.0f);
+    L.closeBtnRc = D2D1::RectF(W - 42.0f, 11.0f, W - 12.0f, 37.0f);
+    L.minBtnRc = D2D1::RectF(W - 76.0f, 11.0f, W - 46.0f, 37.0f);
+    L.updateBtnRc = D2D1::RectF(W - 148.0f, 11.0f, W - 82.0f, 37.0f);
+
+    float gpuRight = L.updateBtnRc.left - 8.0f;
+    if (st.updateProgress >= 0) {
+        L.progressBarRc = D2D1::RectF(L.updateBtnRc.left - 66.0f, 19.0f, L.updateBtnRc.left - 8.0f, 29.0f);
+        gpuRight = L.progressBarRc.left - 8.0f;
     }
+    const float gpuW = std::clamp(gpuRight - 200.0f, 150.0f, 276.0f);
+    L.gpuPillRc = D2D1::RectF(gpuRight - gpuW, 11.0f, gpuRight, 37.0f);
 
-    std::memset(bits, 0, sz * sz * 4);
-    HGDIOBJ oldBmp = SelectObject(dc, colorBmp);
-    if (baseIcon) {
-        DrawIconEx(dc, 0, 0, baseIcon, sz, sz, 0, nullptr, DI_NORMAL);
+    // Sidebar
+    L.sidebarRc = D2D1::RectF(0.0f, headerH, sideW, H - footerH);
+    L.navRecordRc = D2D1::RectF(10.0f, headerH + 12.0f, sideW - 10.0f, headerH + 46.0f);
+    L.navClipsRc = D2D1::RectF(10.0f, headerH + 52.0f, sideW - 10.0f, headerH + 86.0f);
+    L.navSettingsRc = D2D1::RectF(10.0f, headerH + 92.0f, sideW - 10.0f, headerH + 126.0f);
+    L.storageRc = D2D1::RectF(12.0f, H - footerH - 50.0f, sideW - 12.0f, H - footerH - 10.0f);
+
+    // Footer ribbon
+    L.footerRc = D2D1::RectF(0.0f, H - footerH, W, H);
+    L.statusTextRc = D2D1::RectF(14.0f, H - footerH, W - 240.0f, H);
+    L.footerRightRc = D2D1::RectF(W - 236.0f, H - footerH, W - 14.0f, H);
+
+    // Main content workspace bounds
+    const float pad = 10.0f;
+    const float gap = 8.0f;
+    const float contentL = sideW + pad;
+    const float contentR = W - pad;
+    const float contentT = headerH + pad;
+    const float contentB = H - footerH - pad;
+    const float contentH = std::max(300.0f, contentB - contentT);
+
+    if (st.activeTab == 0) {
+        const float rightW = 304.0f;
+        const float rightL = contentR - rightW;
+        const float centerR = rightL - gap;
+        const float centerW = std::max(260.0f, centerR - contentL);
+
+        // Center Column: Source Card (94), Preview Card (flex), Deck Card (110)
+        const float srcH = 94.0f;
+        const float deckH = 110.0f;
+        L.sourceCardRc = D2D1::RectF(contentL, contentT, centerR, contentT + srcH);
+        L.deckCardRc = D2D1::RectF(contentL, contentB - deckH, centerR, contentB);
+        L.previewCardRc = D2D1::RectF(contentL, L.sourceCardRc.bottom + gap, centerR, L.deckCardRc.top - gap);
+
+        // Source card internals
+        const float sInL = L.sourceCardRc.left + 12.0f;
+        const float sInR = L.sourceCardRc.right - 12.0f;
+        const float modeGap = 6.0f;
+        const float modeW = ((sInR - sInL) - modeGap * 2.0f) / 3.0f;
+        const float mTop = L.sourceCardRc.top + 26.0f;
+        L.modeScreenRc = D2D1::RectF(sInL, mTop, sInL + modeW, mTop + 28.0f);
+        L.modeGameRc = D2D1::RectF(L.modeScreenRc.right + modeGap, mTop, L.modeScreenRc.right + modeGap + modeW, mTop + 28.0f);
+        L.modeWindowRc = D2D1::RectF(L.modeGameRc.right + modeGap, mTop, sInR, mTop + 28.0f);
+
+        const float tTop = mTop + 34.0f;
+        L.refreshTargetRc = D2D1::RectF(sInR - 28.0f, tTop, sInR, tTop + 26.0f);
+        L.targetDropRc = D2D1::RectF(sInL, tTop, L.refreshTargetRc.left - 6.0f, tTop + 26.0f);
+
+        // Preview card internals
+        L.previewToggleRc = D2D1::RectF(L.previewCardRc.right - 48.0f, L.previewCardRc.top + 10.0f,
+                                        L.previewCardRc.right - 12.0f, L.previewCardRc.top + 28.0f);
+        L.previewStageRc = D2D1::RectF(L.previewCardRc.left + 12.0f, L.previewCardRc.top + 34.0f,
+                                       L.previewCardRc.right - 12.0f, L.previewCardRc.bottom - 12.0f);
+        const float pCx = (L.previewStageRc.left + L.previewStageRc.right) * 0.5f;
+        const float pCy = (L.previewStageRc.top + L.previewStageRc.bottom) * 0.5f;
+        L.enablePreviewBtnRc = D2D1::RectF(pCx - 80.0f, pCy + 22.0f, pCx + 80.0f, pCy + 50.0f);
+
+        // Recording Deck internals
+        const float dInL = L.deckCardRc.left + 12.0f;
+        const float dInR = L.deckCardRc.right - 12.0f;
+        const float dTop = L.deckCardRc.top + 12.0f;
+        const float recW = std::clamp(centerW * 0.44f, 160.0f, 224.0f);
+        const float pauseW = std::clamp(centerW * 0.21f, 86.0f, 114.0f);
+        L.recordBtnRc = D2D1::RectF(dInL, dTop, dInL + recW, dTop + 44.0f);
+        L.pauseBtnRc = D2D1::RectF(L.recordBtnRc.right + 8.0f, dTop, L.recordBtnRc.right + 8.0f + pauseW, dTop + 44.0f);
+        L.timerRc = D2D1::RectF(L.pauseBtnRc.right + 8.0f, dTop, dInR, dTop + 26.0f);
+        L.telemetryRc = D2D1::RectF(L.pauseBtnRc.right + 8.0f, dTop + 26.0f, dInR, dTop + 44.0f);
+
+        const float dRow2 = dTop + 54.0f;
+        L.trimBtnRc = D2D1::RectF(dInL, dRow2, dInL + 114.0f, dRow2 + 30.0f);
+        L.openDirBtnRc = D2D1::RectF(L.trimBtnRc.right + 8.0f, dRow2, L.trimBtnRc.right + 8.0f + 92.0f, dRow2 + 30.0f);
+        L.savePathPillRc = D2D1::RectF(L.openDirBtnRc.right + 8.0f, dRow2, dInR, dRow2 + 30.0f);
+
+        // Right Column: Video (186), Audio (168), Automations (rest)
+        const float vidH = 186.0f;
+        const float audH = 168.0f;
+        L.videoCardRc = D2D1::RectF(rightL, contentT, contentR, contentT + vidH);
+        L.audioCardRc = D2D1::RectF(rightL, L.videoCardRc.bottom + gap, contentR, L.videoCardRc.bottom + gap + audH);
+        L.autoCardRc = D2D1::RectF(rightL, L.audioCardRc.bottom + gap, contentR, contentB);
+
+        // Video & Encoder internals
+        const float vL = L.videoCardRc.left + 12.0f;
+        const float vR = L.videoCardRc.right - 12.0f;
+        const float vCtrlL = vL + 58.0f;
+        float vy = L.videoCardRc.top + 25.0f;
+        const float cW = ((vR - vCtrlL) - 8.0f) / 3.0f;
+        for (int i = 0; i < 3; ++i) {
+            const float x0 = vCtrlL + static_cast<float>(i) * (cW + 4.0f);
+            L.codecRc[i] = D2D1::RectF(x0, vy, x0 + cW, vy + 24.0f);
+        }
+        vy += 30.0f;
+        L.formatMkvRc = D2D1::RectF(vR - 46.0f, vy, vR, vy + 24.0f);
+        L.formatMp4Rc = D2D1::RectF(L.formatMkvRc.left - 48.0f, vy, L.formatMkvRc.left - 4.0f, vy + 24.0f);
+        L.sizeDropRc = D2D1::RectF(vCtrlL, vy, L.formatMp4Rc.left - 6.0f, vy + 24.0f);
+        vy += 30.0f;
+        const float fW = ((vR - vCtrlL) - 12.0f) / 4.0f;
+        for (int i = 0; i < 8; ++i) {
+            const int row = i / 4;
+            const int col = i % 4;
+            const float x0 = vCtrlL + static_cast<float>(col) * (fW + 4.0f);
+            const float y0 = vy + static_cast<float>(row) * 25.0f;
+            L.fpsRc[i] = D2D1::RectF(x0, y0, x0 + fW, y0 + 22.0f);
+        }
+        vy += 53.0f;
+        L.qualReadoutRc = D2D1::RectF(vR - 74.0f, vy, vR, vy + 22.0f);
+        L.qualPresetDropRc = D2D1::RectF(vCtrlL, vy, L.qualReadoutRc.left - 6.0f, vy + 22.0f);
+        vy += 24.0f;
+        L.qualSliderRc = D2D1::RectF(vCtrlL, vy, vR, vy + 18.0f);
+
+        // Audio Mixer internals
+        const float aL = L.audioCardRc.left + 12.0f;
+        const float aR = L.audioCardRc.right - 12.0f;
+        float ay = L.audioCardRc.top + 25.0f;
+        L.audioQualDropRc = D2D1::RectF(aL, ay, aL + 102.0f, ay + 24.0f);
+        L.sysDevDropRc = D2D1::RectF(L.audioQualDropRc.right + 6.0f, ay, aR, ay + 24.0f);
+        ay += 28.0f;
+        L.sysVolValRc = D2D1::RectF(aR - 34.0f, ay, aR, ay + 18.0f);
+        L.sysVolSliderRc = D2D1::RectF(aL + 58.0f, ay, L.sysVolValRc.left - 4.0f, ay + 18.0f);
+        ay += 19.0f;
+        L.sysVuRc = D2D1::RectF(aL, ay, aR, ay + 7.0f);
+        ay += 13.0f;
+        L.micToggleRc = D2D1::RectF(aL + 72.0f, ay, aL + 106.0f, ay + 18.0f);
+        L.cleanMicToggleRc = D2D1::RectF(aR - 34.0f, ay, aR, ay + 18.0f);
+        ay += 23.0f;
+        L.micDevDropRc = D2D1::RectF(aL, ay, aR, ay + 22.0f);
+        ay += 25.0f;
+        L.micVolValRc = D2D1::RectF(aR - 34.0f, ay, aR, ay + 18.0f);
+        L.micVolSliderRc = D2D1::RectF(aL + 58.0f, ay, L.micVolValRc.left - 4.0f, ay + 18.0f);
+        ay += 19.0f;
+        L.micVuRc = D2D1::RectF(aL, ay, aR, ay + 7.0f);
+
+        // Automations internals
+        const float uL = L.autoCardRc.left + 12.0f;
+        const float uR = L.autoCardRc.right - 12.0f;
+        float uy = L.autoCardRc.top + 24.0f;
+        L.autoStopDropRc = D2D1::RectF(uL + 70.0f, uy, uR, uy + 24.0f);
+        uy += 29.0f;
+        const float remH = std::max(54.0f, (L.autoCardRc.bottom - 8.0f) - uy);
+        const float rowStep = std::min(24.0f, remH / 3.0f);
+        L.cursorToggleRc = D2D1::RectF(uR - 34.0f, uy, uR, uy + 18.0f);
+        L.overlayToggleRc = D2D1::RectF(uR - 34.0f, uy + rowStep, uR, uy + rowStep + 18.0f);
+        L.postPopupToggleRc = D2D1::RectF(uR - 34.0f, uy + rowStep * 2.0f, uR, uy + rowStep * 2.0f + 18.0f);
+    } else if (st.activeTab == 1) {
+        // Clips Library tab
+        L.clipsCardRc = D2D1::RectF(contentL, contentT, contentR, contentB);
+        L.clipsOpenDirRc = D2D1::RectF(contentR - 110.0f, contentT + 12.0f, contentR - 14.0f, contentT + 38.0f);
+        L.clipsRefreshRc = D2D1::RectF(L.clipsOpenDirRc.left - 86.0f, contentT + 12.0f, L.clipsOpenDirRc.left - 8.0f, contentT + 38.0f);
+        L.clipsListRc = D2D1::RectF(contentL + 14.0f, contentT + 48.0f, contentR - 14.0f, contentB - 14.0f);
+
+        const float rowH = 44.0f;
+        const float listH = std::max(44.0f, L.clipsListRc.bottom - L.clipsListRc.top);
+        const int visible = std::max(1, static_cast<int>(listH / rowH));
+        const int maxScroll = std::max(0, static_cast<int>(st.clips.size()) - visible);
+        st.clipsScrollOffset = std::clamp(st.clipsScrollOffset, 0, maxScroll);
+
+        L.clipRows.clear();
+        for (int r = 0; r < visible; ++r) {
+            const int idx = st.clipsScrollOffset + r;
+            if (idx >= static_cast<int>(st.clips.size())) break;
+            const float y0 = L.clipsListRc.top + static_cast<float>(r) * rowH;
+            ClipRowHit hit{};
+            hit.clipIndex = idx;
+            hit.rowRc = D2D1::RectF(L.clipsListRc.left, y0 + 2.0f, L.clipsListRc.right, y0 + rowH - 2.0f);
+            hit.delRc = D2D1::RectF(hit.rowRc.right - 64.0f, hit.rowRc.top + 7.0f, hit.rowRc.right - 8.0f, hit.rowRc.bottom - 7.0f);
+            hit.trimRc = D2D1::RectF(hit.delRc.left - 62.0f, hit.rowRc.top + 7.0f, hit.delRc.left - 6.0f, hit.rowRc.bottom - 7.0f);
+            hit.playRc = D2D1::RectF(hit.trimRc.left - 60.0f, hit.rowRc.top + 7.0f, hit.trimRc.left - 6.0f, hit.rowRc.bottom - 7.0f);
+            L.clipRows.push_back(hit);
+        }
+    } else {
+        // Settings tab
+        const float colGap = 10.0f;
+        const float halfW = ((contentR - contentL) - colGap) * 0.5f;
+        const float leftR = contentL + halfW;
+        const float rightL = leftR + colGap;
+
+        L.setHotkeysCardRc = D2D1::RectF(contentL, contentT, leftR, contentT + 224.0f);
+        L.setAboutCardRc = D2D1::RectF(contentL, L.setHotkeysCardRc.bottom + 10.0f, leftR, contentB);
+        L.setPrefsCardRc = D2D1::RectF(rightL, contentT, contentR, contentB);
+
+        const float hL = L.setHotkeysCardRc.left + 16.0f;
+        const float hR = L.setHotkeysCardRc.right - 16.0f;
+        L.setHkRecRc = D2D1::RectF(hR - 128.0f, L.setHotkeysCardRc.top + 38.0f, hR, L.setHotkeysCardRc.top + 66.0f);
+        L.setHkPauseRc = D2D1::RectF(hR - 128.0f, L.setHotkeysCardRc.top + 76.0f, hR, L.setHotkeysCardRc.top + 104.0f);
+        L.setSavePathRc = D2D1::RectF(hL, L.setHotkeysCardRc.top + 138.0f, hR, L.setHotkeysCardRc.top + 166.0f);
+        L.setBrowseRc = D2D1::RectF(hL, L.setHotkeysCardRc.top + 176.0f, hL + 106.0f, L.setHotkeysCardRc.top + 206.0f);
+        L.setOpenDirRc = D2D1::RectF(L.setBrowseRc.right + 8.0f, L.setHotkeysCardRc.top + 176.0f, L.setBrowseRc.right + 124.0f, L.setHotkeysCardRc.top + 206.0f);
+
+        const float aL = L.setAboutCardRc.left + 16.0f;
+        const float aB = L.setAboutCardRc.bottom - 18.0f;
+        L.setCheckUpdRc = D2D1::RectF(aL, aB - 30.0f, aL + 124.0f, aB);
+        L.setWhatsNewRc = D2D1::RectF(L.setCheckUpdRc.right + 8.0f, aB - 30.0f, L.setCheckUpdRc.right + 104.0f, aB);
+        L.setAboutRc = D2D1::RectF(L.setWhatsNewRc.right + 8.0f, aB - 30.0f, std::min(L.setAboutCardRc.right - 16.0f, L.setWhatsNewRc.right + 86.0f), aB);
+
+        const float pR = L.setPrefsCardRc.right - 16.0f;
+        float py = L.setPrefsCardRc.top + 44.0f;
+        const float step = std::min(46.0f, (contentH - 64.0f) / 6.0f);
+        L.setCursorTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 20.0f); py += step;
+        L.setBeepTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 20.0f); py += step;
+        L.setHideTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 20.0f); py += step;
+        L.setOverlayTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 20.0f); py += step;
+        L.setPostPopupTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 20.0f); py += step;
+        L.setPreviewTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 20.0f);
     }
-    SelectObject(dc, oldBmp);
-    DeleteDC(dc);
+}
 
-    auto* px = static_cast<uint8_t*>(bits);
-    const float cx = 12.0f, cy = 12.0f;
-    for (int y = 7; y < sz; ++y) {
-        for (int x = 7; x < sz; ++x) {
-            const float dx = static_cast<float>(x) - cx;
-            const float dy = static_cast<float>(y) - cy;
-            const float d2 = dx * dx + dy * dy;
-            if (d2 <= 16.0f) {
-                const size_t idx = (static_cast<size_t>(y) * sz + static_cast<size_t>(x)) * 4;
-                if (d2 <= 9.5f) {
-                    px[idx + 0] = GetBValue(dotColor);
-                    px[idx + 1] = GetGValue(dotColor);
-                    px[idx + 2] = GetRValue(dotColor);
-                    px[idx + 3] = 255;
-                } else {
-                    px[idx + 0] = 20;
-                    px[idx + 1] = 20;
-                    px[idx + 2] = 24;
-                    px[idx + 3] = 255;
-                }
+HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClipAct) {
+    outClipRow = -1;
+    outClipAct = 0;
+    const UiLayout& L = st.layout;
+
+    // Header & Sidebar
+    if (PtInDipRect(x, y, L.closeBtnRc)) return HitId::CloseBtn;
+    if (PtInDipRect(x, y, L.minBtnRc)) return HitId::MinBtn;
+    if (PtInDipRect(x, y, L.updateBtnRc)) return HitId::UpdateBtn;
+    if (PtInDipRect(x, y, L.gpuPillRc)) return HitId::GpuPill;
+    if (PtInDipRect(x, y, L.verRc)) return HitId::VerBadge;
+    if (PtInDipRect(x, y, L.logoRc)) return HitId::Logo;
+
+    if (PtInDipRect(x, y, L.navRecordRc)) return HitId::NavRecord;
+    if (PtInDipRect(x, y, L.navClipsRc)) return HitId::NavClips;
+    if (PtInDipRect(x, y, L.navSettingsRc)) return HitId::NavSettings;
+
+    if (st.activeTab == 0) {
+        if (PtInDipRect(x, y, L.modeScreenRc)) return HitId::ModeScreen;
+        if (PtInDipRect(x, y, L.modeGameRc)) return HitId::ModeGame;
+        if (PtInDipRect(x, y, L.modeWindowRc)) return HitId::ModeWindow;
+        if (PtInDipRect(x, y, L.targetDropRc)) return HitId::TargetDrop;
+        if (PtInDipRect(x, y, L.refreshTargetRc)) return HitId::RefreshTargetBtn;
+        if (PtInDipRect(x, y, L.previewToggleRc)) return HitId::PreviewToggle;
+        if (!st.settings.livePreview && !st.engine.IsRecording() && PtInDipRect(x, y, L.enablePreviewBtnRc)) {
+            return HitId::EnablePreviewBtn;
+        }
+        if (PtInDipRect(x, y, L.recordBtnRc)) return HitId::RecordBtn;
+        if (PtInDipRect(x, y, L.pauseBtnRc)) return HitId::PauseBtn;
+        if (PtInDipRect(x, y, L.trimBtnRc)) return HitId::TrimBtn;
+        if (PtInDipRect(x, y, L.openDirBtnRc)) return HitId::OpenDirBtn;
+        if (PtInDipRect(x, y, L.savePathPillRc)) return HitId::SavePathPill;
+
+        if (PtInDipRect(x, y, L.codecRc[0])) return HitId::CodecHevc;
+        if (PtInDipRect(x, y, L.codecRc[1])) return HitId::CodecH264;
+        if (PtInDipRect(x, y, L.codecRc[2])) return HitId::CodecAv1;
+        if (PtInDipRect(x, y, L.sizeDropRc)) return HitId::SizeDrop;
+        if (PtInDipRect(x, y, L.formatMp4Rc)) return HitId::FormatMp4;
+        if (PtInDipRect(x, y, L.formatMkvRc)) return HitId::FormatMkv;
+        for (int i = 0; i < 8; ++i) {
+            if (PtInDipRect(x, y, L.fpsRc[i])) {
+                return static_cast<HitId>(static_cast<int>(HitId::Fps0) + i);
             }
         }
-    }
+        if (PtInDipRect(x, y, L.qualPresetDropRc)) return HitId::QualPresetDrop;
+        if (PtInDipRect(x, y, L.qualSliderRc)) return HitId::QualSlider;
 
-    ICONINFO ii{};
-    ii.fIcon = TRUE;
-    ii.hbmMask = maskBmp;
-    ii.hbmColor = colorBmp;
-    HICON out = CreateIconIndirect(&ii);
-    DeleteObject(colorBmp);
-    DeleteObject(maskBmp);
-    return out;
-}
+        if (PtInDipRect(x, y, L.audioQualDropRc)) return HitId::AudioQualDrop;
+        if (PtInDipRect(x, y, L.sysDevDropRc)) return HitId::SysDevDrop;
+        if (PtInDipRect(x, y, L.sysVolSliderRc)) return HitId::SysVolSlider;
+        if (PtInDipRect(x, y, L.micToggleRc)) return HitId::MicToggle;
+        if (PtInDipRect(x, y, L.cleanMicToggleRc)) return HitId::CleanMicToggle;
+        if (PtInDipRect(x, y, L.micDevDropRc)) return HitId::MicDevDrop;
+        if (PtInDipRect(x, y, L.micVolSliderRc)) return HitId::MicVolSlider;
 
-void AddTrayIcon(UiState& st) {
-    if (st.trayAdded) return;
-    st.trayIconIdle = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101));
-    if (!st.trayIconIdle) st.trayIconIdle = LoadIconW(nullptr, IDI_APPLICATION);
-    st.trayIconRec = CreateStatusBadgeIcon(st.trayIconIdle, RGB(239, 68, 68));
-    st.trayIconPause = CreateStatusBadgeIcon(st.trayIconIdle, RGB(245, 158, 11));
-
-    st.trayIcon.cbSize = sizeof(st.trayIcon);
-    st.trayIcon.hWnd = st.hwnd;
-    st.trayIcon.uID = 1;
-    st.trayIcon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-    st.trayIcon.uCallbackMessage = kWmTrayIcon;
-    st.trayIcon.hIcon = st.trayIconIdle;
-    const std::wstring tip = L"RecBai \u2014 GPU Recorder (" +
-        FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord) + L")";
-    wcsncpy_s(st.trayIcon.szTip, tip.c_str(), _TRUNCATE);
-    if (Shell_NotifyIconW(NIM_ADD, &st.trayIcon)) {
-        st.trayAdded = true;
-    }
-}
-
-void UpdateTrayIconState(UiState& st, bool recording, bool paused) {
-    if (!st.trayAdded) return;
-    const std::wstring key = FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord);
-    std::wstring tip;
-    if (!recording) {
-        st.trayIcon.hIcon = st.trayIconIdle;
-        tip = L"RecBai \u2014 GPU Recorder (" + key + L")";
-    } else if (paused) {
-        st.trayIcon.hIcon = st.trayIconPause ? st.trayIconPause : st.trayIconIdle;
-        tip = L"RecBai \u2014 PAUSED";
+        if (PtInDipRect(x, y, L.autoStopDropRc)) return HitId::AutoStopDrop;
+        if (PtInDipRect(x, y, L.cursorToggleRc)) return HitId::CursorToggle;
+        if (PtInDipRect(x, y, L.overlayToggleRc)) return HitId::OverlayToggle;
+        if (PtInDipRect(x, y, L.postPopupToggleRc)) return HitId::PostPopupToggle;
+    } else if (st.activeTab == 1) {
+        if (PtInDipRect(x, y, L.clipsRefreshRc)) return HitId::ClipsRefreshBtn;
+        if (PtInDipRect(x, y, L.clipsOpenDirRc)) return HitId::ClipsOpenDirBtn;
+        for (const auto& row : L.clipRows) {
+            if (PtInDipRect(x, y, row.rowRc)) {
+                outClipRow = row.clipIndex;
+                if (PtInDipRect(x, y, row.playRc)) outClipAct = 1;
+                else if (PtInDipRect(x, y, row.trimRc)) outClipAct = 2;
+                else if (PtInDipRect(x, y, row.delRc)) outClipAct = 3;
+                return HitId::None;
+            }
+        }
     } else {
-        st.trayIcon.hIcon = st.trayIconRec ? st.trayIconRec : st.trayIconIdle;
-        tip = L"RecBai \u2014 RECORDING (" + key + L" to stop)";
+        if (PtInDipRect(x, y, L.setHkRecRc)) return HitId::SetHkRecBtn;
+        if (PtInDipRect(x, y, L.setHkPauseRc)) return HitId::SetHkPauseBtn;
+        if (PtInDipRect(x, y, L.setBrowseRc) || PtInDipRect(x, y, L.setSavePathRc)) return HitId::SetBrowseBtn;
+        if (PtInDipRect(x, y, L.setOpenDirRc)) return HitId::SetOpenDirBtn;
+        if (PtInDipRect(x, y, L.setCursorTogRc)) return HitId::SetCursorToggle;
+        if (PtInDipRect(x, y, L.setBeepTogRc)) return HitId::SetBeepToggle;
+        if (PtInDipRect(x, y, L.setHideTogRc)) return HitId::SetHideToggle;
+        if (PtInDipRect(x, y, L.setOverlayTogRc)) return HitId::SetOverlayToggle;
+        if (PtInDipRect(x, y, L.setPostPopupTogRc)) return HitId::SetPostPopupToggle;
+        if (PtInDipRect(x, y, L.setPreviewTogRc)) return HitId::SetPreviewToggle;
+        if (PtInDipRect(x, y, L.setCheckUpdRc)) return HitId::SetCheckUpdateBtn;
+        if (PtInDipRect(x, y, L.setWhatsNewRc)) return HitId::SetWhatsNewBtn;
+        if (PtInDipRect(x, y, L.setAboutRc)) return HitId::SetAboutBtn;
     }
-    wcsncpy_s(st.trayIcon.szTip, tip.c_str(), _TRUNCATE);
-    st.trayIcon.uFlags = NIF_ICON | NIF_TIP;
-    Shell_NotifyIconW(NIM_MODIFY, &st.trayIcon);
+    return HitId::None;
 }
 
-void UpdateTrayTooltip(UiState& st) {
-    UpdateTrayIconState(st, st.engine.IsRecording(), st.engine.IsPaused());
-}
+// ==================== DIRECT2D FLUENT PAINTING ====================
 
-void RemoveTrayIcon(UiState& st) {
-    if (st.trayAdded) {
-        Shell_NotifyIconW(NIM_DELETE, &st.trayIcon);
-        st.trayAdded = false;
-    }
-}
+void PaintMainWindowD2d(UiState& st) {
+    if (!st.renderer.BeginDraw()) return;
 
-void PaintMainWindow(HWND hwnd, UiState& st) {
-    PAINTSTRUCT ps{};
-    HDC hdcScreen = BeginPaint(hwnd, &ps);
-
-    RECT clientRc{};
-    GetClientRect(hwnd, &clientRc);
-    const int cw = clientRc.right - clientRc.left;
-    const int ch = clientRc.bottom - clientRc.top;
-
-    // Reuse cached GDI double-buffer bitmap (zero per-repaint bitmap allocations during recording).
-    if (!st.backDc || !st.backBmp || st.backW != cw || st.backH != ch) {
-        if (st.backDc) {
-            if (st.backOldBmp) SelectObject(st.backDc, st.backOldBmp);
-            if (st.backBmp) DeleteObject(st.backBmp);
-            DeleteDC(st.backDc);
-        }
-        st.backDc = CreateCompatibleDC(hdcScreen);
-        st.backBmp = CreateCompatibleBitmap(hdcScreen, cw, ch);
-        st.backOldBmp = SelectObject(st.backDc, st.backBmp);
-        st.backW = cw;
-        st.backH = ch;
-    }
-    HDC hdc = st.backDc;
-
-    FillRect(hdc, &clientRc, st.bgBrush);
-    SetBkMode(hdc, TRANSPARENT);
-
-    const UINT dpi = st.dpi;
-    auto d = [dpi](int v) noexcept { return S(v, dpi); };
-
-    // Rounded outer frame border (only on Windows 10 GDI region fallback; Win11 DWM renders native anti-aliased border)
-    if (!st.usesDwmCorners) {
-        HPEN borderPen = CreatePen(PS_SOLID, 1, kColCardBorder);
-        HGDIOBJ oldNullBr = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-        HGDIOBJ oldBPen = SelectObject(hdc, borderPen);
-        RoundRect(hdc, 0, 0, cw, ch, d(kWindowRadius), d(kWindowRadius));
-        SelectObject(hdc, oldNullBr);
-        SelectObject(hdc, oldBPen);
-        DeleteObject(borderPen);
-    }
-
-    const int midX = cw / 2;
-    const int cardRad = d(12);
-
-    // 1. Brand Header (Clickable Logo + "RecBai vX.Y.Z"; GPU Pill is an interactive button)
-    HGDIOBJ oldFont = SelectObject(hdc, st.brandFont);
-    SetTextColor(hdc, kColText);
-    RECT brandRc{d(50), d(10), d(126), d(38)};
-    DrawTextW(hdc, L"RecBai", -1, &brandRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    SelectObject(hdc, st.smallFont);
-    SetTextColor(hdc, kColMuted);
-    const std::wstring verStr = L"v" + Utf8ToWide(kAppVersion);
-    RECT verRc{d(118), d(14), d(174), d(38)};
-    DrawTextW(hdc, verStr.c_str(), -1, &verRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    // Mini update progress bar beside the Update button when actively downloading/installing
-    if (st.updateProgress >= 0) {
-        RECT barRc{cw - d(200), d(19), cw - d(142), d(29)};
-        DrawRoundedRect(hdc, barRc, d(5), kColMeterBg, kColCardBorder);
-        const int innerW = (barRc.right - barRc.left) - 2;
-        const int pct = std::clamp(st.updateProgress, 0, 100);
-        const int fillW = (innerW * pct) / 100;
-        if (fillW > 0) {
-            const COLORREF barCol = (pct >= 100) ? kColAccentGreen : kColAccentBlue;
-            RECT fillRc{barRc.left + 1, barRc.top + 1, barRc.left + 1 + fillW, barRc.bottom - 1};
-            DrawRoundedRect(hdc, fillRc, d(4), barCol, barCol);
-        }
-    }
-
-    // 2. Unified Timer + Telemetry Card
-    RECT timerCard{d(16), d(46), cw - d(16), d(100)};
-    DrawRoundedRect(hdc, timerCard, cardRad, kColCard, kColCardBorder);
-
-    SelectObject(hdc, st.timerFont);
+    ComputeLayout(st);
+    D2dRenderer& R = st.renderer;
+    const UiLayout& L = st.layout;
+    const float W = R.DipWidth();
+    const float H = R.DipHeight();
     const bool rec = st.engine.IsRecording();
     const bool paused = st.engine.IsPaused();
-    SetTextColor(hdc, !rec ? kColMuted : (paused ? kColPausedAmber : kColRecRed));
-    RECT tLeft{d(30), d(52), d(244), d(94)};
-    DrawTextW(hdc, st.timerText.c_str(), -1, &tLeft, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    const bool sysAudioOn = (st.settings.audioQualityPreset > 0);
+    const bool micOn = st.settings.enableMic;
 
-    SelectObject(hdc, st.smallFont);
-    SetTextColor(hdc, kColMuted);
-    RECT tRight{d(244), d(52), cw - d(30), d(94)};
-    DrawTextW(hdc, st.telemetryText.c_str(), -1, &tRight, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    auto isHov = [&](HitId id) noexcept { return st.hoveredHit == id; };
+    auto isPre = [&](HitId id) noexcept { return st.pressedHit == id; };
 
-    // 3. Capture & Video Quality Card
-    RECT capCard{d(16), d(110), cw - d(16), d(224)};
-    DrawRoundedRect(hdc, capCard, cardRad, kColCard, kColCardBorder);
+    R.Clear(theme::kBg);
 
-    // 4. Audio Mixer & VU Meters Card
-    RECT audCard{d(16), d(234), cw - d(16), d(322)};
-    DrawRoundedRect(hdc, audCard, cardRad, kColCard, kColCardBorder);
+    // Sidebar background & divider
+    R.FillRoundRect(D2D1::RectF(0.0f, 48.0f, 148.0f, H - 26.0f), 0.0f, theme::kSidebar);
 
-    DrawVuMeterBar(hdc, RECT{d(96), d(304), midX - d(10), d(312)}, st.sysPeak);
-    DrawVuMeterBar(hdc, RECT{midX + d(64), d(304), cw - d(30), d(312)}, st.micPeak);
+    // Header divider & Sidebar divider & Footer background
+    R.FillRoundRect(D2D1::RectF(0.0f, 47.0f, W, 48.0f), 0.0f, theme::kCardBorder);
+    R.FillRoundRect(D2D1::RectF(147.0f, 48.0f, 148.0f, H - 26.0f), 0.0f, theme::kCardBorder);
+    R.FillRoundRect(L.footerRc, 0.0f, theme::kSidebar);
+    R.FillRoundRect(D2D1::RectF(0.0f, H - 26.0f, W, H - 25.0f), 0.0f, theme::kCardBorder);
 
-    // 5. Advanced Card
-    if (st.settings.showAdvanced) {
-        RECT advCard{d(16), d(398), cw - d(16), std::max(d(kAdvancedHeight - 14), ch - d(14))};
-        DrawRoundedRect(hdc, advCard, cardRad, kColCard, kColCardBorder);
+    // ===== 1. HEADER BAR =====
+    if (isHov(HitId::Logo)) {
+        R.FillRoundRect(L.logoRc, 8.0f, theme::kCard);
+    }
+    if (ID2D1Bitmap1* logo = R.LogoBitmap()) {
+        R.Ctx()->DrawBitmap(logo, D2D1::RectF(L.logoRc.left + 4.0f, L.logoRc.top + 3.0f,
+                                              L.logoRc.left + 26.0f, L.logoRc.top + 25.0f),
+                            1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
+    }
+    R.DrawLabel(L"RecBai", D2D1::RectF(L.logoRc.left + 32.0f, L.logoRc.top, L.logoRc.right, L.logoRc.bottom),
+               TextStyle::Brand, theme::kText);
+
+    const std::wstring verBadge = L"v" + Utf8ToWide(kAppVersion);
+    R.DrawButton(L.verRc, 7.0f, verBadge,
+                 isHov(HitId::VerBadge) ? theme::kSurfaceHover : theme::kCard,
+                 theme::kCardBorder, theme::kTextSec, TextStyle::Caption, false);
+
+    // GPU Switcher Pill
+    const D2D1_COLOR_F gpuFill = rec ? theme::kDisabledBg
+                                     : (isPre(HitId::GpuPill) ? theme::kSurfacePress
+                                      : isHov(HitId::GpuPill) ? theme::kCardHover : theme::kCard);
+    const D2D1_COLOR_F gpuBorder = (!rec && st.gpus.size() > 1)
+                                       ? (isHov(HitId::GpuPill) ? theme::kAccentBlueHi : theme::kAccentBlue)
+                                       : theme::kCardBorder;
+    R.DrawCard(L.gpuPillRc, 12.0f, gpuFill, gpuBorder);
+    R.FillRoundRect(D2D1::RectF(L.gpuPillRc.left + 10.0f, L.gpuPillRc.top + 9.0f,
+                                L.gpuPillRc.left + 17.0f, L.gpuPillRc.top + 16.0f),
+                    3.5f, rec ? theme::kAccentRedHi : theme::kAccentGreen);
+    R.DrawLabel(st.gpuPillText,
+               D2D1::RectF(L.gpuPillRc.left + 22.0f, L.gpuPillRc.top, L.gpuPillRc.right - 10.0f, L.gpuPillRc.bottom),
+               TextStyle::Small, rec ? theme::kDisabledText : theme::kText,
+               DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
+
+    // Update progress bar (when active)
+    if (st.updateProgress >= 0) {
+        R.DrawCard(L.progressBarRc, 5.0f, theme::kWell, theme::kCardBorder);
+        const float pct = static_cast<float>(std::clamp(st.updateProgress, 0, 100)) / 100.0f;
+        const float fillW = (L.progressBarRc.right - L.progressBarRc.left - 2.0f) * pct;
+        if (fillW > 1.0f) {
+            R.FillRoundRect(D2D1::RectF(L.progressBarRc.left + 1.0f, L.progressBarRc.top + 1.0f,
+                                        L.progressBarRc.left + 1.0f + fillW, L.progressBarRc.bottom - 1.0f),
+                            4.0f, (st.updateProgress >= 100) ? theme::kAccentGreen : theme::kAccentBlue);
+        }
     }
 
-    // Subtle bottom-right resize grip indicator
-    HPEN gripPen = CreatePen(PS_SOLID, 1, kColBtnBorder);
-    HGDIOBJ oldGripPen = SelectObject(hdc, gripPen);
-    MoveToEx(hdc, cw - d(13), ch - d(5), nullptr); LineTo(hdc, cw - d(5), ch - d(13));
-    MoveToEx(hdc, cw - d(9), ch - d(5), nullptr);  LineTo(hdc, cw - d(5), ch - d(9));
-    SelectObject(hdc, oldGripPen);
-    DeleteObject(gripPen);
+    const bool updDisabled = rec || st.updateBusy.load(std::memory_order_acquire);
+    R.DrawButton(L.updateBtnRc, 8.0f, L"Update",
+                 isHov(HitId::UpdateBtn) ? theme::kSurfaceHover : theme::kCard,
+                 theme::kCardBorder, theme::kTextSec, TextStyle::Small, updDisabled);
 
-    SelectObject(hdc, oldFont);
-    BitBlt(hdcScreen, 0, 0, cw, ch, hdc, 0, 0, SRCCOPY);
-    EndPaint(hwnd, &ps);
+    R.DrawCard(L.minBtnRc, 8.0f, isHov(HitId::MinBtn) ? theme::kSurfaceHover : theme::kCard, theme::kCardBorder);
+    R.DrawIcon(VectorIcon::Minimize, D2D1::RectF(L.minBtnRc.left + 7.0f, L.minBtnRc.top + 6.0f, L.minBtnRc.right - 7.0f, L.minBtnRc.bottom - 6.0f), theme::kTextSec, 1.5f);
+
+    R.DrawCard(L.closeBtnRc, 8.0f, isPre(HitId::CloseBtn) ? theme::kAccentRedDk : (isHov(HitId::CloseBtn) ? theme::kAccentRed : theme::kCard),
+               isHov(HitId::CloseBtn) ? theme::kAccentRed : theme::kCardBorder);
+    R.DrawIcon(VectorIcon::Close, D2D1::RectF(L.closeBtnRc.left + 8.0f, L.closeBtnRc.top + 6.0f, L.closeBtnRc.right - 8.0f, L.closeBtnRc.bottom - 6.0f), theme::kText, 1.5f);
+
+    // ===== 2. LEFT NAVIGATION SIDEBAR =====
+    auto drawNavItem = [&](const D2D1_RECT_F& rc, HitId id, int tabIdx, VectorIcon ico, const wchar_t* label) {
+        const bool active = (st.activeTab == tabIdx);
+        const bool hov = isHov(id);
+        if (active || hov) {
+            R.DrawCard(rc, 8.0f, active ? theme::kSurface : theme::kCard,
+                       active ? theme::kCardBorder : theme::Rgba(34, 42, 58));
+        }
+        if (active) {
+            R.FillRoundRect(D2D1::RectF(rc.left + 2.0f, rc.top + 8.0f, rc.left + 5.0f, rc.bottom - 8.0f),
+                            1.5f, (tabIdx == 0 && rec) ? theme::kAccentRedHi : theme::kAccentBlue);
+        }
+        const D2D1_COLOR_F icoCol = active ? ((tabIdx == 0 && rec) ? theme::kAccentRedHi : theme::kAccentBlueHi)
+                                           : theme::kTextSec;
+        R.DrawIcon(ico, D2D1::RectF(rc.left + 12.0f, rc.top + 9.0f, rc.left + 28.0f, rc.bottom - 9.0f), icoCol, 1.5f);
+        R.DrawLabel(label, D2D1::RectF(rc.left + 36.0f, rc.top, rc.right - 8.0f, rc.bottom),
+                   active ? TextStyle::BodyBold : TextStyle::Body,
+                   active ? theme::kText : theme::kTextSec);
+    };
+
+    drawNavItem(L.navRecordRc, HitId::NavRecord, 0, VectorIcon::RecordDot, L"Record");
+    drawNavItem(L.navClipsRc, HitId::NavClips, 1, VectorIcon::Film, L"Clips");
+    drawNavItem(L.navSettingsRc, HitId::NavSettings, 2, VectorIcon::Gear, L"Settings");
+
+    // Bottom storage & engine badge in sidebar
+    R.DrawLabel(st.storageText, D2D1::RectF(L.storageRc.left, L.storageRc.top, L.storageRc.right, L.storageRc.top + 18.0f),
+               TextStyle::Caption, theme::kTextSec);
+    R.DrawLabel(L"Direct2D \u2022 Zero-Copy", D2D1::RectF(L.storageRc.left, L.storageRc.top + 18.0f, L.storageRc.right, L.storageRc.bottom),
+               TextStyle::Caption, theme::kTextMuted);
+
+    // ===== 3. ACTIVE TAB CONTENT =====
+    if (st.activeTab == 0) {
+        // --- CENTER CARD 1: RECORDING SOURCE ---
+        R.DrawCard(L.sourceCardRc, 11.0f, theme::kCard, theme::kCardBorder);
+        R.DrawLabel(L"RECORDING SOURCE",
+                   D2D1::RectF(L.sourceCardRc.left + 12.0f, L.sourceCardRc.top + 8.0f, L.sourceCardRc.right - 12.0f, L.sourceCardRc.top + 22.0f),
+                   TextStyle::Section, theme::kTextMuted);
+
+        auto drawModePill = [&](const D2D1_RECT_F& rc, HitId id, int modeIdx, VectorIcon ico, const wchar_t* label) {
+            const bool sel = (st.settings.captureMode == modeIdx);
+            const D2D1_COLOR_F fill = rec ? theme::kDisabledBg
+                                          : (sel ? theme::Rgba(30, 58, 108)
+                                           : isHov(id) ? theme::kSurfaceHover : theme::kSurface);
+            const D2D1_COLOR_F border = (!rec && sel) ? theme::kAccentBlue : theme::kCardBorder;
+            R.DrawCard(rc, 7.0f, fill, border);
+            const D2D1_COLOR_F fg = rec ? theme::kDisabledText : (sel ? theme::kText : theme::kTextSec);
+            R.DrawIcon(ico, D2D1::RectF(rc.left + 8.0f, rc.top + 6.0f, rc.left + 24.0f, rc.bottom - 6.0f),
+                       (!rec && sel) ? theme::kAccentBlueHi : fg, 1.4f);
+            R.DrawLabel(label, D2D1::RectF(rc.left + 28.0f, rc.top, rc.right - 6.0f, rc.bottom),
+                       sel ? TextStyle::SmallBold : TextStyle::Small, fg);
+        };
+        drawModePill(L.modeScreenRc, HitId::ModeScreen, 0, VectorIcon::Monitor, L"Entire Screen");
+        drawModePill(L.modeGameRc, HitId::ModeGame, 1, VectorIcon::Gamepad, L"Active Game");
+        drawModePill(L.modeWindowRc, HitId::ModeWindow, 2, VectorIcon::Window, L"Window");
+
+        const bool targetEnabled = !rec && (st.settings.captureMode == 0 || st.settings.captureMode == 2);
+        R.DrawDropdownField(L.targetDropRc, ActiveTargetLabel(st),
+                            isHov(HitId::TargetDrop), st.openDropdownId == HitId::TargetDrop, !targetEnabled);
+        R.DrawCard(L.refreshTargetRc, 7.0f,
+                   !targetEnabled ? theme::kDisabledBg : (isHov(HitId::RefreshTargetBtn) ? theme::kSurfaceHover : theme::kSurface),
+                   theme::kCardBorder);
+        R.DrawIcon(VectorIcon::Refresh,
+                   D2D1::RectF(L.refreshTargetRc.left + 7.0f, L.refreshTargetRc.top + 6.0f,
+                               L.refreshTargetRc.right - 7.0f, L.refreshTargetRc.bottom - 6.0f),
+                   !targetEnabled ? theme::kDisabledText : theme::kTextSec, 1.4f);
+
+        // --- CENTER CARD 2: LIVE CONFIDENCE PREVIEW ---
+        R.DrawCard(L.previewCardRc, 11.0f, theme::kCard, theme::kCardBorder);
+        wchar_t specBuf[96]{};
+        std::swprintf(specBuf, 96, L"LIVE PREVIEW  \u2022  %ls  \u2022  %u FPS  \u2022  %d%%",
+                      CodecShortName(st.settings.codec), FpsIndexToValue(st.settings.fpsIndex), st.settings.qualityPercent);
+        R.DrawLabel(specBuf,
+                   D2D1::RectF(L.previewCardRc.left + 12.0f, L.previewCardRc.top + 9.0f,
+                               L.previewToggleRc.left - 8.0f, L.previewCardRc.top + 27.0f),
+                   TextStyle::Section, theme::kTextMuted);
+        R.DrawToggleSwitch(L.previewToggleRc, st.settings.livePreview, isHov(HitId::PreviewToggle), rec);
+
+        R.DrawCard(L.previewStageRc, 9.0f, theme::kWell, theme::kCardBorder);
+        if (rec) {
+            const float cy = (L.previewStageRc.top + L.previewStageRc.bottom) * 0.5f;
+            R.DrawLabel(paused ? L"RECORDING PAUSED" : L"\u25CF  CAPTURING LIVE FRAMES",
+                       D2D1::RectF(L.previewStageRc.left + 12.0f, cy - 22.0f, L.previewStageRc.right - 12.0f, cy + 4.0f),
+                       TextStyle::Title, paused ? theme::kAccentAmber : theme::kAccentRedHi,
+                       DWRITE_TEXT_ALIGNMENT_CENTER);
+            R.DrawLabel(L"Preview paused during recording for zero GPU contention",
+                       D2D1::RectF(L.previewStageRc.left + 12.0f, cy + 6.0f, L.previewStageRc.right - 12.0f, cy + 26.0f),
+                       TextStyle::Small, theme::kTextMuted, DWRITE_TEXT_ALIGNMENT_CENTER);
+        } else if (st.settings.livePreview && R.HasPreviewFrame()) {
+            R.DrawPreviewFrame(D2D1::RectF(L.previewStageRc.left + 2.0f, L.previewStageRc.top + 2.0f,
+                                           L.previewStageRc.right - 2.0f, L.previewStageRc.bottom - 2.0f), 8.0f);
+            // Subtle LIVE badge in top-left corner of preview
+            const D2D1_RECT_F badgeRc{L.previewStageRc.left + 10.0f, L.previewStageRc.top + 10.0f,
+                                      L.previewStageRc.left + 106.0f, L.previewStageRc.top + 30.0f};
+            R.FillRoundRect(badgeRc, 6.0f, theme::Rgba(10, 14, 22, 0.80f));
+            R.FillRoundRect(D2D1::RectF(badgeRc.left + 8.0f, badgeRc.top + 7.0f, badgeRc.left + 14.0f, badgeRc.top + 13.0f),
+                            3.0f, theme::kAccentGreen);
+            R.DrawLabel(L"LIVE 15 FPS", D2D1::RectF(badgeRc.left + 19.0f, badgeRc.top, badgeRc.right - 6.0f, badgeRc.bottom),
+                       TextStyle::Caption, theme::kText);
+        } else {
+            const float cx = (L.previewStageRc.left + L.previewStageRc.right) * 0.5f;
+            const float cy = (L.previewStageRc.top + L.previewStageRc.bottom) * 0.5f;
+            const VectorIcon modeIco = (st.settings.captureMode == 0) ? VectorIcon::Monitor
+                                     : (st.settings.captureMode == 1) ? VectorIcon::Gamepad
+                                                                      : VectorIcon::Window;
+            R.DrawIcon(modeIco, D2D1::RectF(cx - 18.0f, cy - 42.0f, cx + 18.0f, cy - 10.0f), theme::kTextMuted, 1.8f);
+            const std::wstring msg = st.settings.livePreview
+                                         ? (st.previewNotice.empty() ? L"Waiting for frame..." : st.previewNotice)
+                                         : ActiveTargetLabel(st);
+            R.DrawLabel(msg, D2D1::RectF(L.previewStageRc.left + 16.0f, cy - 4.0f, L.previewStageRc.right - 16.0f, cy + 16.0f),
+                       TextStyle::Small, theme::kTextSec, DWRITE_TEXT_ALIGNMENT_CENTER);
+            if (!st.settings.livePreview) {
+                R.DrawButton(L.enablePreviewBtnRc, 8.0f, L"Enable Live Preview",
+                             isHov(HitId::EnablePreviewBtn) ? theme::kSurfaceHover : theme::kSurface,
+                             theme::kCardBorder, theme::kText, TextStyle::Small, false);
+            }
+        }
+
+        // --- CENTER CARD 3: RECORDING DECK ---
+        R.DrawCard(L.deckCardRc, 11.0f, theme::kCard, rec ? theme::kAccentRedDk : theme::kCardBorder);
+
+        const std::wstring recKey = FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord);
+        const std::wstring pauseKey = FormatHotkey(st.settings.hotkeyPauseMod, st.settings.hotkeyPause);
+        const std::wstring recLbl = (rec ? L"Stop Recording (" : L"Start Recording (") + recKey + L")";
+        const D2D1_COLOR_F recFill = rec ? (isHov(HitId::RecordBtn) ? theme::kAccentRed : theme::kAccentRedDk)
+                                         : (isPre(HitId::RecordBtn) ? theme::kAccentRedDk
+                                          : isHov(HitId::RecordBtn) ? theme::kAccentRedHi : theme::kAccentRed);
+        R.DrawCard(L.recordBtnRc, 9.0f, recFill, recFill);
+        R.DrawIcon(rec ? VectorIcon::StopSquare : VectorIcon::RecordDot,
+                   D2D1::RectF(L.recordBtnRc.left + 14.0f, L.recordBtnRc.top + 14.0f,
+                               L.recordBtnRc.left + 30.0f, L.recordBtnRc.bottom - 14.0f),
+                   theme::kText);
+        R.DrawLabel(recLbl, D2D1::RectF(L.recordBtnRc.left + 34.0f, L.recordBtnRc.top, L.recordBtnRc.right - 10.0f, L.recordBtnRc.bottom),
+                   TextStyle::ButtonBold, theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
+
+        const std::wstring pauseLbl = (paused ? L"Resume (" : L"Pause (") + pauseKey + L")";
+        R.DrawButton(L.pauseBtnRc, 9.0f, pauseLbl,
+                     isHov(HitId::PauseBtn) ? theme::kSurfaceHover : theme::kSurface,
+                     theme::kCardBorder, theme::kText, TextStyle::SmallBold, !rec);
+
+        const D2D1_COLOR_F timerCol = !rec ? theme::kTextSec : (paused ? theme::kAccentAmber : theme::kAccentRedHi);
+        R.DrawLabel(st.timerText, L.timerRc, TextStyle::Timer, timerCol, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        R.DrawLabel(st.telemetryText, L.telemetryRc, TextStyle::Caption, theme::kTextMuted, DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+        const bool trimDisabled = rec || st.lastSavedPath.empty() || st.trimBusy.load(std::memory_order_acquire);
+        R.DrawCard(L.trimBtnRc, 7.0f, trimDisabled ? theme::kDisabledBg : (isHov(HitId::TrimBtn) ? theme::kSurfaceHover : theme::kSurface), theme::kCardBorder);
+        R.DrawIcon(VectorIcon::Scissors, D2D1::RectF(L.trimBtnRc.left + 10.0f, L.trimBtnRc.top + 8.0f, L.trimBtnRc.left + 24.0f, L.trimBtnRc.bottom - 8.0f),
+                   trimDisabled ? theme::kDisabledText : theme::kTextSec, 1.4f);
+        R.DrawLabel(L"Review & Trim", D2D1::RectF(L.trimBtnRc.left + 28.0f, L.trimBtnRc.top, L.trimBtnRc.right - 6.0f, L.trimBtnRc.bottom),
+                   TextStyle::Small, trimDisabled ? theme::kDisabledText : theme::kText);
+
+        R.DrawCard(L.openDirBtnRc, 7.0f, isHov(HitId::OpenDirBtn) ? theme::kSurfaceHover : theme::kSurface, theme::kCardBorder);
+        R.DrawIcon(VectorIcon::Folder, D2D1::RectF(L.openDirBtnRc.left + 10.0f, L.openDirBtnRc.top + 8.0f, L.openDirBtnRc.left + 24.0f, L.openDirBtnRc.bottom - 8.0f),
+                   theme::kTextSec, 1.4f);
+        R.DrawLabel(L"Videos", D2D1::RectF(L.openDirBtnRc.left + 28.0f, L.openDirBtnRc.top, L.openDirBtnRc.right - 6.0f, L.openDirBtnRc.bottom),
+                   TextStyle::Small, theme::kText);
+
+        R.DrawCard(L.savePathPillRc, 7.0f, rec ? theme::kDisabledBg : (isHov(HitId::SavePathPill) ? theme::kSurfaceHover : theme::kWell), theme::kCardBorder);
+        const std::wstring dirLabel = L"Save: " + (st.settings.outputDir.empty() ? GetDefaultVideosDir() : st.settings.outputDir);
+        R.DrawLabel(dirLabel, D2D1::RectF(L.savePathPillRc.left + 10.0f, L.savePathPillRc.top, L.savePathPillRc.right - 10.0f, L.savePathPillRc.bottom),
+                   TextStyle::Caption, rec ? theme::kDisabledText : theme::kTextMuted);
+
+        // --- RIGHT CARD 1: VIDEO & ENCODER ---
+        R.DrawCard(L.videoCardRc, 11.0f, theme::kCard, theme::kCardBorder);
+        const float vL = L.videoCardRc.left + 12.0f;
+        R.DrawLabel(L"VIDEO & ENCODER",
+                   D2D1::RectF(vL, L.videoCardRc.top + 7.0f, L.videoCardRc.right - 12.0f, L.videoCardRc.top + 21.0f),
+                   TextStyle::Section, theme::kTextMuted);
+
+        R.DrawLabel(L"Codec", D2D1::RectF(vL, L.codecRc[0].top, vL + 54.0f, L.codecRc[0].bottom), TextStyle::Small, theme::kTextSec);
+        const wchar_t* codecLbls[3] = {L"HEVC", L"H.264", L"AV1"};
+        const HitId codecIds[3] = {HitId::CodecHevc, HitId::CodecH264, HitId::CodecAv1};
+        for (int i = 0; i < 3; ++i) {
+            const bool sel = (st.settings.codec == i);
+            R.DrawButton(L.codecRc[i], 6.0f, codecLbls[i],
+                         sel ? theme::Rgba(30, 58, 108) : (isHov(codecIds[i]) ? theme::kSurfaceHover : theme::kSurface),
+                         sel ? theme::kAccentBlue : theme::kCardBorder,
+                         sel ? theme::kText : theme::kTextSec, sel ? TextStyle::SmallBold : TextStyle::Small, rec);
+        }
+
+        R.DrawLabel(L"Size", D2D1::RectF(vL, L.sizeDropRc.top, vL + 54.0f, L.sizeDropRc.bottom), TextStyle::Small, theme::kTextSec);
+        R.DrawDropdownField(L.sizeDropRc, ResolutionLabel(st.settings.resolution),
+                            isHov(HitId::SizeDrop), st.openDropdownId == HitId::SizeDrop, rec);
+        const bool isMp4 = (st.settings.outputFormat == 0);
+        R.DrawButton(L.formatMp4Rc, 6.0f, L"MP4",
+                     isMp4 ? theme::Rgba(30, 58, 108) : (isHov(HitId::FormatMp4) ? theme::kSurfaceHover : theme::kSurface),
+                     isMp4 ? theme::kAccentBlue : theme::kCardBorder,
+                     isMp4 ? theme::kText : theme::kTextSec, isMp4 ? TextStyle::SmallBold : TextStyle::Caption, rec);
+        R.DrawButton(L.formatMkvRc, 6.0f, L"MKV",
+                     !isMp4 ? theme::Rgba(30, 58, 108) : (isHov(HitId::FormatMkv) ? theme::kSurfaceHover : theme::kSurface),
+                     !isMp4 ? theme::kAccentBlue : theme::kCardBorder,
+                     !isMp4 ? theme::kText : theme::kTextSec, !isMp4 ? TextStyle::SmallBold : TextStyle::Caption, rec);
+
+        R.DrawLabel(L"FPS", D2D1::RectF(vL, L.fpsRc[0].top, vL + 54.0f, L.fpsRc[0].bottom), TextStyle::Small, theme::kTextSec);
+        const wchar_t* fpsLbls[8] = {L"30", L"48", L"60", L"75", L"90", L"120", L"144", L"165"};
+        for (int i = 0; i < 8; ++i) {
+            const bool sel = (st.settings.fpsIndex == i);
+            const HitId fid = static_cast<HitId>(static_cast<int>(HitId::Fps0) + i);
+            R.DrawButton(L.fpsRc[i], 5.0f, fpsLbls[i],
+                         sel ? theme::Rgba(30, 58, 108) : (isHov(fid) ? theme::kSurfaceHover : theme::kSurface),
+                         sel ? theme::kAccentBlue : theme::kCardBorder,
+                         sel ? theme::kText : theme::kTextSec, sel ? TextStyle::SmallBold : TextStyle::Caption, rec);
+        }
+
+        R.DrawLabel(L"Quality", D2D1::RectF(vL, L.qualPresetDropRc.top, vL + 54.0f, L.qualPresetDropRc.bottom), TextStyle::Small, theme::kTextSec);
+        R.DrawDropdownField(L.qualPresetDropRc, QualityPresetLabel(st.settings.videoQualityPreset),
+                            isHov(HitId::QualPresetDrop), st.openDropdownId == HitId::QualPresetDrop, rec);
+        wchar_t qBuf[32]{};
+        std::swprintf(qBuf, 32, L"%d%% \u2022 QP %u", st.settings.qualityPercent, QualityPercentToQp(st.settings.qualityPercent));
+        R.DrawLabel(qBuf, L.qualReadoutRc, TextStyle::Caption, theme::kAccentBlueHi, DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+        const float qNorm = static_cast<float>(std::clamp(st.settings.qualityPercent, 10, 100) - 10) / 90.0f;
+        R.DrawSlider(L.qualSliderRc, qNorm, theme::kAccentPurple, isHov(HitId::QualSlider) || st.draggingSlider == HitId::QualSlider, rec);
+
+        // --- RIGHT CARD 2: AUDIO MIXER ---
+        R.DrawCard(L.audioCardRc, 11.0f, theme::kCard, theme::kCardBorder);
+        const float aL = L.audioCardRc.left + 12.0f;
+        R.DrawLabel(L"AUDIO MIXER",
+                   D2D1::RectF(aL, L.audioCardRc.top + 7.0f, L.audioCardRc.right - 12.0f, L.audioCardRc.top + 21.0f),
+                   TextStyle::Section, theme::kTextMuted);
+
+        R.DrawDropdownField(L.audioQualDropRc, AudioPresetLabel(st.settings.audioQualityPreset),
+                            isHov(HitId::AudioQualDrop), st.openDropdownId == HitId::AudioQualDrop, rec);
+        R.DrawDropdownField(L.sysDevDropRc, SelectedAudioDeviceLabel(st.sysDevices, st.settings.sysAudioDeviceId, L"Default Output"),
+                            isHov(HitId::SysDevDrop), st.openDropdownId == HitId::SysDevDrop, rec || !sysAudioOn);
+
+        R.DrawLabel(L"Game Vol", D2D1::RectF(aL, L.sysVolSliderRc.top, aL + 56.0f, L.sysVolSliderRc.bottom),
+                   TextStyle::Caption, sysAudioOn ? theme::kTextSec : theme::kDisabledText);
+        R.DrawSlider(L.sysVolSliderRc, static_cast<float>(st.settings.systemVolumePct) / 150.0f,
+                     theme::kAccentBlue, isHov(HitId::SysVolSlider) || st.draggingSlider == HitId::SysVolSlider, !sysAudioOn);
+        wchar_t volBuf[16]{};
+        std::swprintf(volBuf, 16, L"%d%%", st.settings.systemVolumePct);
+        R.DrawLabel(volBuf, L.sysVolValRc, TextStyle::Caption, sysAudioOn ? theme::kTextSec : theme::kDisabledText, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        R.DrawSegmentedVuMeter(L.sysVuRc, sysAudioOn ? st.sysPeak : 0.0f, 28);
+
+        R.DrawLabel(L"Record Mic", D2D1::RectF(aL, L.micToggleRc.top, L.micToggleRc.left - 4.0f, L.micToggleRc.bottom),
+                   TextStyle::Small, theme::kTextSec);
+        R.DrawToggleSwitch(L.micToggleRc, micOn, isHov(HitId::MicToggle), rec);
+        R.DrawLabel(L"Clean Mic", D2D1::RectF(L.micToggleRc.right + 10.0f, L.cleanMicToggleRc.top, L.cleanMicToggleRc.left - 6.0f, L.cleanMicToggleRc.bottom),
+                   TextStyle::Small, micOn ? theme::kTextSec : theme::kDisabledText, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        R.DrawToggleSwitch(L.cleanMicToggleRc, st.settings.cleanMic, isHov(HitId::CleanMicToggle), rec || !micOn);
+
+        R.DrawDropdownField(L.micDevDropRc, SelectedAudioDeviceLabel(st.micDevices, st.settings.micAudioDeviceId, L"Default Microphone"),
+                            isHov(HitId::MicDevDrop), st.openDropdownId == HitId::MicDevDrop, rec || !micOn);
+
+        R.DrawLabel(L"Mic Vol", D2D1::RectF(aL, L.micVolSliderRc.top, aL + 56.0f, L.micVolSliderRc.bottom),
+                   TextStyle::Caption, micOn ? theme::kTextSec : theme::kDisabledText);
+        R.DrawSlider(L.micVolSliderRc, static_cast<float>(st.settings.micVolumePct) / 150.0f,
+                     theme::kAccentGreen, isHov(HitId::MicVolSlider) || st.draggingSlider == HitId::MicVolSlider, !micOn);
+        std::swprintf(volBuf, 16, L"%d%%", st.settings.micVolumePct);
+        R.DrawLabel(volBuf, L.micVolValRc, TextStyle::Caption, micOn ? theme::kTextSec : theme::kDisabledText, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        R.DrawSegmentedVuMeter(L.micVuRc, micOn ? st.micPeak : 0.0f, 28);
+
+        // --- RIGHT CARD 3: AUTOMATIONS ---
+        R.DrawCard(L.autoCardRc, 11.0f, theme::kCard, theme::kCardBorder);
+        const float uL = L.autoCardRc.left + 12.0f;
+        R.DrawLabel(L"AUTOMATIONS",
+                   D2D1::RectF(uL, L.autoCardRc.top + 7.0f, L.autoCardRc.right - 12.0f, L.autoCardRc.top + 20.0f),
+                   TextStyle::Section, theme::kTextMuted);
+
+        R.DrawLabel(L"Auto-Stop", D2D1::RectF(uL, L.autoStopDropRc.top, uL + 66.0f, L.autoStopDropRc.bottom), TextStyle::Small, theme::kTextSec);
+        R.DrawDropdownField(L.autoStopDropRc, AutoStopLabel(st.settings.autoStopMode),
+                            isHov(HitId::AutoStopDrop), st.openDropdownId == HitId::AutoStopDrop, rec);
+
+        R.DrawLabel(L"Capture Cursor", D2D1::RectF(uL, L.cursorToggleRc.top, L.cursorToggleRc.left - 8.0f, L.cursorToggleRc.bottom), TextStyle::Small, theme::kTextSec);
+        R.DrawToggleSwitch(L.cursorToggleRc, st.settings.captureCursor, isHov(HitId::CursorToggle), rec);
+
+        R.DrawLabel(L"In-Game Status Overlay", D2D1::RectF(uL, L.overlayToggleRc.top, L.overlayToggleRc.left - 8.0f, L.overlayToggleRc.bottom), TextStyle::Small, theme::kTextSec);
+        R.DrawToggleSwitch(L.overlayToggleRc, st.settings.showOverlay, isHov(HitId::OverlayToggle), rec);
+
+        R.DrawLabel(L"Review & Trim Popup", D2D1::RectF(uL, L.postPopupToggleRc.top, L.postPopupToggleRc.left - 8.0f, L.postPopupToggleRc.bottom), TextStyle::Small, theme::kTextSec);
+        R.DrawToggleSwitch(L.postPopupToggleRc, st.settings.postRecordPopup, isHov(HitId::PostPopupToggle), rec);
+    } else if (st.activeTab == 1) {
+        // ===== CLIPS LIBRARY TAB =====
+        R.DrawCard(L.clipsCardRc, 11.0f, theme::kCard, theme::kCardBorder);
+        wchar_t hdr[96]{};
+        std::swprintf(hdr, 96, L"RECORDINGS LIBRARY  (%zu clips)", st.clips.size());
+        R.DrawLabel(hdr, D2D1::RectF(L.clipsCardRc.left + 16.0f, L.clipsCardRc.top + 14.0f, L.clipsRefreshRc.left - 10.0f, L.clipsCardRc.top + 36.0f),
+                   TextStyle::Title, theme::kText);
+
+        R.DrawButton(L.clipsRefreshRc, 7.0f, L"Refresh",
+                     isHov(HitId::ClipsRefreshBtn) ? theme::kSurfaceHover : theme::kSurface,
+                     theme::kCardBorder, theme::kText, TextStyle::Small, false);
+        R.DrawButton(L.clipsOpenDirRc, 7.0f, L"Open Folder",
+                     isHov(HitId::ClipsOpenDirBtn) ? theme::kSurfaceHover : theme::kSurface,
+                     theme::kCardBorder, theme::kText, TextStyle::Small, false);
+
+        if (st.clips.empty()) {
+            R.DrawLabel(L"No recordings found in your save folder yet.\nPress F11 to record your first clip.",
+                       L.clipsListRc, TextStyle::Body, theme::kTextMuted, DWRITE_TEXT_ALIGNMENT_CENTER,
+                       DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true);
+        } else {
+            for (const auto& row : L.clipRows) {
+                const auto& clip = st.clips[static_cast<size_t>(row.clipIndex)];
+                const bool rowHov = (st.hoveredClipRow == row.clipIndex);
+                R.DrawCard(row.rowRc, 8.0f, rowHov ? theme::kSurfaceHover : theme::kSurface, theme::kCardBorder);
+                R.DrawIcon(VectorIcon::Film, D2D1::RectF(row.rowRc.left + 10.0f, row.rowRc.top + 12.0f, row.rowRc.left + 26.0f, row.rowRc.bottom - 12.0f),
+                           theme::kAccentBlueHi, 1.4f);
+
+                R.DrawLabel(clip.fileName,
+                           D2D1::RectF(row.rowRc.left + 34.0f, row.rowRc.top + 4.0f, row.playRc.left - 10.0f, row.rowRc.top + 22.0f),
+                           TextStyle::SmallBold, theme::kText);
+                wchar_t meta[96]{};
+                std::swprintf(meta, 96, L"%.2f MB  \u2022  %ls",
+                              static_cast<double>(clip.sizeBytes) / (1024.0 * 1024.0), clip.dateText.c_str());
+                R.DrawLabel(meta,
+                           D2D1::RectF(row.rowRc.left + 34.0f, row.rowRc.top + 21.0f, row.playRc.left - 10.0f, row.rowRc.bottom - 3.0f),
+                           TextStyle::Caption, theme::kTextMuted);
+
+                R.DrawButton(row.playRc, 6.0f, L"Play",
+                             (rowHov && st.hoveredClipAction == 1) ? theme::kAccentBlue : theme::kCard,
+                             theme::kCardBorder, theme::kText, TextStyle::Caption, false);
+                R.DrawButton(row.trimRc, 6.0f, L"Trim",
+                             (rowHov && st.hoveredClipAction == 2) ? theme::kAccentBlue : theme::kCard,
+                             theme::kCardBorder, theme::kText, TextStyle::Caption, rec);
+                R.DrawButton(row.delRc, 6.0f, L"Delete",
+                             (rowHov && st.hoveredClipAction == 3) ? theme::kAccentRed : theme::kCard,
+                             theme::kCardBorder, theme::kText, TextStyle::Caption, rec);
+            }
+        }
+    } else {
+        // ===== SETTINGS TAB =====
+        R.DrawCard(L.setHotkeysCardRc, 11.0f, theme::kCard, theme::kCardBorder);
+        const float hL = L.setHotkeysCardRc.left + 16.0f;
+        R.DrawLabel(L"HOTKEYS & STORAGE",
+                   D2D1::RectF(hL, L.setHotkeysCardRc.top + 12.0f, L.setHotkeysCardRc.right - 16.0f, L.setHotkeysCardRc.top + 28.0f),
+                   TextStyle::Section, theme::kTextMuted);
+
+        const std::wstring recK = (st.listeningHotkey == 1) ? L"Press key..." : FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord);
+        const std::wstring pauK = (st.listeningHotkey == 2) ? L"Press key..." : FormatHotkey(st.settings.hotkeyPauseMod, st.settings.hotkeyPause);
+        R.DrawLabel(L"Start / Stop Hotkey", D2D1::RectF(hL, L.setHkRecRc.top, L.setHkRecRc.left - 8.0f, L.setHkRecRc.bottom), TextStyle::Body, theme::kText);
+        R.DrawButton(L.setHkRecRc, 7.0f, recK,
+                     (st.listeningHotkey == 1) ? theme::kAccentPurple : (isHov(HitId::SetHkRecBtn) ? theme::kSurfaceHover : theme::kSurface),
+                     (st.listeningHotkey == 1) ? theme::kAccentPurple : theme::kCardBorder, theme::kText, TextStyle::SmallBold, rec);
+
+        R.DrawLabel(L"Pause / Resume Hotkey", D2D1::RectF(hL, L.setHkPauseRc.top, L.setHkPauseRc.left - 8.0f, L.setHkPauseRc.bottom), TextStyle::Body, theme::kText);
+        R.DrawButton(L.setHkPauseRc, 7.0f, pauK,
+                     (st.listeningHotkey == 2) ? theme::kAccentPurple : (isHov(HitId::SetHkPauseBtn) ? theme::kSurfaceHover : theme::kSurface),
+                     (st.listeningHotkey == 2) ? theme::kAccentPurple : theme::kCardBorder, theme::kText, TextStyle::SmallBold, rec);
+
+        R.DrawLabel(L"Output Save Folder", D2D1::RectF(hL, L.setSavePathRc.top - 20.0f, L.setHotkeysCardRc.right - 16.0f, L.setSavePathRc.top - 2.0f),
+                   TextStyle::Small, theme::kTextSec);
+        R.DrawCard(L.setSavePathRc, 7.0f, theme::kWell, theme::kCardBorder);
+        R.DrawLabel(st.settings.outputDir.empty() ? GetDefaultVideosDir() : st.settings.outputDir,
+                   D2D1::RectF(L.setSavePathRc.left + 10.0f, L.setSavePathRc.top, L.setSavePathRc.right - 10.0f, L.setSavePathRc.bottom),
+                   TextStyle::Small, theme::kTextSec);
+        R.DrawButton(L.setBrowseRc, 7.0f, L"Browse...",
+                     isHov(HitId::SetBrowseBtn) ? theme::kSurfaceHover : theme::kSurface,
+                     theme::kCardBorder, theme::kText, TextStyle::Small, rec);
+        R.DrawButton(L.setOpenDirRc, 7.0f, L"Open Folder",
+                     isHov(HitId::SetOpenDirBtn) ? theme::kSurfaceHover : theme::kSurface,
+                     theme::kCardBorder, theme::kText, TextStyle::Small, false);
+
+        // About & Updates card
+        R.DrawCard(L.setAboutCardRc, 11.0f, theme::kCard, theme::kCardBorder);
+        const float aL = L.setAboutCardRc.left + 16.0f;
+        const float aR = L.setAboutCardRc.right - 16.0f;
+        R.DrawLabel(L"RECBAI STUDIO", D2D1::RectF(aL, L.setAboutCardRc.top + 12.0f, aR, L.setAboutCardRc.top + 28.0f),
+                   TextStyle::Section, theme::kTextMuted);
+        R.DrawLabel(L"RecBai v" + Utf8ToWide(kAppVersion) + L"  (Pure Win32 + Direct2D / D3D11)",
+                   D2D1::RectF(aL, L.setAboutCardRc.top + 36.0f, aR, L.setAboutCardRc.top + 58.0f),
+                   TextStyle::BodyBold, theme::kText);
+        R.DrawLabel(L"Zero-copy GPU screen & game recorder.\nBuilt by leebayouk & Gemini.",
+                   D2D1::RectF(aL, L.setAboutCardRc.top + 60.0f, aR, L.setCheckUpdRc.top - 10.0f),
+                   TextStyle::Small, theme::kTextMuted, DWRITE_TEXT_ALIGNMENT_LEADING,
+                   DWRITE_PARAGRAPH_ALIGNMENT_NEAR, false, true);
+        R.DrawButton(L.setCheckUpdRc, 7.0f, L"Check Updates",
+                     isHov(HitId::SetCheckUpdateBtn) ? theme::kAccentBlue : theme::kSurface,
+                     theme::kCardBorder, theme::kText, TextStyle::Small, updDisabled);
+        R.DrawButton(L.setWhatsNewRc, 7.0f, L"What's New",
+                     isHov(HitId::SetWhatsNewBtn) ? theme::kSurfaceHover : theme::kSurface,
+                     theme::kCardBorder, theme::kText, TextStyle::Small, false);
+        R.DrawButton(L.setAboutRc, 7.0f, L"About",
+                     isHov(HitId::SetAboutBtn) ? theme::kSurfaceHover : theme::kSurface,
+                     theme::kCardBorder, theme::kText, TextStyle::Small, false);
+
+        // Recording Preferences card
+        R.DrawCard(L.setPrefsCardRc, 11.0f, theme::kCard, theme::kCardBorder);
+        const float pL = L.setPrefsCardRc.left + 16.0f;
+        R.DrawLabel(L"RECORDING PREFERENCES",
+                   D2D1::RectF(pL, L.setPrefsCardRc.top + 12.0f, L.setPrefsCardRc.right - 16.0f, L.setPrefsCardRc.top + 28.0f),
+                   TextStyle::Section, theme::kTextMuted);
+
+        auto drawPrefRow = [&](const D2D1_RECT_F& togRc, HitId id, const wchar_t* title, const wchar_t* sub, bool val) {
+            R.DrawLabel(title, D2D1::RectF(pL, togRc.top - 5.0f, togRc.left - 12.0f, togRc.top + 13.0f), TextStyle::Body, theme::kText);
+            R.DrawLabel(sub, D2D1::RectF(pL, togRc.top + 13.0f, togRc.left - 12.0f, togRc.top + 28.0f), TextStyle::Caption, theme::kTextMuted);
+            R.DrawToggleSwitch(togRc, val, isHov(id), rec);
+        };
+        drawPrefRow(L.setCursorTogRc, HitId::SetCursorToggle, L"Capture Mouse Cursor", L"GPU-composited cursor in recordings", st.settings.captureCursor);
+        drawPrefRow(L.setBeepTogRc, HitId::SetBeepToggle, L"Audio Cue Chime", L"Play clean beep on Start, Pause, and Stop", st.settings.audioCue);
+        drawPrefRow(L.setHideTogRc, HitId::SetHideToggle, L"Hide Window on Record", L"Minimize RecBai to tray while recording", st.settings.minimizeOnRecord);
+        drawPrefRow(L.setOverlayTogRc, HitId::SetOverlayToggle, L"In-Game Status Overlay", L"Capture-excluded top-right REC badge", st.settings.showOverlay);
+        drawPrefRow(L.setPostPopupTogRc, HitId::SetPostPopupToggle, L"Review & Trim After Recording", L"Opens automatically when returning to RecBai", st.settings.postRecordPopup);
+        drawPrefRow(L.setPreviewTogRc, HitId::SetPreviewToggle, L"Live Confidence Preview", L"Zero-copy 15 FPS preview while idle", st.settings.livePreview);
+    }
+
+    // ===== 4. FOOTER STATUS RIBBON =====
+    R.DrawLabel(st.statusText, L.statusTextRc, TextStyle::Caption, theme::kTextSec);
+    const std::wstring hkBadge = FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord) +
+                                 L" Record  \u2022  " +
+                                 FormatHotkey(st.settings.hotkeyPauseMod, st.settings.hotkeyPause) + L" Pause";
+    R.DrawLabel(hkBadge, L.footerRightRc, TextStyle::Caption, theme::kTextMuted, DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+    // Outer rounded frame border on Windows 10 GDI region fallback
+    if (!st.usesDwmCorners) {
+        R.StrokeRoundRect(D2D1::RectF(0.0f, 0.0f, W, H), static_cast<float>(kWindowRadiusDip), theme::kCardBorder, 1.0f);
+    }
+
+    R.EndDraw();
 }
 
-void DrawOwnerButton(const DRAWITEMSTRUCT* dis, const UiState& st) {
-    if (!dis) return;
-    HDC hdc = dis->hDC;
-    const RECT& rc = dis->rcItem;
-    const bool disabled = (dis->itemState & ODS_DISABLED) != 0;
-    const bool pressed = (dis->itemState & ODS_SELECTED) != 0;
-    const bool isPrimary = (dis->CtlID == kIdRecordBtn);
+// ==================== INTERACTION & DROPDOWN HANDLERS ====================
 
-    COLORREF fill = kColBtnBg;
-    COLORREF border = kColBtnBorder;
-    COLORREF txt = disabled ? kColDisabledText : kColText;
+RECT DipRectToScreenRect(HWND hwnd, const D2D1_RECT_F& r, UINT dpi) {
+    POINT tl{DipToPx(r.left, dpi), DipToPx(r.top, dpi)};
+    POINT br{DipToPx(r.right, dpi), DipToPx(r.bottom, dpi)};
+    ClientToScreen(hwnd, &tl);
+    ClientToScreen(hwnd, &br);
+    return RECT{tl.x, tl.y, br.x, br.y};
+}
 
-    if (isPrimary) {
-        const bool rec = st.engine.IsRecording();
-        fill = rec ? kColAccentRedDark : kColAccentRed;
-        if (pressed) fill = kColAccentRedDark;
-        border = fill;
-    } else if (disabled) {
-        fill = kColBtnDisabled;
-        border = kColCardBorder;
-    } else if (dis->CtlID == kIdCloseBtn) {
-        fill = pressed ? kColAccentRedDark : kColCard;
-        border = kColCardBorder;
-    } else if (dis->CtlID == kIdGpuPillBtn) {
-        fill = pressed ? kColSurface : kColCard;
-        border = (!disabled && st.gpus.size() > 1) ? kColAccentBlue : kColCardBorder;
-    } else if (dis->CtlID == kIdMinBtn || dis->CtlID == kIdLogoBtn || dis->CtlID == kIdUpdateBtn) {
-        fill = pressed ? kColSurface : kColCard;
-        border = kColCardBorder;
-    } else if ((dis->CtlID == kIdHkRecBtn && st.listeningHotkey == 1) ||
-               (dis->CtlID == kIdHkPauseBtn && st.listeningHotkey == 2)) {
-        fill = kColAccentPurple;
-        border = kColAccentPurple;
-    } else if (pressed) {
-        fill = kColSurface;
+void UpdateSliderFromDipX(UiState& st, HitId sliderId, float dipX) {
+    const D2D1_RECT_F rc = (sliderId == HitId::QualSlider)   ? st.layout.qualSliderRc
+                         : (sliderId == HitId::SysVolSlider) ? st.layout.sysVolSliderRc
+                                                             : st.layout.micVolSliderRc;
+    const float trackL = rc.left + 7.0f;
+    const float trackR = std::max(trackL + 1.0f, rc.right - 7.0f);
+    const float t = std::clamp((dipX - trackL) / (trackR - trackL), 0.0f, 1.0f);
+
+    if (sliderId == HitId::QualSlider && !st.engine.IsRecording()) {
+        const int pct = std::clamp(static_cast<int>(std::lround(10.0f + t * 90.0f)), 10, 100);
+        if (pct != st.settings.qualityPercent) {
+            st.settings.qualityPercent = pct;
+            st.settings.qp = QualityPercentToQp(pct);
+            st.settings.videoQualityPreset = 4;
+            RequestRepaint(st);
+        }
+    } else if (sliderId == HitId::SysVolSlider && st.settings.audioQualityPreset > 0) {
+        const int pct = std::clamp(static_cast<int>(std::lround(t * 150.0f)), 0, 150);
+        if (pct != st.settings.systemVolumePct) {
+            st.settings.systemVolumePct = pct;
+            st.engine.SetSystemVolume(static_cast<float>(pct) / 100.0f);
+            RequestRepaint(st);
+        }
+    } else if (sliderId == HitId::MicVolSlider && st.settings.enableMic) {
+        const int pct = std::clamp(static_cast<int>(std::lround(t * 150.0f)), 0, 150);
+        if (pct != st.settings.micVolumePct) {
+            st.settings.micVolumePct = pct;
+            st.engine.SetMicVolume(static_cast<float>(pct) / 100.0f);
+            RequestRepaint(st);
+        }
     }
+}
 
-    const bool insideCard = (dis->CtlID == kIdRefreshBtn || dis->CtlID == kIdBrowseBtn ||
-                             dis->CtlID == kIdHkRecBtn || dis->CtlID == kIdHkPauseBtn);
-    FillRect(hdc, &rc, insideCard ? st.cardBrush : st.bgBrush);
-    const int radius = S((dis->CtlID == kIdGpuPillBtn) ? 12 : 8, st.dpi);
-    DrawRoundedRect(hdc, rc, radius, fill, border);
-
-    if (dis->CtlID == kIdLogoBtn && st.logoIcon) {
-        const int icoSz = S(20, st.dpi);
-        const int ix = rc.left + ((rc.right - rc.left) - icoSz) / 2;
-        const int iy = rc.top + ((rc.bottom - rc.top) - icoSz) / 2;
-        DrawIconEx(hdc, ix, iy, st.logoIcon, icoSz, icoSz, 0, nullptr, DI_NORMAL);
+void OpenControlDropdown(UiState& st, HitId id) {
+    if (st.engine.IsRecording()) return;
+    if (st.openDropdownId == id && st.dropdown.IsOpen()) {
+        st.dropdown.Close();
         return;
     }
 
-    wchar_t text[160]{};
-    GetWindowTextW(dis->hwndItem, text, 160);
-    SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, txt);
-    HFONT useFont = isPrimary ? st.boldFont : ((dis->CtlID == kIdGpuPillBtn || dis->CtlID == kIdUpdateBtn) ? st.smallFont : st.font);
-    HGDIOBJ oldFont = SelectObject(hdc, useFont);
-    RECT txtRc = rc;
-    if (dis->CtlID == kIdGpuPillBtn) {
-        const int pad = S(10, st.dpi);
-        txtRc.left += pad;
-        txtRc.right -= pad;
-        DrawTextW(hdc, text, -1, &txtRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    std::vector<std::wstring> items;
+    int sel = 0;
+    D2D1_RECT_F anchor{};
+    std::function<void(int)> onSel;
+
+    if (id == HitId::TargetDrop) {
+        anchor = st.layout.targetDropRc;
+        if (st.settings.captureMode == 0) {
+            for (const auto& m : st.monitors) items.push_back(m.name);
+            sel = st.settings.monitorIndex;
+            onSel = [&st](int idx) {
+                st.settings.monitorIndex = idx;
+                SaveAppSettings(st.settings);
+                RestartLivePreviewIfEnabled(st);
+            };
+        } else if (st.settings.captureMode == 2) {
+            for (const auto& w : st.windows) items.push_back(w.title);
+            sel = st.selectedWindowIdx;
+            onSel = [&st](int idx) {
+                st.selectedWindowIdx = idx;
+                RestartLivePreviewIfEnabled(st);
+            };
+        } else {
+            return;
+        }
+    } else if (id == HitId::SizeDrop) {
+        anchor = st.layout.sizeDropRc;
+        for (int i = 0; i < 5; ++i) items.push_back(ResolutionLabel(i));
+        sel = st.settings.resolution;
+        onSel = [&st](int idx) {
+            st.settings.resolution = idx;
+            SaveAppSettings(st.settings);
+            RequestRepaint(st);
+        };
+    } else if (id == HitId::QualPresetDrop) {
+        anchor = st.layout.qualPresetDropRc;
+        for (int i = 0; i < 5; ++i) items.push_back(QualityPresetLabel(i));
+        sel = st.settings.videoQualityPreset;
+        onSel = [&st](int idx) {
+            if (idx < 4) ApplyVideoQualityPreset(st, idx);
+            else st.settings.videoQualityPreset = 4;
+            SaveAppSettings(st.settings);
+            RequestRepaint(st);
+        };
+    } else if (id == HitId::AudioQualDrop) {
+        anchor = st.layout.audioQualDropRc;
+        for (int i = 0; i < 5; ++i) items.push_back(AudioPresetLabel(i));
+        sel = st.settings.audioQualityPreset;
+        onSel = [&st](int idx) {
+            st.settings.audioQualityPreset = idx;
+            SaveAppSettings(st.settings);
+            RequestRepaint(st);
+        };
+    } else if (id == HitId::SysDevDrop) {
+        if (st.settings.audioQualityPreset == 0) return;
+        anchor = st.layout.sysDevDropRc;
+        items.push_back(L"Default Output");
+        for (const auto& d : st.sysDevices) items.push_back(d.name);
+        sel = SelectedAudioDeviceIndex(st.sysDevices, st.settings.sysAudioDeviceId);
+        onSel = [&st](int idx) {
+            st.settings.sysAudioDeviceId = (idx > 0 && static_cast<size_t>(idx - 1) < st.sysDevices.size())
+                                               ? st.sysDevices[static_cast<size_t>(idx - 1)].id : L"";
+            SaveAppSettings(st.settings);
+            RequestRepaint(st);
+        };
+    } else if (id == HitId::MicDevDrop) {
+        if (!st.settings.enableMic) return;
+        anchor = st.layout.micDevDropRc;
+        items.push_back(L"Default Microphone");
+        for (const auto& d : st.micDevices) items.push_back(d.name);
+        sel = SelectedAudioDeviceIndex(st.micDevices, st.settings.micAudioDeviceId);
+        onSel = [&st](int idx) {
+            st.settings.micAudioDeviceId = (idx > 0 && static_cast<size_t>(idx - 1) < st.micDevices.size())
+                                               ? st.micDevices[static_cast<size_t>(idx - 1)].id : L"";
+            SaveAppSettings(st.settings);
+            RequestRepaint(st);
+        };
+    } else if (id == HitId::AutoStopDrop) {
+        anchor = st.layout.autoStopDropRc;
+        for (int i = 0; i < 10; ++i) items.push_back(AutoStopLabel(i));
+        sel = st.settings.autoStopMode;
+        onSel = [&st](int idx) {
+            st.settings.autoStopMode = idx;
+            SaveAppSettings(st.settings);
+            RequestRepaint(st);
+        };
     } else {
-        DrawTextW(hdc, text, -1, &txtRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        return;
     }
-    SelectObject(hdc, oldFont);
+
+    if (items.empty()) return;
+    st.openDropdownId = id;
+    RequestRepaint(st);
+    const RECT screenAnchor = DipRectToScreenRect(st.hwnd, anchor, st.dpi);
+    st.dropdown.Open(st.hwnd, st.renderer.Factory(), st.renderer.DWrite(), st.dpi,
+                     screenAnchor, std::move(items), sel, std::move(onSel),
+                     [&st]() {
+                         st.openDropdownId = HitId::None;
+                         RequestRepaint(st);
+                     });
 }
 
-LRESULT HandleSliderCustomDraw(LPNMCUSTOMDRAW cd, HWND slider, COLORREF accent) {
-    if (cd->dwDrawStage == CDDS_PREPAINT) {
-        return CDRF_NOTIFYITEMDRAW;
-    }
-    if (cd->dwDrawStage == CDDS_ITEMPREPAINT) {
-        const UINT dpi = GetDpiForWindow(slider);
-        if (cd->dwItemSpec == TBCD_CHANNEL) {
-            RECT r = cd->rc;
-            const int mid = (r.top + r.bottom) / 2;
-            const int halfH = std::max(2, S(3, dpi));
-            const int rad = std::max(2, S(4, dpi));
-            RECT track{r.left, mid - halfH, r.right, mid + halfH};
-            DrawRoundedRect(cd->hdc, track, rad, kColMeterBg, kColCardBorder);
+void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
+    const bool rec = st.engine.IsRecording();
 
-            RECT thumbRc{};
-            SendMessageW(slider, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&thumbRc));
-            const int thumbCenterX = std::clamp(
-                static_cast<int>((thumbRc.left + thumbRc.right) / 2),
-                static_cast<int>(track.left),
-                static_cast<int>(track.right));
-            if (thumbCenterX > track.left + 2) {
-                RECT filled{track.left, track.top, thumbCenterX, track.bottom};
-                DrawRoundedRect(cd->hdc, filled, rad, accent, accent);
+    // Clip library row actions
+    if (st.activeTab == 1 && clipRow >= 0 && static_cast<size_t>(clipRow) < st.clips.size()) {
+        const std::wstring clipPath = st.clips[static_cast<size_t>(clipRow)].fullPath;
+        if (clipAct == 1) {
+            ShellExecuteW(nullptr, L"open", clipPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        } else if (clipAct == 2 && !rec) {
+            st.lastSavedPath = clipPath;
+            ShowQuickTrimWindow(st, false);
+        } else if (clipAct == 3 && !rec) {
+            if (DeleteFileW(clipPath.c_str())) {
+                if (st.lastSavedPath == clipPath) st.lastSavedPath.clear();
+                RefreshClipsList(st);
+                UpdateStorageFreeText(st);
+                SetUiStatus(st, L"Clip deleted.");
+            } else {
+                SetUiStatus(st, L"Could not delete clip (file may be open).");
             }
-            return CDRF_SKIPDEFAULT;
         }
-        if (cd->dwItemSpec == TBCD_THUMB) {
-            RECT r = cd->rc;
-            DrawRoundedRect(cd->hdc, r, std::max(3, S(6, dpi)), kColText, kColCardBorder);
-            return CDRF_SKIPDEFAULT;
-        }
+        return;
     }
-    return CDRF_DODEFAULT;
+
+    switch (id) {
+        case HitId::Logo:
+        case HitId::SetAboutBtn:
+            ShowAboutWindow(st);
+            return;
+        case HitId::VerBadge:
+        case HitId::SetWhatsNewBtn:
+            ShowWhatsNewWindow(st);
+            return;
+        case HitId::GpuPill:
+            if (rec) return;
+            if (st.gpus.size() > 1) {
+                st.selectedGpuListIdx = (st.selectedGpuListIdx + 1) % st.gpus.size();
+                const auto& sel = st.gpus[st.selectedGpuListIdx];
+                st.settings.preferredGpuIndex = static_cast<int>(sel.adapterIndex);
+                UpdateGpuPillText(st);
+                SaveAppSettings(st.settings);
+                SetUiStatus(st, L"Encoder GPU switched to " + sel.name + L" (" + VendorEncoderTag(sel.vendor) + L").");
+            } else if (st.gpus.size() == 1) {
+                SetUiStatus(st, L"Single GPU detected: " + st.gpus[0].name + L".");
+            }
+            return;
+        case HitId::UpdateBtn:
+        case HitId::SetCheckUpdateBtn:
+            if (!rec) StartUpdateCheck(st, true);
+            return;
+        case HitId::MinBtn:
+            StopLivePreview(st);
+            ShowWindow(st.hwnd, SW_HIDE);
+            return;
+        case HitId::CloseBtn:
+            PostMessageW(st.hwnd, WM_CLOSE, 0, 0);
+            return;
+        case HitId::NavRecord:
+            if (st.activeTab != 0) {
+                st.activeTab = 0;
+                st.clips.clear();  // Release clip list memory when leaving Clips tab
+                RestartLivePreviewIfEnabled(st);
+                RequestRepaint(st);
+            }
+            return;
+        case HitId::NavClips:
+            if (st.activeTab != 1) {
+                st.activeTab = 1;
+                StopLivePreview(st);
+                RefreshClipsList(st);
+                RequestRepaint(st);
+            }
+            return;
+        case HitId::NavSettings:
+            if (st.activeTab != 2) {
+                st.activeTab = 2;
+                StopLivePreview(st);
+                st.clips.clear();
+                RequestRepaint(st);
+            }
+            return;
+        case HitId::ModeScreen:
+        case HitId::ModeGame:
+        case HitId::ModeWindow: {
+            if (rec) return;
+            const int m = (id == HitId::ModeScreen) ? 0 : (id == HitId::ModeGame ? 1 : 2);
+            if (st.settings.captureMode != m) {
+                st.settings.captureMode = m;
+                PopulateSourcesAndDevices(st, false);
+                SaveAppSettings(st.settings);
+                RestartLivePreviewIfEnabled(st);
+            }
+            return;
+        }
+        case HitId::RefreshTargetBtn:
+            if (!rec && (st.settings.captureMode == 0 || st.settings.captureMode == 2)) {
+                PopulateSourcesAndDevices(st, true);
+                RestartLivePreviewIfEnabled(st);
+                SetUiStatus(st, L"Refreshed sources and audio devices.");
+            }
+            return;
+        case HitId::TargetDrop:
+        case HitId::SizeDrop:
+        case HitId::QualPresetDrop:
+        case HitId::AudioQualDrop:
+        case HitId::SysDevDrop:
+        case HitId::MicDevDrop:
+        case HitId::AutoStopDrop:
+            OpenControlDropdown(st, id);
+            return;
+        case HitId::PreviewToggle:
+        case HitId::EnablePreviewBtn:
+        case HitId::SetPreviewToggle:
+            if (rec) return;
+            st.settings.livePreview = !st.settings.livePreview;
+            SaveAppSettings(st.settings);
+            RestartLivePreviewIfEnabled(st);
+            return;
+        case HitId::RecordBtn:
+            ToggleRecording(st);
+            return;
+        case HitId::PauseBtn:
+            HandlePauseToggle(st);
+            return;
+        case HitId::TrimBtn:
+            if (!rec) ShowQuickTrimWindow(st, false);
+            return;
+        case HitId::OpenDirBtn:
+        case HitId::SetOpenDirBtn:
+        case HitId::ClipsOpenDirBtn:
+            OpenVideosFolder(st);
+            return;
+        case HitId::SavePathPill:
+        case HitId::SetBrowseBtn:
+            if (!rec) BrowseOutputFile(st);
+            return;
+        case HitId::CodecHevc:
+        case HitId::CodecH264:
+        case HitId::CodecAv1:
+            if (rec) return;
+            st.settings.codec = (id == HitId::CodecHevc) ? 0 : (id == HitId::CodecH264 ? 1 : 2);
+            st.outputPathText = MakeTimestampedPath(st.settings.outputDir, L"RecBai", st.settings.outputFormat, CodecIndexToEnum(st.settings.codec));
+            SaveAppSettings(st.settings);
+            RequestRepaint(st);
+            return;
+        case HitId::FormatMp4:
+        case HitId::FormatMkv:
+            if (rec) return;
+            st.settings.outputFormat = (id == HitId::FormatMp4) ? 0 : 1;
+            st.outputPathText = MakeTimestampedPath(st.settings.outputDir, L"RecBai", st.settings.outputFormat, CodecIndexToEnum(st.settings.codec));
+            SaveAppSettings(st.settings);
+            RequestRepaint(st);
+            return;
+        case HitId::Fps0: case HitId::Fps1: case HitId::Fps2: case HitId::Fps3:
+        case HitId::Fps4: case HitId::Fps5: case HitId::Fps6: case HitId::Fps7:
+            if (rec) return;
+            st.settings.fpsIndex = static_cast<int>(id) - static_cast<int>(HitId::Fps0);
+            SaveAppSettings(st.settings);
+            RequestRepaint(st);
+            return;
+        case HitId::MicToggle:
+            if (rec) return;
+            st.settings.enableMic = !st.settings.enableMic;
+            SaveAppSettings(st.settings);
+            RequestRepaint(st);
+            return;
+        case HitId::CleanMicToggle:
+            if (rec || !st.settings.enableMic) return;
+            st.settings.cleanMic = !st.settings.cleanMic;
+            SaveAppSettings(st.settings);
+            RequestRepaint(st);
+            return;
+        case HitId::CursorToggle:
+        case HitId::SetCursorToggle:
+            if (rec) return;
+            st.settings.captureCursor = !st.settings.captureCursor;
+            SaveAppSettings(st.settings);
+            RestartLivePreviewIfEnabled(st);
+            return;
+        case HitId::SetBeepToggle:
+            if (rec) return;
+            st.settings.audioCue = !st.settings.audioCue;
+            SaveAppSettings(st.settings);
+            RequestRepaint(st);
+            return;
+        case HitId::SetHideToggle:
+            if (rec) return;
+            st.settings.minimizeOnRecord = !st.settings.minimizeOnRecord;
+            SaveAppSettings(st.settings);
+            RequestRepaint(st);
+            return;
+        case HitId::OverlayToggle:
+        case HitId::SetOverlayToggle:
+            if (rec) return;
+            st.settings.showOverlay = !st.settings.showOverlay;
+            SaveAppSettings(st.settings);
+            RequestRepaint(st);
+            return;
+        case HitId::PostPopupToggle:
+        case HitId::SetPostPopupToggle:
+            if (rec) return;
+            st.settings.postRecordPopup = !st.settings.postRecordPopup;
+            SaveAppSettings(st.settings);
+            RequestRepaint(st);
+            return;
+        case HitId::SetHkRecBtn:
+        case HitId::SetHkPauseBtn: {
+            if (rec) return;
+            const int target = (id == HitId::SetHkRecBtn) ? 1 : 2;
+            st.listeningHotkey = (st.listeningHotkey == target) ? 0 : target;
+            RegisterConfiguredHotkeys(st);
+            SetUiStatus(st, st.listeningHotkey != 0
+                                ? L"Press any key (or Ctrl/Alt/Shift + key)... Esc to cancel."
+                                : L"Hotkey unchanged.");
+            return;
+        }
+        case HitId::ClipsRefreshBtn:
+            RefreshClipsList(st);
+            UpdateStorageFreeText(st);
+            RequestRepaint(st);
+            return;
+        default:
+            break;
+    }
 }
 
-void CreateChildControls(UiState& st, HINSTANCE hInst) {
+void InitializeUiState(UiState& st) {
     st.settings = LoadAppSettings();
     st.dpi = GetDpiForWindow(st.hwnd);
     if (st.dpi == 0) st.dpi = 96u;
-    st.logicalW = std::clamp(st.settings.windowWidth, kMinClientWidth, 1200);
-    st.clientW = S(st.logicalW, st.dpi);
+    st.logicalW = std::clamp(st.settings.windowWidth, static_cast<int>(kMinDipWidth), 1440);
+    st.logicalH = std::clamp(st.settings.windowHeight, static_cast<int>(kMinDipHeight), 960);
+
     st.bgBrush = CreateSolidBrush(kColBg);
     st.cardBrush = CreateSolidBrush(kColCard);
     st.surfaceBrush = CreateSolidBrush(kColSurface);
+    RecreateDialogGdiResources(st, st.dpi);
 
-    RecreateFontsForDpi(st, st.dpi);
+    const int physW = DipToPx(static_cast<float>(st.logicalW), st.dpi);
+    const int physH = DipToPx(static_cast<float>(st.logicalH), st.dpi);
+    st.clientW = physW;
+    st.clientH = physH;
+    SetWindowPos(st.hwnd, nullptr, 0, 0, physW, physH, SWP_NOMOVE | SWP_NOZORDER);
+    st.usesDwmCorners = ApplyWindowRounding(st.hwnd, physW, physH, st.dpi);
 
-    auto setFont = [&](HWND h, HFONT f) {
-        if (f) SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(f), TRUE);
-    };
-
-    auto makeLabel = [&](const wchar_t* text, int x, int y, int w, int h, int id = 0, HFONT f = nullptr, bool adv = false) {
-        HWND lbl = CreateWindowExW(0, L"STATIC", text, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX,
-                                   x, y, w, h, st.hwnd,
-                                   reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), hInst, nullptr);
-        setFont(lbl, f ? f : st.font);
-        if (adv) st.advControls.push_back(lbl);
-        return lbl;
-    };
-
-    auto makeCombo = [&](int x, int y, int w, int h, int id, bool adv = false) {
-        HWND cb = CreateWindowExW(0, L"COMBOBOX", nullptr,
-                                  WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-                                  x, y, w, h, st.hwnd,
-                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), hInst, nullptr);
-        setFont(cb, st.font);
-        SetWindowTheme(cb, L"DarkMode_CFD", nullptr);
-        if (adv) st.advControls.push_back(cb);
-        return cb;
-    };
-
-    auto makeOwnerButton = [&](const wchar_t* text, int x, int y, int w, int h, int id, bool adv = false) {
-        HWND btn = CreateWindowExW(0, L"BUTTON", text,
-                                   WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
-                                   x, y, w, h, st.hwnd,
-                                   reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), hInst, nullptr);
-        setFont(btn, st.font);
-        if (adv) st.advControls.push_back(btn);
-        return btn;
-    };
-
-    auto makeCheck = [&](const wchar_t* text, int x, int y, int w, int h, int id, bool checked, bool adv = false) {
-        HWND chk = CreateWindowExW(0, L"BUTTON", text,
-                                   WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP,
-                                   x, y, w, h, st.hwnd,
-                                   reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), hInst, nullptr);
-        setFont(chk, st.font);
-        SetWindowTheme(chk, L"", L"");
-        SendMessageW(chk, BM_SETCHECK, checked ? BST_CHECKED : BST_UNCHECKED, 0);
-        if (adv) st.advControls.push_back(chk);
-        return chk;
-    };
-
-    auto makeSlider = [&](int x, int y, int w, int h, int id, int minV, int maxV, int pos, bool adv = false) {
-        HWND sl = CreateWindowExW(0, TRACKBAR_CLASSW, nullptr,
-                                  WS_CHILD | WS_VISIBLE | TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
-                                  x, y, w, h, st.hwnd,
-                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), hInst, nullptr);
-        SendMessageW(sl, TBM_SETRANGE, TRUE, MAKELPARAM(minV, maxV));
-        SendMessageW(sl, TBM_SETPOS, TRUE, pos);
-        if (adv) st.advControls.push_back(sl);
-        return sl;
-    };
-
-    st.logoBtn = makeOwnerButton(L"", 16, 10, 28, 28, kIdLogoBtn);
-    st.gpuPillBtn = makeOwnerButton(L"Detecting GPU...", 178, 11, st.clientW - 322, 26, kIdGpuPillBtn);
-    st.updateBtn = makeOwnerButton(L"Update", st.clientW - 136, 11, 56, 26, kIdUpdateBtn);
-    st.minBtn = makeOwnerButton(L"\u2014", st.clientW - 74, 11, 28, 26, kIdMinBtn);
-    st.closeBtn = makeOwnerButton(L"\u2715", st.clientW - 42, 11, 28, 26, kIdCloseBtn);
-
-    // ===== CARD 2: RECORDING SOURCE & VIDEO QUALITY =====
-    st.recordLabel = makeLabel(L"Record:", 28, 122, 64, 24);
-    st.modeCombo = makeCombo(96, 122, 382, 120, kIdModeCombo);
-    SendMessageW(st.modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Entire Screen"));
-    SendMessageW(st.modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Active Game (Auto)"));
-    SendMessageW(st.modeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Specific Window"));
-    SendMessageW(st.modeCombo, CB_SETCURSEL, st.settings.captureMode, 0);
-
-    st.windowLabel = makeLabel(L"Window:", 28, 154, 64, 24);
-    st.windowCombo = makeCombo(96, 154, 308, 180, kIdWindowCombo);
-    st.refreshBtn = makeOwnerButton(L"Refresh", 410, 154, 68, 24, kIdRefreshBtn);
-
-    st.qualityLabel = makeLabel(L"Quality:", 28, 188, 64, 24);
-    st.videoQualCombo = makeCombo(96, 188, 214, 140, kIdVideoQualCombo);
-    SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Low (45% \u2022 Tiny File)"));
-    SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Medium (65% \u2022 Balanced)"));
-    SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"High (80% \u2022 Sharp & Small)"));
-    SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Ultra (100% \u2022 Best)"));
-    SendMessageW(st.videoQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Custom % (More)"));
-    SendMessageW(st.videoQualCombo, CB_SETCURSEL, st.settings.videoQualityPreset, 0);
-
-    st.fileLabel = makeLabel(L"File:", 324, 188, 36, 24);
-    st.formatCombo = makeCombo(370, 188, 108, 100, kIdFormatCombo);
-    SendMessageW(st.formatCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"MP4 (Default)"));
-    SendMessageW(st.formatCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"MKV (Safe)"));
-    SendMessageW(st.formatCombo, CB_SETCURSEL, st.settings.outputFormat, 0);
-
-    // ===== CARD 3: AUDIO MIXER & VU METERS =====
-    st.soundLabel = makeLabel(L"Sound:", 28, 246, 64, 24);
-    st.audioQualCombo = makeCombo(96, 246, 178, 140, kIdAudioQualCombo);
-    SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Off (Mute Game)"));
-    SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Low (64k \u2022 Small)"));
-    SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Medium (96k)"));
-    SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"High (192k \u2022 Crisp)"));
-    SendMessageW(st.audioQualCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Ultra (256k)"));
-    SendMessageW(st.audioQualCombo, CB_SETCURSEL, st.settings.audioQualityPreset, 0);
-
-    st.micCheck = makeCheck(L"Record Mic", 282, 247, 98, 22, kIdMicCheck, st.settings.enableMic);
-    st.cleanMicCheck = makeCheck(L"Clean Mic", 386, 247, 94, 22, kIdCleanMicCheck, st.settings.cleanMic);
-
-    st.sysVolLabel = makeLabel(L"Game Vol:", 28, 278, 64, 22);
-    st.sysVolSlider = makeSlider(94, 277, 114, 24, kIdSysVolSlider, 0, 150, st.settings.systemVolumePct);
-    st.sysVolVal = makeLabel(L"100%", 210, 278, 36, 22, kIdSysVolVal);
-
-    st.micVolLabel = makeLabel(L"Mic Vol:", 262, 278, 54, 22);
-    st.micVolSlider = makeSlider(318, 277, 118, 24, kIdMicVolSlider, 0, 150, st.settings.micVolumePct);
-    st.micVolVal = makeLabel(L"100%", 440, 278, 38, 22, kIdMicVolVal);
-    UpdateVolumeLabels(st);
-
-    // ===== PRIMARY ACTION BAR =====
-    st.recordBtn = makeOwnerButton(L"\u25CF Start Recording (F11)", 16, 334, 164, 38, kIdRecordBtn);
-    st.pauseBtn = makeOwnerButton(L"Pause (F12)", 186, 334, 92, 38, kIdPauseBtn);
-    st.trimBtn = makeOwnerButton(L"Trim", 260, 334, 50, 38, kIdTrimBtn);
-    st.openDirBtn = makeOwnerButton(L"Videos", 374, 334, 58, 38, kIdOpenDirBtn);
-    st.toggleAdvBtn = makeOwnerButton(L"More \u25BE", 438, 334, 66, 38, kIdToggleAdvBtn);
-
-    st.statusLabel = makeLabel(L"Ready \u2014 Videos save automatically to Videos\\RecBai.", 18, 378, 474, 20, kIdStatusLabel, st.smallFont);
-
-    // ===== CARD 4: MORE / ADVANCED PANEL =====
-    st.encoderLabel = makeLabel(L"Encoder:", 28, 410, 56, 24, 0, nullptr, true);
-    st.codecCombo = makeCombo(86, 410, 116, 100, kIdCodecCombo, true);
-    SendMessageW(st.codecCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"HEVC (Sharp)"));
-    SendMessageW(st.codecCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"H.264 (Classic)"));
-    SendMessageW(st.codecCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"AV1 (Newest)"));
-    SendMessageW(st.codecCombo, CB_SETCURSEL, st.settings.codec, 0);
-
-    st.sizeLabel = makeLabel(L"Size:", 212, 410, 34, 24, 0, nullptr, true);
-    st.resCombo = makeCombo(248, 410, 114, 120, kIdResCombo, true);
-    SendMessageW(st.resCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Original"));
-    SendMessageW(st.resCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"1080p HD"));
-    SendMessageW(st.resCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"900p Tiny"));
-    SendMessageW(st.resCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"720p HD"));
-    SendMessageW(st.resCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"480p Small"));
-    SendMessageW(st.resCombo, CB_SETCURSEL, st.settings.resolution, 0);
-
-    st.fpsLabel = makeLabel(L"FPS:", 372, 410, 30, 24, 0, nullptr, true);
-    st.fpsCombo = makeCombo(406, 410, 72, 220, kIdFpsCombo, true);
-    SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"30"));
-    SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"48"));
-    SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"60"));
-    SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"75"));
-    SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"90"));
-    SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"120"));
-    SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"144"));
-    SendMessageW(st.fpsCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"165"));
-    SendMessageW(st.fpsCombo, CB_SETCURSEL, st.settings.fpsIndex, 0);
-
-    st.advQualityLabel = makeLabel(L"Quality:", 28, 444, 56, 24, 0, nullptr, true);
-    st.qualitySlider = makeSlider(86, 443, 134, 24, kIdQualitySlider, 10, 100, st.settings.qualityPercent, true);
-    st.qualityValLabel = makeLabel(L"80%", 224, 444, 38, 24, kIdQualityValLabel, st.boldFont, true);
-    UpdateQualityLabel(st);
-
-    st.autoStopLabel = makeLabel(L"Auto-Stop:", 274, 444, 68, 24, 0, nullptr, true);
-    st.autoStopCombo = makeCombo(346, 444, 132, 240, kIdAutoStopCombo, true);
-    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Off"));
-    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"30 sec"));
-    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"60 sec"));
-    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"90 sec"));
-    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"120 sec"));
-    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"20 MB (Discord)"));
-    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"25 MB (Discord)"));
-    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"50 MB (Discord)"));
-    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"100 MB (Discord)"));
-    SendMessageW(st.autoStopCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"1 GB (Discord)"));
-    SendMessageW(st.autoStopCombo, CB_SETCURSEL, st.settings.autoStopMode, 0);
-
-    st.cursorCheck = makeCheck(L"Cursor", 28, 478, 68, 22, kIdCursorCheck, st.settings.captureCursor, true);
-    st.cueCheck = makeCheck(L"Beep", 102, 478, 58, 22, kIdCueCheck, st.settings.audioCue, true);
-    st.minOnRecCheck = makeCheck(L"Hide on Record", 168, 478, 122, 22, kIdMinOnRecCheck, st.settings.minimizeOnRecord, true);
-    st.showOverlayCheck = makeCheck(L"In-Game Status Overlay", 298, 478, 172, 22, kIdShowOverlayCheck, st.settings.showOverlay, true);
-
-    st.postRecPopupCheck = makeCheck(L"Review & Trim Popup After Recording", 28, 508, 280, 22, kIdPostRecPopupCheck, st.settings.postRecordPopup, true);
-
-    st.outputDevLabel = makeLabel(L"Output:", 28, 538, 50, 24, 0, nullptr, true);
-    st.sysDevCombo = makeCombo(80, 538, 156, 180, kIdSysDevCombo, true);
-    st.sysDevices = ListAudioDevices(true);
-    SendMessageW(st.sysDevCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Default Output"));
-    int sysSel = 0;
-    for (size_t i = 0; i < st.sysDevices.size(); ++i) {
-        SendMessageW(st.sysDevCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(st.sysDevices[i].name.c_str()));
-        if (!st.settings.sysAudioDeviceId.empty() && st.sysDevices[i].id == st.settings.sysAudioDeviceId) {
-            sysSel = static_cast<int>(i + 1);
-        }
-    }
-    SendMessageW(st.sysDevCombo, CB_SETCURSEL, sysSel, 0);
-
-    st.micDevLabel = makeLabel(L"Mic:", 244, 538, 34, 24, 0, nullptr, true);
-    st.micDevCombo = makeCombo(280, 538, 198, 180, kIdMicDevCombo, true);
-    st.micDevices = ListAudioDevices(false);
-    SendMessageW(st.micDevCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Default Mic"));
-    int micSel = 0;
-    for (size_t i = 0; i < st.micDevices.size(); ++i) {
-        SendMessageW(st.micDevCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(st.micDevices[i].name.c_str()));
-        if (!st.settings.micAudioDeviceId.empty() && st.micDevices[i].id == st.settings.micAudioDeviceId) {
-            micSel = static_cast<int>(i + 1);
-        }
-    }
-    SendMessageW(st.micDevCombo, CB_SETCURSEL, micSel, 0);
-
-    st.hkRecLabel = makeLabel(L"Rec Key:", 28, 572, 60, 24, 0, nullptr, true);
-    st.hkRecBtn = makeOwnerButton(L"F11", 92, 571, 114, 26, kIdHkRecBtn, true);
-
-    st.hkPauseLabel = makeLabel(L"Pause Key:", 226, 572, 72, 24, 0, nullptr, true);
-    st.hkPauseBtn = makeOwnerButton(L"F12", 302, 571, 114, 26, kIdHkPauseBtn, true);
-
-    st.saveToLabel = makeLabel(L"Save To:", 28, 606, 56, 24, 0, nullptr, true);
-    const std::wstring defaultOut = MakeTimestampedPath(
-        st.settings.outputDir, L"RecBai", st.settings.outputFormat, SelectedCodec(st));
-    st.outputEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", defaultOut.c_str(),
-                                    WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP,
-                                    88, 606, 316, 24, st.hwnd,
-                                    reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdOutputEdit)), hInst, nullptr);
-    setFont(st.outputEdit, st.font);
-    st.advControls.push_back(st.outputEdit);
-    st.browseBtn = makeOwnerButton(L"Browse", 410, 606, 68, 24, kIdBrowseBtn, true);
+    st.renderer.Initialize(st.hwnd, static_cast<uint32_t>(physW), static_cast<uint32_t>(physH), st.dpi);
+    if (st.logoIconLarge) st.renderer.LoadAppLogoIcon(st.logoIconLarge);
 
     st.gpus = D3DContext::ListHardwareAdapters();
     st.selectedGpuListIdx = 0;
@@ -3599,44 +4133,31 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
             }
         }
         if (!foundSaved) {
-            // Default to dedicated NVIDIA/AMD GPU on Optimus / hybrid laptops.
             for (size_t i = 0; i < st.gpus.size(); ++i) {
-                if (st.gpus[i].vendor == GpuVendor::Nvidia) {
-                    st.selectedGpuListIdx = i;
-                    break;
-                }
+                if (st.gpus[i].vendor == GpuVendor::Nvidia) { st.selectedGpuListIdx = i; break; }
             }
             if (st.gpus[st.selectedGpuListIdx].vendor != GpuVendor::Nvidia) {
                 for (size_t i = 0; i < st.gpus.size(); ++i) {
-                    if (st.gpus[i].vendor == GpuVendor::Amd) {
-                        st.selectedGpuListIdx = i;
-                        break;
-                    }
+                    if (st.gpus[i].vendor == GpuVendor::Amd) { st.selectedGpuListIdx = i; break; }
                 }
             }
             st.settings.preferredGpuIndex = static_cast<int>(st.gpus[st.selectedGpuListIdx].adapterIndex);
         }
     }
-    UpdateGpuPillDisplay(st);
+    UpdateGpuPillText(st);
 
     if (st.settings.videoQualityPreset < 4) {
-        ApplyVideoQualityPresetToUi(st, st.settings.videoQualityPreset);
+        ApplyVideoQualityPreset(st, st.settings.videoQualityPreset);
     }
 
-    const int cbSelH = S(18, st.dpi);
-    HWND initCombos[] = {
-        st.modeCombo, st.windowCombo, st.videoQualCombo, st.formatCombo,
-        st.audioQualCombo, st.codecCombo, st.resCombo, st.fpsCombo,
-        st.autoStopCombo, st.sysDevCombo, st.micDevCombo
-    };
-    for (HWND cb : initCombos) {
-        if (cb) SendMessageW(cb, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), cbSelH);
-    }
+    st.outputPathText = MakeTimestampedPath(
+        st.settings.outputDir, L"RecBai", st.settings.outputFormat, CodecIndexToEnum(st.settings.codec));
 
-    PopulateWindowList(st);
+    PopulateSourcesAndDevices(st, true);
+    UpdateStorageFreeText(st);
+    RefreshIdleTelemetry(st);
     RegisterConfiguredHotkeys(st);
-    UpdateControlEnabledState(st, false);
-    ApplyAdvancedPanelVisibility(st, st.settings.showAdvanced);
+    ComputeLayout(st);
 }
 
 LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -3649,27 +4170,21 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             st->hwnd = hwnd;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
             ApplyDarkTitleBarAndMica(hwnd);
-            CreateChildControls(*st, cs->hInstance);
+            InitializeUiState(*st);
             AddTrayIcon(*st);
             StartUpdateCheck(*st, false);
             return 0;
         }
         case WM_NCCALCSIZE: {
-            if (wParam == TRUE) {
-                return 0;  // Remove standard non-client border while preserving WS_THICKFRAME resizing
-            }
+            if (wParam == TRUE) return 0;
             break;
         }
         case WM_NCPAINT: {
-            if (st && !st->usesDwmCorners) {
-                return 0;  // Prevent Windows 10 from painting a gray legacy border over our rounded region
-            }
+            if (st && !st->usesDwmCorners) return 0;
             break;
         }
         case WM_NCACTIVATE: {
-            if (st && !st->usesDwmCorners) {
-                return TRUE;
-            }
+            if (st && !st->usesDwmCorners) return TRUE;
             break;
         }
         case WM_DPICHANGED: {
@@ -3678,10 +4193,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 const auto* suggested = reinterpret_cast<const RECT*>(lParam);
                 if (newDpi > 0 && newDpi != st->dpi) {
                     st->dpi = newDpi;
-                    RecreateFontsForDpi(*st, newDpi);
+                    RecreateDialogGdiResources(*st, newDpi);
                 }
-                const int targetW = S(std::max(kMinClientWidth, st->logicalW), st->dpi);
-                const int targetH = S(st->settings.showAdvanced ? kAdvancedHeight : kSimpleHeight, st->dpi);
+                const int targetW = DipToPx(static_cast<float>(st->logicalW), st->dpi);
+                const int targetH = DipToPx(static_cast<float>(st->logicalH), st->dpi);
                 const int x = suggested ? suggested->left : 0;
                 const int y = suggested ? suggested->top : 0;
                 const UINT flags = (suggested ? 0u : SWP_NOMOVE) | SWP_NOZORDER | SWP_NOACTIVATE;
@@ -3689,8 +4204,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 SetWindowPos(hwnd, nullptr, x, y, targetW, targetH, flags);
                 st->handlingDpiChange = false;
                 st->usesDwmCorners = ApplyWindowRounding(hwnd, targetW, targetH, st->dpi);
-                LayoutControls(*st, targetW, targetH);
-                RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+                st->renderer.Resize(static_cast<uint32_t>(targetW), static_cast<uint32_t>(targetH), st->dpi);
+                if (st->logoIconLarge) st->renderer.LoadAppLogoIcon(st->logoIconLarge);
+                RequestRepaint(*st);
             }
             return 0;
         }
@@ -3698,11 +4214,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
             if (mmi) {
                 const UINT dpi = st ? st->dpi : 96u;
-                const int fixedH = S((st && st->settings.showAdvanced) ? kAdvancedHeight : kSimpleHeight, dpi);
-                mmi->ptMinTrackSize.x = S(kMinClientWidth, dpi);
-                mmi->ptMinTrackSize.y = fixedH;
-                mmi->ptMaxTrackSize.x = S(1200, dpi);
-                mmi->ptMaxTrackSize.y = fixedH;
+                mmi->ptMinTrackSize.x = DipToPx(kMinDipWidth, dpi);
+                mmi->ptMinTrackSize.y = DipToPx(kMinDipHeight, dpi);
+                mmi->ptMaxTrackSize.x = DipToPx(1440.0f, dpi);
+                mmi->ptMaxTrackSize.y = DipToPx(960.0f, dpi);
             }
             return 0;
         }
@@ -3714,15 +4229,30 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             const int cw = cr.right - cr.left;
             const int ch = cr.bottom - cr.top;
             const UINT dpi = st ? st->dpi : 96u;
-            const int border = S(kResizeBorder, dpi);
+            const int b = S(kResizeBorderDip, dpi);
 
-            if (pt.x < border) return HTLEFT;
-            if (pt.x >= cw - border) return HTRIGHT;
-            if (pt.x >= cw - S(16, dpi) && pt.y >= ch - S(16, dpi)) return HTRIGHT;
+            const bool onL = pt.x < b;
+            const bool onR = pt.x >= cw - b;
+            const bool onT = pt.y < b;
+            const bool onB = pt.y >= ch - b;
+            if (onT && onL) return HTTOPLEFT;
+            if (onT && onR) return HTTOPRIGHT;
+            if (onB && onL) return HTBOTTOMLEFT;
+            if (onB && onR) return HTBOTTOMRIGHT;
+            if (onL) return HTLEFT;
+            if (onR) return HTRIGHT;
+            if (onT) return HTTOP;
+            if (onB) return HTBOTTOM;
 
-            // Titlebar drag region (only outside logoBtn, gpuPillBtn, minBtn, closeBtn)
-            if (pt.y >= 0 && pt.y < S(44, dpi) && pt.x > S(46, dpi) && pt.x < S(176, dpi)) {
-                return HTCAPTION;
+            if (st) {
+                const float dx = PxToDip(pt.x, dpi);
+                const float dy = PxToDip(pt.y, dpi);
+                if (dy >= 0.0f && dy < 48.0f) {
+                    int dummyRow = -1, dummyAct = 0;
+                    if (HitTest(*st, dx, dy, dummyRow, dummyAct) == HitId::None) {
+                        return HTCAPTION;
+                    }
+                }
             }
             return HTCLIENT;
         }
@@ -3730,9 +4260,12 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             if (st) {
                 RECT cr{};
                 GetClientRect(hwnd, &cr);
-                const int logical = MulDiv(cr.right - cr.left, 96, static_cast<int>(st->dpi > 0 ? st->dpi : 96u));
-                st->logicalW = std::clamp(logical, kMinClientWidth, 1200);
+                st->logicalW = std::clamp(static_cast<int>(std::lround(PxToDip(cr.right - cr.left, st->dpi))),
+                                          static_cast<int>(kMinDipWidth), 1440);
+                st->logicalH = std::clamp(static_cast<int>(std::lround(PxToDip(cr.bottom - cr.top, st->dpi))),
+                                          static_cast<int>(kMinDipHeight), 960);
                 st->settings.windowWidth = st->logicalW;
+                st->settings.windowHeight = st->logicalH;
                 SaveAppSettings(st->settings);
             }
             return 0;
@@ -3740,203 +4273,113 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case WM_ERASEBKGND:
             return 1;
         case WM_PAINT: {
-            if (st) {
-                PaintMainWindow(hwnd, *st);
-                return 0;
-            }
-            break;
+            PAINTSTRUCT ps{};
+            BeginPaint(hwnd, &ps);
+            if (st) PaintMainWindowD2d(*st);
+            EndPaint(hwnd, &ps);
+            return 0;
         }
-        case WM_DRAWITEM: {
-            if (st) {
-                DrawOwnerButton(reinterpret_cast<const DRAWITEMSTRUCT*>(lParam), *st);
+        case WM_SETCURSOR: {
+            if (st && LOWORD(lParam) == HTCLIENT) {
+                const bool interactive = (st->hoveredHit != HitId::None) || (st->hoveredClipAction != 0) || (st->draggingSlider != HitId::None);
+                SetCursor(LoadCursorW(nullptr, interactive ? IDC_HAND : IDC_ARROW));
                 return TRUE;
             }
             break;
         }
-        case WM_NOTIFY: {
+        case WM_MOUSEMOVE: {
             if (st) {
-                auto* hdr = reinterpret_cast<NMHDR*>(lParam);
-                if (hdr && hdr->code == NM_CUSTOMDRAW) {
-                    if (hdr->hwndFrom == st->sysVolSlider) {
-                        return HandleSliderCustomDraw(reinterpret_cast<LPNMCUSTOMDRAW>(lParam), hdr->hwndFrom, kColAccentBlue);
-                    }
-                    if (hdr->hwndFrom == st->micVolSlider) {
-                        return HandleSliderCustomDraw(reinterpret_cast<LPNMCUSTOMDRAW>(lParam), hdr->hwndFrom, kColAccentGreen);
-                    }
-                    if (hdr->hwndFrom == st->qualitySlider) {
-                        return HandleSliderCustomDraw(reinterpret_cast<LPNMCUSTOMDRAW>(lParam), hdr->hwndFrom, kColAccentPurple);
-                    }
+                if (!st->trackingMouseLeave) {
+                    TRACKMOUSEEVENT tme{};
+                    tme.cbSize = sizeof(tme);
+                    tme.dwFlags = TME_LEAVE;
+                    tme.hwndTrack = hwnd;
+                    if (TrackMouseEvent(&tme)) st->trackingMouseLeave = true;
                 }
-            }
-            break;
-        }
-        case WM_HSCROLL: {
-            if (st) {
-                HWND src = reinterpret_cast<HWND>(lParam);
-                if (src == st->sysVolSlider || src == st->micVolSlider) {
-                    InvalidateRect(src, nullptr, FALSE);
-                    UpdateVolumeLabels(*st);
-                    const int sysV = static_cast<int>(SendMessageW(st->sysVolSlider, TBM_GETPOS, 0, 0));
-                    const int micV = static_cast<int>(SendMessageW(st->micVolSlider, TBM_GETPOS, 0, 0));
-                    st->settings.systemVolumePct = sysV;
-                    st->settings.micVolumePct = micV;
-                    st->engine.SetSystemVolume(static_cast<float>(sysV) / 100.0f);
-                    st->engine.SetMicVolume(static_cast<float>(micV) / 100.0f);
-                } else if (src == st->qualitySlider && !st->updatingControls) {
-                    InvalidateRect(src, nullptr, FALSE);
-                    UpdateQualityLabel(*st);
-                    st->updatingControls = true;
-                    SendMessageW(st->videoQualCombo, CB_SETCURSEL, 4, 0);
-                    st->updatingControls = false;
-                    st->settings = ReadSettingsFromUi(*st);
-                    SaveAppSettings(st->settings);
+                const float dx = PxToDip(static_cast<short>(LOWORD(lParam)), st->dpi);
+                const float dy = PxToDip(static_cast<short>(HIWORD(lParam)), st->dpi);
+                if (st->draggingSlider != HitId::None) {
+                    UpdateSliderFromDipX(*st, st->draggingSlider, dx);
+                    return 0;
+                }
+                int cRow = -1, cAct = 0;
+                const HitId h = HitTest(*st, dx, dy, cRow, cAct);
+                if (h != st->hoveredHit || cRow != st->hoveredClipRow || cAct != st->hoveredClipAction) {
+                    st->hoveredHit = h;
+                    st->hoveredClipRow = cRow;
+                    st->hoveredClipAction = cAct;
+                    RequestRepaint(*st);
                 }
             }
             return 0;
         }
-        case WM_CTLCOLORSTATIC: {
-            if (st && st->cardBrush) {
-                HDC hdc = reinterpret_cast<HDC>(wParam);
-                HWND ctrl = reinterpret_cast<HWND>(lParam);
-                if (ctrl == st->statusLabel) {
-                    SetTextColor(hdc, kColMuted);
-                    SetBkColor(hdc, kColBg);
-                    return reinterpret_cast<LRESULT>(st->bgBrush);
+        case WM_MOUSELEAVE: {
+            if (st) {
+                st->trackingMouseLeave = false;
+                if (st->hoveredHit != HitId::None || st->hoveredClipRow != -1) {
+                    st->hoveredHit = HitId::None;
+                    st->hoveredClipRow = -1;
+                    st->hoveredClipAction = 0;
+                    RequestRepaint(*st);
                 }
-                SetTextColor(hdc, kColText);
-                SetBkColor(hdc, kColCard);
-                return reinterpret_cast<LRESULT>(st->cardBrush);
             }
-            break;
+            return 0;
         }
-        case WM_CTLCOLOREDIT:
-        case WM_CTLCOLORLISTBOX: {
-            if (st && st->surfaceBrush) {
-                HDC hdc = reinterpret_cast<HDC>(wParam);
-                SetTextColor(hdc, kColText);
-                SetBkColor(hdc, kColSurface);
-                return reinterpret_cast<LRESULT>(st->surfaceBrush);
+        case WM_MOUSEWHEEL: {
+            if (st && st->activeTab == 1 && !st->clips.empty()) {
+                const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+                st->clipsScrollOffset += (delta > 0) ? -2 : 2;
+                RequestRepaint(*st);
             }
-            break;
+            return 0;
         }
-        case WM_CTLCOLORBTN: {
-            if (st && st->cardBrush) {
-                HDC hdc = reinterpret_cast<HDC>(wParam);
-                SetTextColor(hdc, kColText);
-                SetBkColor(hdc, kColCard);
-                return reinterpret_cast<LRESULT>(st->cardBrush);
+        case WM_LBUTTONDOWN: {
+            if (st) {
+                const float dx = PxToDip(static_cast<short>(LOWORD(lParam)), st->dpi);
+                const float dy = PxToDip(static_cast<short>(HIWORD(lParam)), st->dpi);
+                int cRow = -1, cAct = 0;
+                const HitId h = HitTest(*st, dx, dy, cRow, cAct);
+                st->pressedHit = h;
+                st->pressedClipRow = cRow;
+                st->pressedClipAction = cAct;
+                if (h == HitId::QualSlider || h == HitId::SysVolSlider || h == HitId::MicVolSlider) {
+                    st->draggingSlider = h;
+                    SetCapture(hwnd);
+                    UpdateSliderFromDipX(*st, h, dx);
+                }
+                RequestRepaint(*st);
             }
-            break;
+            return 0;
         }
-        case WM_COMMAND: {
-            if (!st || st->updatingControls) break;
-            const int id = LOWORD(wParam);
-            const int code = HIWORD(wParam);
-            if (id == kIdLogoBtn && code == BN_CLICKED) {
-                ShowAboutWindow(*st);
-                return 0;
-            } else if (id == kIdGpuPillBtn && code == BN_CLICKED) {
-                if (st->engine.IsRecording()) return 0;
-                if (st->gpus.size() > 1) {
-                    st->selectedGpuListIdx = (st->selectedGpuListIdx + 1) % st->gpus.size();
-                    const auto& sel = st->gpus[st->selectedGpuListIdx];
-                    st->settings.preferredGpuIndex = static_cast<int>(sel.adapterIndex);
-                    UpdateGpuPillDisplay(*st);
+        case WM_LBUTTONUP: {
+            if (st) {
+                const float dx = PxToDip(static_cast<short>(LOWORD(lParam)), st->dpi);
+                const float dy = PxToDip(static_cast<short>(HIWORD(lParam)), st->dpi);
+                if (st->draggingSlider != HitId::None) {
+                    UpdateSliderFromDipX(*st, st->draggingSlider, dx);
+                    st->draggingSlider = HitId::None;
+                    st->pressedHit = HitId::None;
+                    ReleaseCapture();
                     SaveAppSettings(st->settings);
-                    const std::wstring gpuMsg = L"Encoder GPU switched to " + sel.name + L" (" +
-                                                VendorEncoderTag(sel.vendor) + L").";
-                    SetWindowTextW(st->statusLabel, gpuMsg.c_str());
-                } else if (st->gpus.size() == 1) {
-                    const std::wstring gpuMsg = L"Single GPU detected: " + st->gpus[0].name + L".";
-                    SetWindowTextW(st->statusLabel, gpuMsg.c_str());
+                    RequestRepaint(*st);
+                    return 0;
                 }
-                return 0;
-            } else if (id == kIdUpdateBtn && code == BN_CLICKED) {
-                if (!st->engine.IsRecording()) {
-                    StartUpdateCheck(*st, true);
-                }
-                return 0;
-            } else if (id == kIdMinBtn && code == BN_CLICKED) {
-                ShowWindow(hwnd, SW_HIDE);
-                return 0;
-            } else if (id == kIdCloseBtn && code == BN_CLICKED) {
-                PostMessageW(hwnd, WM_CLOSE, 0, 0);
-                return 0;
-            } else if (id == kIdRecordBtn && code == BN_CLICKED) {
-                ToggleRecording(*st);
-            } else if (id == kIdPauseBtn && code == BN_CLICKED) {
-                HandlePauseToggle(*st);
-            } else if (id == kIdRefreshBtn && code == BN_CLICKED) {
-                PopulateWindowList(*st);
-            } else if (id == kIdBrowseBtn && code == BN_CLICKED) {
-                BrowseOutputFile(*st);
-            } else if (id == kIdToggleAdvBtn && code == BN_CLICKED) {
-                ApplyAdvancedPanelVisibility(*st, !st->settings.showAdvanced);
-                SaveAppSettings(st->settings);
-            } else if (id == kIdTrimBtn && code == BN_CLICKED) {
-                ShowQuickTrimWindow(*st);
-            } else if (id == kIdOpenDirBtn && code == BN_CLICKED) {
-                std::wstring dir = ExtractDirectory(GetControlText(st->outputEdit));
-                if (dir.empty()) dir = GetDefaultVideosDir();
-                CreateDirectoryW(dir.c_str(), nullptr);
-                ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-            } else if (id == kIdVideoQualCombo && code == CBN_SELCHANGE) {
-                const int preset = static_cast<int>(SendMessageW(st->videoQualCombo, CB_GETCURSEL, 0, 0));
-                if (preset < 4) {
-                    ApplyVideoQualityPresetToUi(*st, preset);
+                int cRow = -1, cAct = 0;
+                const HitId h = HitTest(*st, dx, dy, cRow, cAct);
+                const HitId prevPressed = st->pressedHit;
+                const int prevClipRow = st->pressedClipRow;
+                const int prevClipAct = st->pressedClipAction;
+                st->pressedHit = HitId::None;
+                st->pressedClipRow = -1;
+                st->pressedClipAction = 0;
+                if (h != HitId::None && h == prevPressed) {
+                    HandleClick(*st, h, -1, 0);
+                } else if (st->activeTab == 1 && cRow >= 0 && cAct != 0 &&
+                           cRow == prevClipRow && cAct == prevClipAct) {
+                    HandleClick(*st, HitId::None, cRow, cAct);
                 } else {
-                    st->settings.videoQualityPreset = 4;
-                    if (!st->settings.showAdvanced) ApplyAdvancedPanelVisibility(*st, true);
+                    RequestRepaint(*st);
                 }
-                SaveAppSettings(st->settings);
-            } else if ((id == kIdAudioQualCombo || id == kIdMicCheck || id == kIdCleanMicCheck) &&
-                       (code == CBN_SELCHANGE || code == BN_CLICKED)) {
-                st->settings = ReadSettingsFromUi(*st);
-                UpdateControlEnabledState(*st, st->engine.IsRecording());
-                SaveAppSettings(st->settings);
-            } else if ((id == kIdFormatCombo || id == kIdCodecCombo) &&
-                       code == CBN_SELCHANGE && !st->engine.IsRecording()) {
-                st->settings = ReadSettingsFromUi(*st);
-                const std::wstring defName = MakeTimestampedPath(
-                    st->settings.outputDir, L"RecBai", SelectedFormat(*st), SelectedCodec(*st));
-                SetWindowTextW(st->outputEdit, defName.c_str());
-                UpdateControlEnabledState(*st, st->engine.IsRecording());
-                SaveAppSettings(st->settings);
-            } else if ((id == kIdResCombo || id == kIdFpsCombo) && code == CBN_SELCHANGE) {
-                st->settings = ReadSettingsFromUi(*st);
-                SaveAppSettings(st->settings);
-            } else if ((id == kIdHkRecBtn || id == kIdHkPauseBtn) && code == BN_CLICKED) {
-                const int target = (id == kIdHkRecBtn) ? 1 : 2;
-                st->listeningHotkey = (st->listeningHotkey == target) ? 0 : target;
-                RegisterConfiguredHotkeys(*st);
-                RefreshButtonLabels(*st, st->engine.IsRecording(), st->engine.IsPaused());
-                if (st->listeningHotkey != 0) {
-                    SetWindowTextW(st->statusLabel, L"Press any key (or Ctrl/Alt/Shift + key)... Esc to cancel.");
-                    SetFocus(hwnd);
-                } else {
-                    SetWindowTextW(st->statusLabel, L"Hotkey unchanged.");
-                }
-            } else if (id == kIdModeCombo && code == CBN_SELCHANGE) {
-                st->settings = ReadSettingsFromUi(*st);
-                PopulateWindowList(*st);
-                UpdateControlEnabledState(*st, st->engine.IsRecording());
-                SaveAppSettings(st->settings);
-            } else if (id == kIdWindowCombo && code == CBN_SELCHANGE) {
-                st->settings = ReadSettingsFromUi(*st);
-                SaveAppSettings(st->settings);
-            } else if (id == kIdAutoStopCombo && code == CBN_SELCHANGE) {
-                st->settings = ReadSettingsFromUi(*st);
-                UpdateControlEnabledState(*st, st->engine.IsRecording());
-                SaveAppSettings(st->settings);
-            } else if ((id == kIdSysDevCombo || id == kIdMicDevCombo) && code == CBN_SELCHANGE) {
-                st->settings = ReadSettingsFromUi(*st);
-                SaveAppSettings(st->settings);
-            } else if ((id == kIdCursorCheck || id == kIdCueCheck ||
-                        id == kIdMinOnRecCheck || id == kIdShowOverlayCheck ||
-                        id == kIdPostRecPopupCheck) &&
-                       code == BN_CLICKED) {
-                st->settings = ReadSettingsFromUi(*st);
-                SaveAppSettings(st->settings);
             }
             return 0;
         }
@@ -3949,31 +4392,23 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         }
         case kWmUpdateStatus: {
             if (st) {
-                if (st->updateBtn) {
-                    EnableWindow(st->updateBtn, !st->engine.IsRecording() && !st->updateBusy.load(std::memory_order_acquire));
-                }
                 if (wParam == 0 && !st->engine.IsRecording()) {
                     std::wstring text;
                     {
                         std::lock_guard<std::mutex> lock(st->updateMutex);
                         text = st->updateBanner;
                     }
-                    SetWindowTextW(st->statusLabel, text.c_str());
+                    st->statusText = text;
                 }
+                RequestRepaint(*st);
             }
             return 0;
         }
         case kWmUpdateProgress: {
             if (st) {
                 const int rawPct = static_cast<int>(static_cast<intptr_t>(wParam));
-                const int nextPct = (rawPct < 0) ? -1 : std::clamp(rawPct, 0, 100);
-                const bool visChanged = (st->updateProgress < 0) != (nextPct < 0);
-                st->updateProgress = nextPct;
-                if (visChanged) {
-                    LayoutControls(*st, st->clientW, st->clientH);
-                }
-                RECT hdrRc{0, 0, st->clientW, S(44, st->dpi)};
-                InvalidateRect(hwnd, &hdrRc, FALSE);
+                st->updateProgress = (rawPct < 0) ? -1 : std::clamp(rawPct, 0, 100);
+                RequestRepaint(*st);
             }
             return 0;
         }
@@ -3989,19 +4424,23 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     st->lastSavedPath = trimmedPath;
                     PlayCueBeepAsync(st->settings.audioCue, 760, 70, true);
                 }
-                SetWindowTextW(st->statusLabel, banner.c_str());
-                UpdateControlEnabledState(*st, st->engine.IsRecording());
+                if (st->activeTab == 1) RefreshClipsList(*st);
+                UpdateStorageFreeText(*st);
+                SetUiStatus(*st, banner);
             }
             return 0;
         }
         case kWmApplyUpdateExit: {
-            if (st && !st->engine.IsRecording()) {
-                PostMessageW(hwnd, WM_CLOSE, 0, 0);
-            }
+            if (st && !st->engine.IsRecording()) PostMessageW(hwnd, WM_CLOSE, 0, 0);
             return 0;
         }
         case WM_TIMER: {
-            if (st && wParam == kStatsTimerId) {
+            if (!st) break;
+            if (wParam == kPreviewTimerId) {
+                TickLivePreview(*st);
+                return 0;
+            }
+            if (wParam == kStatsTimerId) {
                 const auto stats = st->engine.GetStats();
                 if (stats.recording) {
                     const int totalSec = static_cast<int>(stats.elapsedSec);
@@ -4033,21 +4472,17 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 
                     st->sysPeak = std::max(stats.sysAudioLevel, st->sysPeak * 0.72f);
                     st->micPeak = std::max(stats.micAudioLevel, st->micPeak * 0.72f);
-                    InvalidateLiveRegions(hwnd);
+                    RequestRepaint(*st);
                 } else if (st->wasRecording) {
                     KillTimer(hwnd, kStatsTimerId);
                     HideStatusOverlay(*st);
                     st->wasRecording = false;
                     if (!st->activeRecordingPath.empty()) {
-                        if (stats.bytesWritten > 0) {
-                            st->lastSavedPath = st->activeRecordingPath;
-                        }
+                        if (stats.bytesWritten > 0) st->lastSavedPath = st->activeRecordingPath;
                         st->activeRecordingPath.clear();
                     }
                     UpdateTrayIconState(*st, false, false);
-                    if (stats.bytesWritten > 0) {
-                        PlayCueBeepAsync(st->settings.audioCue, 520, 90);
-                    }
+                    if (stats.bytesWritten > 0) PlayCueBeepAsync(st->settings.audioCue, 520, 90);
                     st->sysPeak = 0.0f;
                     st->micPeak = 0.0f;
                     st->timerText = L"IDLE  00:00:00";
@@ -4056,21 +4491,20 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                                   stats.statusText.c_str(),
                                   static_cast<double>(stats.bytesWritten) / (1024.0 * 1024.0),
                                   static_cast<unsigned long long>(stats.videoDrops));
-                    UpdateControlEnabledState(*st, false);
                     st->telemetryText = stopMsg;
-                    SetWindowTextW(st->statusLabel, stopMsg);
-                    const std::wstring nextFile = MakeTimestampedPath(
-                        st->settings.outputDir, L"RecBai", SelectedFormat(*st), SelectedCodec(*st));
-                    SetWindowTextW(st->outputEdit, nextFile.c_str());
-                    InvalidateLiveRegions(hwnd);
+                    st->statusText = stopMsg;
+                    st->outputPathText = MakeTimestampedPath(
+                        st->settings.outputDir, L"RecBai", st->settings.outputFormat, CodecIndexToEnum(st->settings.codec));
+                    UpdateStorageFreeText(*st);
+                    if (st->activeTab == 1) RefreshClipsList(*st);
                     if (st->autoMinimizedForRec) {
                         st->autoMinimizedForRec = false;
                         ShowWindow(hwnd, SW_RESTORE);
                     }
-                    if (stats.bytesWritten > 0) {
-                        QueueOrShowPostRecordReview(*st);
-                    }
+                    RestartLivePreviewIfEnabled(*st);
+                    if (stats.bytesWritten > 0) QueueOrShowPostRecordReview(*st);
                     ApplyPendingUpdateIfAny(*st);
+                    RequestRepaint(*st);
                 }
             }
             return 0;
@@ -4078,19 +4512,26 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case WM_SIZE: {
             if (st) {
                 if (wParam == SIZE_MINIMIZED) {
+                    StopLivePreview(*st);
                     ShowWindow(hwnd, SW_HIDE);
                     return 0;
                 }
                 const int cw = LOWORD(lParam);
                 const int ch = HIWORD(lParam);
                 if (cw > 0 && ch > 0) {
+                    st->clientW = cw;
+                    st->clientH = ch;
                     if (!st->handlingDpiChange) {
-                        const int logical = MulDiv(cw, 96, static_cast<int>(st->dpi > 0 ? st->dpi : 96u));
-                        st->logicalW = std::clamp(logical, kMinClientWidth, 1200);
+                        st->logicalW = std::clamp(static_cast<int>(std::lround(PxToDip(cw, st->dpi))),
+                                                  static_cast<int>(kMinDipWidth), 1440);
+                        st->logicalH = std::clamp(static_cast<int>(std::lround(PxToDip(ch, st->dpi))),
+                                                  static_cast<int>(kMinDipHeight), 960);
                     }
                     st->usesDwmCorners = ApplyWindowRounding(hwnd, cw, ch, st->dpi);
-                    LayoutControls(*st, cw, ch);
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    if (st->renderer.IsReady()) {
+                        st->renderer.Resize(static_cast<uint32_t>(cw), static_cast<uint32_t>(ch), st->dpi);
+                        RequestRepaint(*st);
+                    }
                 }
             }
             return 0;
@@ -4114,16 +4555,15 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             if (lParam == WM_LBUTTONUP || lParam == WM_LBUTTONDBLCLK) {
                 ShowWindow(hwnd, SW_RESTORE);
                 SetForegroundWindow(hwnd);
+                if (st) RestartLivePreviewIfEnabled(*st);
             }
             return 0;
         }
         case WM_CLOSE: {
             if (st) {
                 st->shuttingDown.store(true, std::memory_order_release);
-                if (st->engine.IsRecording()) {
-                    st->engine.Stop();
-                }
-                st->settings = ReadSettingsFromUi(*st);
+                StopLivePreview(*st);
+                if (st->engine.IsRecording()) st->engine.Stop();
                 SaveAppSettings(st->settings);
             }
             DestroyWindow(hwnd);
@@ -4133,6 +4573,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             if (st) {
                 st->shuttingDown.store(true, std::memory_order_release);
                 KillTimer(hwnd, kStatsTimerId);
+                KillTimer(hwnd, kPreviewTimerId);
+                StopLivePreview(*st);
+                st->dropdown.Close();
                 UnregisterHotKey(hwnd, kHotkeyIdRecord);
                 UnregisterHotKey(hwnd, kHotkeyIdPause);
                 UnhookFallbackHotkeys(*st);
@@ -4142,24 +4585,16 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 if (st->whatsNewHwnd && IsWindow(st->whatsNewHwnd)) DestroyWindow(st->whatsNewHwnd);
                 if (st->overlayHwnd && IsWindow(st->overlayHwnd)) DestroyWindow(st->overlayHwnd);
                 if (st->trimHwnd && IsWindow(st->trimHwnd)) DestroyWindow(st->trimHwnd);
+                st->renderer.Shutdown();
                 if (st->font) DeleteObject(st->font);
                 if (st->boldFont) DeleteObject(st->boldFont);
                 if (st->brandFont) DeleteObject(st->brandFont);
-                if (st->timerFont) DeleteObject(st->timerFont);
                 if (st->smallFont) DeleteObject(st->smallFont);
                 if (st->overlayFont) DeleteObject(st->overlayFont);
                 if (st->logoIcon) DestroyIcon(st->logoIcon);
                 if (st->logoIconLarge) DestroyIcon(st->logoIconLarge);
                 if (st->trayIconRec) DestroyIcon(st->trayIconRec);
                 if (st->trayIconPause) DestroyIcon(st->trayIconPause);
-                if (st->backDc) {
-                    if (st->backOldBmp) SelectObject(st->backDc, st->backOldBmp);
-                    if (st->backBmp) DeleteObject(st->backBmp);
-                    DeleteDC(st->backDc);
-                    st->backDc = nullptr;
-                    st->backBmp = nullptr;
-                    st->backOldBmp = nullptr;
-                }
                 if (st->bgBrush) DeleteObject(st->bgBrush);
                 if (st->cardBrush) DeleteObject(st->cardBrush);
                 if (st->surfaceBrush) DeleteObject(st->surfaceBrush);
@@ -4191,9 +4626,7 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow, bool startMinimized) {
     if (!wc.hIcon) wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
     wc.hIconSm = wc.hIcon;
 
-    if (!RegisterClassExW(&wc)) {
-        return 1;
-    }
+    if (!RegisterClassExW(&wc)) return 1;
 
     UiState state{};
     constexpr DWORD style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
@@ -4201,17 +4634,16 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow, bool startMinimized) {
     HWND hwnd = CreateWindowExW(
         0, kClassName, title.c_str(),
         style, CW_USEDEFAULT, CW_USEDEFAULT,
-        kMinClientWidth, kSimpleHeight,
+        920, 612,
         nullptr, nullptr, hInstance, &state);
-    if (!hwnd) {
-        return 1;
-    }
+    if (!hwnd) return 1;
 
     if (startMinimized) {
         ShowWindow(hwnd, SW_HIDE);
     } else {
         ShowWindow(hwnd, nCmdShow);
         UpdateWindow(hwnd);
+        RestartLivePreviewIfEnabled(state);
         const std::wstring curVer = Utf8ToWide(kAppVersion);
         if (state.settings.lastSeenVersion != curVer) {
             state.settings.lastSeenVersion = curVer;
@@ -4227,13 +4659,10 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow, bool startMinimized) {
             if (vk == VK_ESCAPE) {
                 state.listeningHotkey = 0;
                 RegisterConfiguredHotkeys(state);
-                RefreshButtonLabels(state, state.engine.IsRecording(), state.engine.IsPaused());
-                SetWindowTextW(state.statusLabel, L"Hotkey capture cancelled.");
+                SetUiStatus(state, L"Hotkey capture cancelled.");
                 continue;
             }
-            if (IsModifierVk(vk)) {
-                continue;
-            }
+            if (IsModifierVk(vk)) continue;
             if (vk >= 0x08u && vk <= 0xFEu) {
                 UINT mod = 0;
                 if (GetKeyState(VK_CONTROL) & 0x8000) mod |= MOD_CONTROL;
@@ -4251,15 +4680,15 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow, bool startMinimized) {
                 SaveAppSettings(state.settings);
                 const bool hkOk = RegisterConfiguredHotkeys(state);
                 UpdateTrayTooltip(state);
-                RefreshButtonLabels(state, state.engine.IsRecording(), state.engine.IsPaused());
+                RefreshIdleTelemetry(state);
                 const std::wstring keyName = FormatHotkey(mod, vk);
                 if (state.settings.hotkeyRecord == state.settings.hotkeyPause &&
                     state.settings.hotkeyRecordMod == state.settings.hotkeyPauseMod) {
-                    SetWindowTextW(state.statusLabel, (L"Hotkey set to " + keyName + L" (matches other key \u2014 pick a unique key).").c_str());
+                    SetUiStatus(state, L"Hotkey set to " + keyName + L" (matches other key \u2014 pick a unique key).");
                 } else if (!hkOk) {
-                    SetWindowTextW(state.statusLabel, (L"Hotkey " + keyName + L" may be in use by another app.").c_str());
+                    SetUiStatus(state, L"Hotkey " + keyName + L" may be in use by another app.");
                 } else {
-                    SetWindowTextW(state.statusLabel, (L"Hotkey set to " + keyName + L".").c_str());
+                    SetUiStatus(state, L"Hotkey set to " + keyName + L".");
                 }
                 continue;
             }
@@ -4272,10 +4701,11 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow, bool startMinimized) {
                 break;
             }
         }
-        if (!IsDialogMessageW(dialogTarget, &msg)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+        if (dialogTarget != hwnd && IsDialogMessageW(dialogTarget, &msg)) {
+            continue;
         }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
     }
 
     state.shuttingDown.store(true, std::memory_order_release);

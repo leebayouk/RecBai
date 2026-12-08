@@ -64,12 +64,10 @@ AppSettings LoadAppSettings() {
     s.resolution = std::clamp<int>(GetPrivateProfileIntW(kSec, L"Resolution", s.resolution, ini.c_str()), 0, 4);
     s.fpsIndex = std::clamp<int>(GetPrivateProfileIntW(kSec, L"FpsIndex", s.fpsIndex, ini.c_str()), 0, 7);
     if (settingsVer > 0 && settingsVer < 4) {
-        // Migrate pre-v1.0.22 INI (old 1=60fps -> 2=60fps, old 2=120fps -> 5=120fps; old 2=720p -> 3=720p).
         if (s.fpsIndex == 1) s.fpsIndex = 2;
         else if (s.fpsIndex == 2) s.fpsIndex = 5;
         if (s.resolution >= 2) s.resolution = std::min(4, s.resolution + 1);
     } else if (settingsVer == 4 && s.fpsIndex == 3) {
-        // Migrate v1.0.22 120fps (index 3) -> v1.0.23 120fps (index 5).
         s.fpsIndex = 5;
     }
     s.rateControl = std::clamp<int>(GetPrivateProfileIntW(kSec, L"RateControl", s.rateControl, ini.c_str()), 0, 1);
@@ -91,16 +89,15 @@ AppSettings LoadAppSettings() {
     s.showOverlay = GetPrivateProfileIntW(kSec, L"ShowOverlay", 1, ini.c_str()) != 0;
     s.minimizeOnRecord = GetPrivateProfileIntW(kSec, L"MinimizeOnRecord", 0, ini.c_str()) != 0;
     s.postRecordPopup = GetPrivateProfileIntW(kSec, L"PostRecordPopup", 0, ini.c_str()) != 0;
+    s.livePreview = GetPrivateProfileIntW(kSec, L"LivePreview", 0, ini.c_str()) != 0;
 
     s.autoStopMode = std::clamp<int>(GetPrivateProfileIntW(kSec, L"AutoStopMode", 0, ini.c_str()), 0, 9);
-
 
     s.hotkeyRecord = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyRecord", VK_F11, ini.c_str()), 0x08u, 0xFEu);
     s.hotkeyRecordMod = static_cast<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyRecordMod", 0, ini.c_str())) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT);
     s.hotkeyPause = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyPause", VK_F12, ini.c_str()), 0x08u, 0xFEu);
     s.hotkeyPauseMod = static_cast<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyPauseMod", 0, ini.c_str())) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT);
     if (settingsVer > 0 && settingsVer < 6) {
-        // Migrate pre-v1.0.27 default hotkeys to F11 (Record) and F12 (Pause) once.
         s.hotkeyRecord = VK_F11;
         s.hotkeyRecordMod = 0;
         s.hotkeyPause = VK_F12;
@@ -115,7 +112,13 @@ AppSettings LoadAppSettings() {
     s.micAudioDeviceId = devBuf;
 
     s.preferredGpuIndex = static_cast<int>(GetPrivateProfileIntW(kSec, L"PreferredGpuIndex", -1, ini.c_str()));
-    s.windowWidth = std::clamp<int>(GetPrivateProfileIntW(kSec, L"WindowWidth", 528, ini.c_str()), 520, 1200);
+    if (settingsVer > 0 && settingsVer < 7) {
+        s.windowWidth = 920;
+        s.windowHeight = 612;
+    } else {
+        s.windowWidth = std::clamp<int>(GetPrivateProfileIntW(kSec, L"WindowWidth", 920, ini.c_str()), 840, 1440);
+        s.windowHeight = std::clamp<int>(GetPrivateProfileIntW(kSec, L"WindowHeight", 612, ini.c_str()), 584, 960);
+    }
 
     wchar_t dirBuf[MAX_PATH]{};
     GetPrivateProfileStringW(kSec, L"OutputDir", L"", dirBuf, MAX_PATH, ini.c_str());
@@ -134,7 +137,7 @@ void SaveAppSettings(const AppSettings& s) {
     const std::wstring ini = GetIniPath();
     constexpr wchar_t kSec[] = L"RecBai";
 
-    WriteInt(kSec, L"SettingsVersion", 6, ini);
+    WriteInt(kSec, L"SettingsVersion", 7, ini);
     WriteInt(kSec, L"CaptureMode", s.captureMode, ini);
     WriteInt(kSec, L"MonitorIndex", s.monitorIndex, ini);
     WriteInt(kSec, L"OutputFormat", s.outputFormat, ini);
@@ -160,9 +163,9 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"ShowOverlay", s.showOverlay ? 1 : 0, ini);
     WriteInt(kSec, L"MinimizeOnRecord", s.minimizeOnRecord ? 1 : 0, ini);
     WriteInt(kSec, L"PostRecordPopup", s.postRecordPopup ? 1 : 0, ini);
+    WriteInt(kSec, L"LivePreview", s.livePreview ? 1 : 0, ini);
 
     WriteInt(kSec, L"AutoStopMode", s.autoStopMode, ini);
-
 
     WriteInt(kSec, L"HotkeyRecord", static_cast<int>(s.hotkeyRecord), ini);
     WriteInt(kSec, L"HotkeyRecordMod", static_cast<int>(s.hotkeyRecordMod), ini);
@@ -173,6 +176,7 @@ void SaveAppSettings(const AppSettings& s) {
     WritePrivateProfileStringW(kSec, L"MicAudioDeviceId", s.micAudioDeviceId.c_str(), ini.c_str());
     WriteInt(kSec, L"PreferredGpuIndex", s.preferredGpuIndex, ini);
     WriteInt(kSec, L"WindowWidth", s.windowWidth, ini);
+    WriteInt(kSec, L"WindowHeight", s.windowHeight, ini);
     WritePrivateProfileStringW(kSec, L"OutputDir", s.outputDir.c_str(), ini.c_str());
     WritePrivateProfileStringW(kSec, L"LastSeenVersion", s.lastSeenVersion.c_str(), ini.c_str());
 }
