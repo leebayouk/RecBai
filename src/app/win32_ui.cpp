@@ -46,7 +46,7 @@ constexpr int kHotkeyIdPause = 1002;
 
 constexpr int kMinClientWidth = 520;
 constexpr int kSimpleHeight = 412;
-constexpr int kAdvancedHeight = 682;
+constexpr int kAdvancedHeight = 652;
 constexpr int kResizeBorder = 6;
 constexpr int kWindowRadius = 18;
 
@@ -95,7 +95,6 @@ enum ControlId : int {
     kIdRecordBtn = 114,
     kIdPauseBtn = 115,
     kIdTrimBtn = 149,
-    kIdCopyClipBtn = 140,
     kIdOpenDirBtn = 116,
     kIdToggleAdvBtn = 117,
     kIdStatusLabel = 118,
@@ -110,8 +109,6 @@ enum ControlId : int {
     kIdMinOnRecCheck = 128,
     kIdAutoStopCombo = 130,
     kIdShowOverlayCheck = 148,
-    kIdAutoProfilesCheck = 150,
-    kIdSaveProfileBtn = 151,
     kIdPostRecPopupCheck = 152,
     kIdSysDevCombo = 143,
     kIdMicDevCombo = 144,
@@ -227,7 +224,6 @@ struct UiState {
     HWND recordBtn = nullptr;
     HWND pauseBtn = nullptr;
     HWND trimBtn = nullptr;
-    HWND copyClipBtn = nullptr;
     HWND openDirBtn = nullptr;
     HWND toggleAdvBtn = nullptr;
     HWND statusLabel = nullptr;
@@ -244,8 +240,6 @@ struct UiState {
     HWND minOnRecCheck = nullptr;
     HWND autoStopCombo = nullptr;
     HWND showOverlayCheck = nullptr;
-    HWND autoProfilesCheck = nullptr;
-    HWND saveProfileBtn = nullptr;
     HWND postRecPopupCheck = nullptr;
     HWND sysDevCombo = nullptr;
     HWND micDevCombo = nullptr;
@@ -270,7 +264,6 @@ struct UiState {
     bool pendingPostRecordReview = false;
     std::wstring activeRecordingPath;
     std::wstring lastSavedPath;
-    std::wstring lastTargetExe;
 
     AppSettings settings{};
     std::vector<WindowInfo> windows;
@@ -569,7 +562,7 @@ LRESULT CALLBACK AboutWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 L"\u2022 Direct GPU Encoding \u2014 Async NVENC ring (Direct + Optimus Cross-GPU), AMD AMF (8-surface pool), and Intel QSV/MFT for HEVC/H.264/AV1.\n"
                 L"\u2022 Multi-Monitor & Overlay \u2014 Display picker, 30\u2013165 FPS pacing, pure-GPU cursor compositing, and compact capture-excluded status badge.\n"
                 L"\u2022 Low-Latency Audio Mixer \u2014 10 ms WASAPI hardware-QPC loopback + Clean Mic mixer with noise gate, auto-leveler, and live VU meters.\n"
-                L"\u2022 Quick-Trim, Auto-Profiles & Hotkeys \u2014 Per-game auto-profiles, lossless FFmpeg stream-copy trim, active-game filenames, +faststart MP4/MKV, and F11/F12 hotkeys.",
+                L"\u2022 Review & Trim, Auto-Naming & Hotkeys \u2014 Frame-scrubbing Review & Trim, lossless FFmpeg stream-copy trim, active-game filenames, +faststart MP4/MKV, and F11/F12 hotkeys.",
                 -1, &hBody, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
 
             // Footer note aligned dead-center with the What's New & Close buttons
@@ -983,7 +976,6 @@ void ShowOrUpdateStatusOverlay(UiState& st, const std::wstring& text, COLORREF d
 }
 
 LRESULT HandleSliderCustomDraw(LPNMCUSTOMDRAW cd, HWND slider, COLORREF accent);
-bool CopyFileToClipboard(HWND hwnd, const std::wstring& filePath);
 void UpdateControlEnabledState(UiState& st, bool recording);
 void PlayCueBeepAsync(bool enabled, DWORD freqHz, DWORD durationMs, bool doubleBeep, DWORD delayMs);
 
@@ -998,7 +990,6 @@ constexpr int kIdTrimEndEdit = 304;
 constexpr int kIdTrimInfoLbl = 305;
 constexpr int kIdTrimSaveBtn = 306;
 constexpr int kIdTrimCancelBtn = 307;
-constexpr int kIdTrimCopyBtn = 309;
 constexpr int kIdTrimDeleteBtn = 310;
 
 std::wstring FormatSecondsTenth(double sec) {
@@ -1282,10 +1273,6 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                                           WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
                                           d(18), ch - d(46), d(74), d(30), hwnd,
                                           reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTrimDeleteBtn)), hInst, nullptr);
-            HWND copyBtn = CreateWindowExW(0, L"BUTTON", L"Copy",
-                                           WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
-                                           d(98), ch - d(46), d(70), d(30), hwnd,
-                                           reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTrimCopyBtn)), hInst, nullptr);
             HWND saveBtn = CreateWindowExW(0, L"BUTTON", L"Save",
                                            WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
                                            cw - d(194), ch - d(46), d(92), d(30), hwnd,
@@ -1302,7 +1289,7 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             setF(lStart, fNorm); setF(sEdit, fNorm);
             setF(lEnd, fNorm); setF(eEdit, fNorm);
             setF(infoLbl, fSmall);
-            setF(delBtn, fNorm); setF(copyBtn, fNorm);
+            setF(delBtn, fNorm);
             setF(saveBtn, fNorm); setF(cancelBtn, fNorm);
 
             if (st) {
@@ -1415,14 +1402,6 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                 DestroyWindow(hwnd);
                 return 0;
             }
-            if (id == kIdTrimCopyBtn && code == BN_CLICKED) {
-                if (CopyFileToClipboard(hwnd, st->trimSourcePath)) {
-                    SetWindowTextW(GetDlgItem(hwnd, kIdTrimInfoLbl), L"Copied video to clipboard! Press Ctrl+V to paste.");
-                } else {
-                    SetWindowTextW(GetDlgItem(hwnd, kIdTrimInfoLbl), L"Could not copy video file.");
-                }
-                return 0;
-            }
             if (id == kIdTrimDeleteBtn && code == BN_CLICKED) {
                 const std::wstring delPath = st->trimSourcePath;
                 StopTrimPreviewWorker(*st);
@@ -1524,7 +1503,7 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                         std::lock_guard<std::mutex> lock(st->trimMutex);
                         if (ok) {
                             wchar_t msgBuf[256]{};
-                            std::swprintf(msgBuf, 256, L"Saved trimmed video! (%.2f MB) \u2014 Click Copy to paste.",
+                            std::swprintf(msgBuf, 256, L"Saved trimmed video! (%.2f MB)",
                                           static_cast<double>(bytes) / (1024.0 * 1024.0));
                             st->trimResultBanner = msgBuf;
                             st->trimResultPath = destW;
@@ -1822,30 +1801,6 @@ std::wstring ExtractWindowPrefix(HWND targetHwnd) {
         CloseHandle(hProc);
     }
     return L"RecBai";
-}
-
-std::wstring ExtractWindowExeName(HWND targetHwnd) {
-    if (!targetHwnd || !IsWindow(targetHwnd) ||
-        targetHwnd == GetDesktopWindow() || targetHwnd == GetShellWindow()) {
-        return {};
-    }
-    DWORD pid = 0;
-    GetWindowThreadProcessId(targetHwnd, &pid);
-    if (pid == 0 || pid == GetCurrentProcessId()) {
-        return {};
-    }
-    HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!hProc) return {};
-    wchar_t exeBuf[MAX_PATH]{};
-    DWORD sz = MAX_PATH;
-    std::wstring result;
-    if (QueryFullProcessImageNameW(hProc, 0, exeBuf, &sz)) {
-        std::wstring p(exeBuf);
-        const size_t slash = p.find_last_of(L"\\/");
-        result = (slash != std::wstring::npos) ? p.substr(slash + 1) : p;
-    }
-    CloseHandle(hProc);
-    return result;
 }
 
 std::vector<uint8_t> BuildSineChimeWav(DWORD freqHz, DWORD durationMs) {
@@ -2249,16 +2204,13 @@ void LayoutControls(UiState& st, int cw, int ch) {
     // Primary Action Bar
     const int advBtnW = d(66);
     const int dirBtnW = d(58);
-    const int copyBtnW = d(52);
-    const int trimBtnW = d(50);
-    const int pauseBtnW = d(88);
+    const int trimBtnW = d(54);
+    const int pauseBtnW = d(92);
     const int gap = d(6);
     int rx = cw - d(16) - advBtnW;
     move(st.toggleAdvBtn, rx, d(334), advBtnW, d(38));
     rx -= (dirBtnW + gap);
     move(st.openDirBtn, rx, d(334), dirBtnW, d(38));
-    rx -= (copyBtnW + gap);
-    move(st.copyClipBtn, rx, d(334), copyBtnW, d(38));
     rx -= (trimBtnW + gap);
     move(st.trimBtn, rx, d(334), trimBtnW, d(38));
     rx -= (pauseBtnW + gap);
@@ -2306,30 +2258,25 @@ void LayoutControls(UiState& st, int cw, int ch) {
     move(st.minOnRecCheck, cx, d(478), c3W, d(22)); cx += c3W + extraGap;
     move(st.showOverlayCheck, cx, d(478), std::max(c4W, innerRight - cx), d(22));
 
-    // Row 4: Per-Game Auto-Profiles
-    const int saveProfW = d(140);
-    move(st.autoProfilesCheck, d(28), d(508), std::max(d(180), innerRight - saveProfW - d(10) - d(28)), d(22));
-    move(st.saveProfileBtn, innerRight - saveProfW, d(506), saveProfW, d(26));
+    // Row 4: Post-Recording Review & Trim Popup Toggle
+    move(st.postRecPopupCheck, d(28), d(508), innerRight - d(28), d(22));
 
-    // Row 5: Post-Recording Review & Trim Popup Toggle
-    move(st.postRecPopupCheck, d(28), d(538), innerRight - d(28), d(22));
+    // Row 5: Audio devices
+    move(st.outputDevLabel, d(28), d(538), d(50), d(24));
+    move(st.sysDevCombo, d(82), d(538), std::max(d(100), midX - d(10) - d(82)), d(200));
+    move(st.micDevLabel, midX + d(6), d(538), d(34), d(24));
+    move(st.micDevCombo, midX + d(44), d(538), std::max(d(100), innerRight - (midX + d(44))), d(200));
 
-    // Row 6: Audio devices
-    move(st.outputDevLabel, d(28), d(568), d(50), d(24));
-    move(st.sysDevCombo, d(82), d(568), std::max(d(100), midX - d(10) - d(82)), d(200));
-    move(st.micDevLabel, midX + d(6), d(568), d(34), d(24));
-    move(st.micDevCombo, midX + d(44), d(568), std::max(d(100), innerRight - (midX + d(44))), d(200));
+    // Row 6: Hotkeys
+    move(st.hkRecLabel, d(28), d(572), d(60), d(24));
+    move(st.hkRecBtn, d(92), d(571), std::max(d(100), midX - d(14) - d(92)), d(26));
+    move(st.hkPauseLabel, midX + d(6), d(572), d(72), d(24));
+    move(st.hkPauseBtn, midX + d(82), d(571), std::max(d(100), innerRight - (midX + d(82))), d(26));
 
-    // Row 7: Hotkeys
-    move(st.hkRecLabel, d(28), d(602), d(60), d(24));
-    move(st.hkRecBtn, d(92), d(601), std::max(d(100), midX - d(14) - d(92)), d(26));
-    move(st.hkPauseLabel, midX + d(6), d(602), d(72), d(24));
-    move(st.hkPauseBtn, midX + d(82), d(601), std::max(d(100), innerRight - (midX + d(82))), d(26));
-
-    // Row 8: Save To
-    move(st.saveToLabel, d(28), d(636), d(56), d(24));
-    move(st.browseBtn, innerRight - d(68), d(636), d(68), d(24));
-    move(st.outputEdit, d(88), d(636), std::max(d(140), (innerRight - d(74)) - d(88)), d(24));
+    // Row 7: Save To
+    move(st.saveToLabel, d(28), d(606), d(56), d(24));
+    move(st.browseBtn, innerRight - d(68), d(606), d(68), d(24));
+    move(st.outputEdit, d(88), d(606), std::max(d(140), (innerRight - d(74)) - d(88)), d(24));
 
     if (hdwp) {
         EndDeferWindowPos(hdwp);
@@ -2392,7 +2339,6 @@ AppSettings ReadSettingsFromUi(const UiState& st) {
     s.captureCursor = (SendMessageW(st.cursorCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
     s.audioCue = (SendMessageW(st.cueCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
     s.minimizeOnRecord = (SendMessageW(st.minOnRecCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    s.autoProfiles = (SendMessageW(st.autoProfilesCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
     s.postRecordPopup = (SendMessageW(st.postRecPopupCheck, BM_GETCHECK, 0, 0) == BST_CHECKED);
     s.autoStopMode = static_cast<int>(SendMessageW(st.autoStopCombo, CB_GETCURSEL, 0, 0));
 
@@ -2561,8 +2507,6 @@ void UpdateControlEnabledState(UiState& st, bool recording) {
     EnableWindow(st.cursorCheck, !recording);
     EnableWindow(st.cueCheck, !recording);
     EnableWindow(st.minOnRecCheck, !recording);
-    EnableWindow(st.autoProfilesCheck, !recording);
-    EnableWindow(st.saveProfileBtn, !recording);
     EnableWindow(st.postRecPopupCheck, !recording);
     EnableWindow(st.sysDevCombo, !recording && sysAudioOn);
     EnableWindow(st.micDevCombo, !recording && micOn);
@@ -2573,7 +2517,6 @@ void UpdateControlEnabledState(UiState& st, bool recording) {
 
     EnableWindow(st.pauseBtn, recording);
     EnableWindow(st.trimBtn, !recording && !st.lastSavedPath.empty() && !st.trimBusy.load(std::memory_order_acquire));
-    EnableWindow(st.copyClipBtn, !recording && !st.lastSavedPath.empty());
 
     RefreshButtonLabels(st, recording, st.engine.IsPaused());
 }
@@ -2760,39 +2703,6 @@ void PopulateWindowList(UiState& st) {
 
 void UpdateTrayIconState(UiState& st, bool recording, bool paused);
 
-bool CopyFileToClipboard(HWND hwnd, const std::wstring& filePath) {
-    if (filePath.empty()) return false;
-    if (GetFileAttributesW(filePath.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
-    const size_t bytes = sizeof(DROPFILES) + (filePath.size() + 2) * sizeof(wchar_t);
-    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
-    if (!hMem) return false;
-    auto* df = static_cast<DROPFILES*>(GlobalLock(hMem));
-    if (!df) {
-        GlobalFree(hMem);
-        return false;
-    }
-    df->pFiles = sizeof(DROPFILES);
-    df->fWide = TRUE;
-    auto* dst = reinterpret_cast<wchar_t*>(reinterpret_cast<uint8_t*>(df) + sizeof(DROPFILES));
-    std::memcpy(dst, filePath.c_str(), filePath.size() * sizeof(wchar_t));
-    dst[filePath.size()] = L'\0';
-    dst[filePath.size() + 1] = L'\0';
-    GlobalUnlock(hMem);
-
-    if (!OpenClipboard(hwnd)) {
-        GlobalFree(hMem);
-        return false;
-    }
-    EmptyClipboard();
-    if (!SetClipboardData(CF_HDROP, hMem)) {
-        GlobalFree(hMem);
-        CloseClipboard();
-        return false;
-    }
-    CloseClipboard();
-    return true;
-}
-
 void ToggleRecording(UiState& st) {
     if (st.listeningHotkey != 0) {
         st.listeningHotkey = 0;
@@ -2894,57 +2804,27 @@ void ToggleRecording(UiState& st) {
         }
     }
 
-    HWND profileHwnd = (cfg.mode == CaptureMode::Window && cfg.targetWindow)
-                           ? cfg.targetWindow
-                           : ((cfg.mode == CaptureMode::Game) ? GetForegroundWindow() : nullptr);
-    const std::wstring targetExe = ExtractWindowExeName(profileHwnd);
-    if (!targetExe.empty()) {
-        st.lastTargetExe = targetExe;
-    }
-
-    int effCodec = st.settings.codec;
-    int effRes = st.settings.resolution;
-    int effFpsIdx = st.settings.fpsIndex;
-    int effQualPct = st.settings.qualityPercent;
-    int effAutoStop = st.settings.autoStopMode;
-    std::wstring appliedProfileExe;
-    if (st.settings.autoProfiles && !targetExe.empty()) {
-        GameProfile gp{};
-        if (LoadGameProfile(targetExe, gp)) {
-            effCodec = gp.codec;
-            effRes = gp.resolution;
-            effFpsIdx = gp.fpsIndex;
-            effQualPct = gp.qualityPercent;
-            effAutoStop = gp.autoStopMode;
-            appliedProfileExe = targetExe;
-            LogLine("INFO", "Auto-Profile applied for %ls (codec=%d, res=%d, fpsIdx=%d, qual=%d%%, autoStop=%d).",
-                    targetExe.c_str(), effCodec, effRes, effFpsIdx, effQualPct, effAutoStop);
-        }
-    }
-
     cfg.encodeAdapterIndex = st.settings.preferredGpuIndex;
-    cfg.codec = (effCodec == 1) ? VideoCodec::H264
-              : (effCodec == 2) ? VideoCodec::AV1
-                                : VideoCodec::HEVC;
-    if (effRes == 1) {
+    cfg.codec = SelectedCodec(st);
+    if (st.settings.resolution == 1) {
         cfg.outWidth = 1920; cfg.outHeight = 1080;
-    } else if (effRes == 2) {
+    } else if (st.settings.resolution == 2) {
         cfg.outWidth = 1600; cfg.outHeight = 900;
-    } else if (effRes == 3) {
+    } else if (st.settings.resolution == 3) {
         cfg.outWidth = 1280; cfg.outHeight = 720;
-    } else if (effRes == 4) {
+    } else if (st.settings.resolution == 4) {
         cfg.outWidth = 854;  cfg.outHeight = 480;
     }
 
-    cfg.fps = (effFpsIdx == 0) ? 30u
-            : (effFpsIdx == 1) ? 48u
-            : (effFpsIdx == 3) ? 75u
-            : (effFpsIdx == 4) ? 90u
-            : (effFpsIdx == 5) ? 120u
-            : (effFpsIdx == 6) ? 144u
-            : (effFpsIdx == 7) ? 165u : 60u;
+    cfg.fps = (st.settings.fpsIndex == 0) ? 30u
+            : (st.settings.fpsIndex == 1) ? 48u
+            : (st.settings.fpsIndex == 3) ? 75u
+            : (st.settings.fpsIndex == 4) ? 90u
+            : (st.settings.fpsIndex == 5) ? 120u
+            : (st.settings.fpsIndex == 6) ? 144u
+            : (st.settings.fpsIndex == 7) ? 165u : 60u;
     cfg.rateControl = RateControlMode::CQP;
-    cfg.qp = QualityPercentToQp(effQualPct);
+    cfg.qp = QualityPercentToQp(st.settings.qualityPercent);
     cfg.bitrateKbps = 15000;
 
     std::wstring outW = GetControlText(st.outputEdit);
@@ -2974,7 +2854,7 @@ void ToggleRecording(UiState& st) {
     cfg.captureCursor = st.settings.captureCursor;
     cfg.autoStopSeconds = 0;
     cfg.autoStopBytes = 0;
-    switch (effAutoStop) {
+    switch (st.settings.autoStopMode) {
         case 1: cfg.autoStopSeconds = 30u; break;
         case 2: cfg.autoStopSeconds = 60u; break;
         case 3: cfg.autoStopSeconds = 90u; break;
@@ -3006,12 +2886,7 @@ void ToggleRecording(UiState& st) {
         UpdateControlEnabledState(st, true);
         st.timerText = L"\u25CF REC  00:00:00";
         st.telemetryText = L"Starting capture...";
-        if (!appliedProfileExe.empty()) {
-            const std::wstring pMsg = L"Recording (Auto-Profile: " + appliedProfileExe + L")...";
-            SetWindowTextW(st.statusLabel, pMsg.c_str());
-        } else {
-            SetWindowTextW(st.statusLabel, L"Recording in progress...");
-        }
+        SetWindowTextW(st.statusLabel, L"Recording in progress...");
         ShowOrUpdateStatusOverlay(st, L"REC 00:00", kColAccentRed);
         InvalidateLiveRegions(st.hwnd);
 
@@ -3345,8 +3220,7 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis, const UiState& st) {
     }
 
     const bool insideCard = (dis->CtlID == kIdRefreshBtn || dis->CtlID == kIdBrowseBtn ||
-                             dis->CtlID == kIdHkRecBtn || dis->CtlID == kIdHkPauseBtn ||
-                             dis->CtlID == kIdSaveProfileBtn);
+                             dis->CtlID == kIdHkRecBtn || dis->CtlID == kIdHkPauseBtn);
     FillRect(hdc, &rc, insideCard ? st.cardBrush : st.bgBrush);
     const int radius = S((dis->CtlID == kIdGpuPillBtn) ? 12 : 8, st.dpi);
     DrawRoundedRect(hdc, rc, radius, fill, border);
@@ -3542,7 +3416,6 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     st.recordBtn = makeOwnerButton(L"\u25CF Start Recording (F11)", 16, 334, 164, 38, kIdRecordBtn);
     st.pauseBtn = makeOwnerButton(L"Pause (F12)", 186, 334, 92, 38, kIdPauseBtn);
     st.trimBtn = makeOwnerButton(L"Trim", 260, 334, 50, 38, kIdTrimBtn);
-    st.copyClipBtn = makeOwnerButton(L"Copy", 316, 334, 52, 38, kIdCopyClipBtn);
     st.openDirBtn = makeOwnerButton(L"Videos", 374, 334, 58, 38, kIdOpenDirBtn);
     st.toggleAdvBtn = makeOwnerButton(L"More \u25BE", 438, 334, 66, 38, kIdToggleAdvBtn);
 
@@ -3600,9 +3473,6 @@ void CreateChildControls(UiState& st, HINSTANCE hInst) {
     st.cueCheck = makeCheck(L"Beep", 102, 478, 58, 22, kIdCueCheck, st.settings.audioCue, true);
     st.minOnRecCheck = makeCheck(L"Hide on Record", 168, 478, 122, 22, kIdMinOnRecCheck, st.settings.minimizeOnRecord, true);
     st.showOverlayCheck = makeCheck(L"In-Game Status Overlay", 298, 478, 172, 22, kIdShowOverlayCheck, st.settings.showOverlay, true);
-
-    st.autoProfilesCheck = makeCheck(L"Per-Game Auto-Profiles", 28, 508, 200, 22, kIdAutoProfilesCheck, st.settings.autoProfiles, true);
-    st.saveProfileBtn = makeOwnerButton(L"Save Game Profile", 338, 506, 140, 26, kIdSaveProfileBtn, true);
 
     st.postRecPopupCheck = makeCheck(L"Review & Trim Popup After Recording", 28, 538, 280, 22, kIdPostRecPopupCheck, st.settings.postRecordPopup, true);
 
@@ -3939,44 +3809,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 SaveAppSettings(st->settings);
             } else if (id == kIdTrimBtn && code == BN_CLICKED) {
                 ShowQuickTrimWindow(*st);
-            } else if (id == kIdCopyClipBtn && code == BN_CLICKED) {
-                if (CopyFileToClipboard(hwnd, st->lastSavedPath)) {
-                    SetWindowTextW(st->statusLabel, L"Video copied! Press Ctrl+V in Discord or Explorer to paste.");
-                } else {
-                    SetWindowTextW(st->statusLabel, L"No saved video available to copy.");
-                }
             } else if (id == kIdOpenDirBtn && code == BN_CLICKED) {
                 std::wstring dir = ExtractDirectory(GetControlText(st->outputEdit));
                 if (dir.empty()) dir = GetDefaultVideosDir();
                 CreateDirectoryW(dir.c_str(), nullptr);
                 ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-            } else if (id == kIdSaveProfileBtn && code == BN_CLICKED) {
-                st->settings = ReadSettingsFromUi(*st);
-                std::wstring targetExe;
-                if (st->settings.captureMode == 2) {
-                    const LRESULT sel = SendMessageW(st->windowCombo, CB_GETCURSEL, 0, 0);
-                    if (sel >= 0) {
-                        HWND wHwnd = reinterpret_cast<HWND>(
-                            SendMessageW(st->windowCombo, CB_GETITEMDATA, static_cast<WPARAM>(sel), 0));
-                        targetExe = ExtractWindowExeName(wHwnd);
-                    }
-                }
-                if (targetExe.empty()) {
-                    targetExe = st->lastTargetExe;
-                }
-                if (targetExe.empty()) {
-                    SetWindowTextW(st->statusLabel, L"Select a game in Specific Window or record a game once to save its profile.");
-                } else {
-                    GameProfile gp{};
-                    gp.codec = st->settings.codec;
-                    gp.resolution = st->settings.resolution;
-                    gp.fpsIndex = st->settings.fpsIndex;
-                    gp.qualityPercent = st->settings.qualityPercent;
-                    gp.autoStopMode = st->settings.autoStopMode;
-                    SaveGameProfile(targetExe, gp);
-                    const std::wstring profMsg = L"Saved Auto-Profile for " + targetExe + L" in recbai.ini.";
-                    SetWindowTextW(st->statusLabel, profMsg.c_str());
-                }
             } else if (id == kIdVideoQualCombo && code == CBN_SELCHANGE) {
                 const int preset = static_cast<int>(SendMessageW(st->videoQualCombo, CB_GETCURSEL, 0, 0));
                 if (preset < 4) {
@@ -4030,7 +3867,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 SaveAppSettings(st->settings);
             } else if ((id == kIdCursorCheck || id == kIdCueCheck ||
                         id == kIdMinOnRecCheck || id == kIdShowOverlayCheck ||
-                        id == kIdAutoProfilesCheck || id == kIdPostRecPopupCheck) &&
+                        id == kIdPostRecPopupCheck) &&
                        code == BN_CLICKED) {
                 st->settings = ReadSettingsFromUi(*st);
                 SaveAppSettings(st->settings);

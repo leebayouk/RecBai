@@ -31,7 +31,6 @@ struct AppSettings {
     bool audioCue = true;
     bool showOverlay = true;     // Click-through WDA_EXCLUDEFROMCAPTURE status badge
     bool minimizeOnRecord = false;
-    bool autoProfiles = true;    // Automatically load/apply per-game overrides from recbai.ini
     bool postRecordPopup = false; // Auto-open Review & Trim popup after recording stops
 
     int autoStopMode = 0;        // 0=Off, 1=30s, 2=60s, 3=90s, 4=120s, 5=20MB, 6=25MB, 7=50MB, 8=100MB, 9=1GB
@@ -50,18 +49,8 @@ struct AppSettings {
     std::wstring lastSeenVersion;
 };
 
-struct GameProfile {
-    int codec = 0;
-    int resolution = 0;
-    int fpsIndex = 2;
-    int qualityPercent = 80;
-    int autoStopMode = 0;
-};
-
 std::wstring GetDefaultVideosDir();
 AppSettings LoadAppSettings();
 void SaveAppSettings(const AppSettings& settings);
-bool LoadGameProfile(const std::wstring& exeName, GameProfile& outProfile);
-void SaveGameProfile(const std::wstring& exeName, const GameProfile& profile);
 
 }  // namespace fr

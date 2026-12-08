@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.0.58
+- Removed **Copy**, **Per-Game Auto-Profiles**, and **Save Game Profile** from the UI, Review & Trim popup, settings, and helper code, and tightened the More panel height.
+
 ## v1.0.57
 - Deferred the post-recording **Review & Trim** popup when RecBai is in the background or minimized so it never interrupts games, and automatically open it as soon as you switch back to RecBai.
 
