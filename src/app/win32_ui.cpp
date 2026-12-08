@@ -219,6 +219,8 @@ struct UiState {
     size_t selectedGpuListIdx = 0;
     std::vector<WindowInfo> windows;
     int selectedWindowIdx = 0;
+    HWND detectedGameHwnd = nullptr;
+    std::wstring detectedGameTitle;
     std::vector<MonitorInfo> monitors;
     std::vector<AudioDeviceInfo> sysDevices;
     std::vector<AudioDeviceInfo> micDevices;
@@ -1008,10 +1010,27 @@ void StartLivePreview(UiState& st) {
     } else {
         uint32_t outIdx = 0;
         D3DContext* capGpu = &uiGpu;
+        int targetMonIdx = -1;
         if (st.settings.captureMode == 0 && !st.monitors.empty()) {
-            const size_t mIdx = static_cast<size_t>(
-                std::clamp(st.settings.monitorIndex, 0, static_cast<int>(st.monitors.size() - 1)));
-            const auto& m = st.monitors[mIdx];
+            targetMonIdx = std::clamp(st.settings.monitorIndex, 0, static_cast<int>(st.monitors.size() - 1));
+        } else if (st.settings.captureMode == 1 && st.detectedGameHwnd && IsWindow(st.detectedGameHwnd) && !st.monitors.empty()) {
+            HMONITOR hMon = MonitorFromWindow(st.detectedGameHwnd, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            if (hMon && GetMonitorInfoW(hMon, &mi)) {
+                for (size_t i = 0; i < st.monitors.size(); ++i) {
+                    if (st.monitors[i].desktopRect.left == mi.rcMonitor.left &&
+                        st.monitors[i].desktopRect.top == mi.rcMonitor.top &&
+                        st.monitors[i].desktopRect.right == mi.rcMonitor.right &&
+                        st.monitors[i].desktopRect.bottom == mi.rcMonitor.bottom) {
+                        targetMonIdx = static_cast<int>(i);
+                        break;
+                    }
+                }
+            }
+        }
+        if (targetMonIdx >= 0 && static_cast<size_t>(targetMonIdx) < st.monitors.size()) {
+            const auto& m = st.monitors[static_cast<size_t>(targetMonIdx)];
             outIdx = m.outputIndex;
             if (m.adapterIndex != uiGpu.Info().adapterIndex) {
                 if (st.previewCrossGpu.Initialize(m.adapterIndex)) {
@@ -1143,7 +1162,7 @@ void PopulateSourcesAndDevices(UiState& st, bool includeAudioDevices) {
     HWND prevWin = (st.selectedWindowIdx >= 0 && static_cast<size_t>(st.selectedWindowIdx) < st.windows.size())
                        ? st.windows[static_cast<size_t>(st.selectedWindowIdx)].hwnd : nullptr;
     st.windows.clear();
-    for (auto& w : ListCapturableWindows()) {
+    for (auto& w : ListCapturableWindows(true)) {
         if (w.hwnd != st.hwnd) st.windows.push_back(std::move(w));
     }
     st.selectedWindowIdx = 0;
@@ -1151,6 +1170,15 @@ void PopulateSourcesAndDevices(UiState& st, bool includeAudioDevices) {
         for (size_t i = 0; i < st.windows.size(); ++i) {
             if (st.windows[i].hwnd == prevWin) { st.selectedWindowIdx = static_cast<int>(i); break; }
         }
+    }
+
+    WindowInfo bestGame{};
+    if (FindBestGameWindow(bestGame)) {
+        st.detectedGameHwnd = bestGame.hwnd;
+        st.detectedGameTitle = bestGame.title + (bestGame.isMinimized ? L" (Minimized)" : L"");
+    } else {
+        st.detectedGameHwnd = nullptr;
+        st.detectedGameTitle.clear();
     }
 
     if (includeAudioDevices) {
@@ -1168,10 +1196,16 @@ std::wstring ActiveTargetLabel(const UiState& st) {
         }
         return L"Primary Display";
     }
-    if (st.settings.captureMode == 1) return L"Auto-detecting active game window";
+    if (st.settings.captureMode == 1) {
+        if (!st.detectedGameTitle.empty()) {
+            return L"Detected: " + st.detectedGameTitle;
+        }
+        return L"Auto-detecting active game window";
+    }
     if (!st.windows.empty() && st.selectedWindowIdx >= 0 &&
         static_cast<size_t>(st.selectedWindowIdx) < st.windows.size()) {
-        return st.windows[static_cast<size_t>(st.selectedWindowIdx)].title;
+        const auto& w = st.windows[static_cast<size_t>(st.selectedWindowIdx)];
+        return w.isMinimized ? (w.title + L" (Minimized)") : w.title;
     }
     return L"No windows found (click Refresh)";
 }
@@ -1262,13 +1296,20 @@ void ToggleRecording(UiState& st) {
     SaveAppSettings(st.settings);
 
     RecorderConfig cfg{};
+    HWND detectedGameForSession = nullptr;
     if (st.settings.captureMode == 1) {
         cfg.mode = CaptureMode::Game;
+        WindowInfo bestGame{};
+        if (FindBestGameWindow(bestGame)) {
+            detectedGameForSession = bestGame.hwnd;
+            st.detectedGameHwnd = bestGame.hwnd;
+            st.detectedGameTitle = bestGame.title + (bestGame.isMinimized ? L" (Minimized)" : L"");
+        }
     } else if (st.settings.captureMode == 2) {
         cfg.mode = CaptureMode::Window;
         if (st.selectedWindowIdx >= 0 && static_cast<size_t>(st.selectedWindowIdx) < st.windows.size()) {
             HWND itemHwnd = st.windows[static_cast<size_t>(st.selectedWindowIdx)].hwnd;
-            if (itemHwnd && IsWindow(itemHwnd) && IsWindowVisible(itemHwnd) && !IsIconic(itemHwnd)) {
+            if (itemHwnd && IsWindow(itemHwnd) && IsWindowVisible(itemHwnd)) {
                 cfg.targetWindow = itemHwnd;
             } else {
                 cfg.targetWindow = FindWindowByTitleSubstring(st.windows[static_cast<size_t>(st.selectedWindowIdx)].title);
@@ -1277,6 +1318,16 @@ void ToggleRecording(UiState& st) {
         if (!cfg.targetWindow) {
             SetUiStatus(st, L"Selected window closed - click Refresh.");
             return;
+        }
+        if (IsIconic(cfg.targetWindow)) {
+            ShowWindow(cfg.targetWindow, SW_RESTORE);
+            for (int wait = 0; wait < 10 && IsIconic(cfg.targetWindow); ++wait) {
+                Sleep(20);
+            }
+            if (IsIconic(cfg.targetWindow)) {
+                SetUiStatus(st, L"Target window is minimized - Alt-Tab into the game first, or use Active Game mode.");
+                return;
+            }
         }
     } else {
         cfg.mode = CaptureMode::Fullscreen;
@@ -1293,14 +1344,31 @@ void ToggleRecording(UiState& st) {
 
     if (cfg.mode != CaptureMode::Fullscreen) {
         HWND monRef = (cfg.mode == CaptureMode::Window && cfg.targetWindow && IsWindow(cfg.targetWindow))
-                          ? cfg.targetWindow : GetForegroundWindow();
+                          ? cfg.targetWindow
+                          : (detectedGameForSession ? detectedGameForSession : GetForegroundWindow());
         if (monRef == st.hwnd) monRef = nullptr;
         HMONITOR hMon = monRef ? MonitorFromWindow(monRef, MONITOR_DEFAULTTONEAREST)
                                : MonitorFromWindow(st.hwnd, MONITOR_DEFAULTTOPRIMARY);
         MONITORINFO mi{};
         mi.cbSize = sizeof(mi);
-        if (hMon && GetMonitorInfoW(hMon, &mi)) st.activeMonitorRect = mi.rcMonitor;
-        else st.activeMonitorRect = RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+        if (hMon && GetMonitorInfoW(hMon, &mi)) {
+            st.activeMonitorRect = mi.rcMonitor;
+            if (cfg.mode == CaptureMode::Game) {
+                if (st.monitors.empty()) st.monitors = D3DContext::ListDisplayMonitors();
+                for (const auto& m : st.monitors) {
+                    if (m.desktopRect.left == mi.rcMonitor.left &&
+                        m.desktopRect.top == mi.rcMonitor.top &&
+                        m.desktopRect.right == mi.rcMonitor.right &&
+                        m.desktopRect.bottom == mi.rcMonitor.bottom) {
+                        cfg.displayAdapterIndex = static_cast<int>(m.adapterIndex);
+                        cfg.monitorIndex = m.outputIndex;
+                        break;
+                    }
+                }
+            }
+        } else {
+            st.activeMonitorRect = RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+        }
     }
 
     cfg.encodeAdapterIndex = st.settings.preferredGpuIndex;
@@ -1318,7 +1386,9 @@ void ToggleRecording(UiState& st) {
     std::wstring outW = st.outputPathText;
     std::wstring autoPrefix = L"RecBai";
     if (cfg.mode == CaptureMode::Window && cfg.targetWindow) autoPrefix = ExtractWindowPrefix(cfg.targetWindow);
-    else if (cfg.mode == CaptureMode::Game) autoPrefix = ExtractWindowPrefix(GetForegroundWindow());
+    else if (cfg.mode == CaptureMode::Game) {
+        autoPrefix = ExtractWindowPrefix(detectedGameForSession ? detectedGameForSession : GetForegroundWindow());
+    }
 
     const size_t outSlash = outW.find_last_of(L"\\/");
     const std::wstring curFileName = (outSlash != std::wstring::npos) ? outW.substr(outSlash + 1) : outW;
@@ -1813,8 +1883,10 @@ bool IsHitInteractive(const UiState& st, HitId id) noexcept {
             return rec;
         case HitId::TrimBtn:
             return !rec && !st.lastSavedPath.empty() && !st.trimStudio.IsBusy();
-        case HitId::TargetDrop: case HitId::RefreshTargetBtn:
+        case HitId::TargetDrop:
             return !rec && (st.settings.captureMode == 0 || st.settings.captureMode == 2);
+        case HitId::RefreshTargetBtn:
+            return !rec;
         case HitId::SysDevDrop:
             return !rec && st.settings.audioQualityPreset > 0;
         case HitId::SysVolSlider:
@@ -1976,9 +2048,10 @@ void PaintMainWindowD2d(UiState& st) {
         drawModePill(L.modeWindowRc, HitId::ModeWindow, 2, VectorIcon::Window, L"Window");
 
         const bool targetEnabled = !rec && (st.settings.captureMode == 0 || st.settings.captureMode == 2);
+        const bool refreshEnabled = !rec;
         R.DrawDropdownField(L.targetDropRc, ActiveTargetLabel(st), isHov(HitId::TargetDrop), st.openDropdownId == HitId::TargetDrop, !targetEnabled);
-        R.DrawCard(L.refreshTargetRc, 7.0f, !targetEnabled ? theme::kDisabledBg : (isHov(HitId::RefreshTargetBtn) ? theme::kSurfaceHover : theme::kSurface), theme::kCardBorder);
-        R.DrawIcon(VectorIcon::Refresh, D2D1::RectF(L.refreshTargetRc.left + 7.0f, L.refreshTargetRc.top + 6.0f, L.refreshTargetRc.right - 7.0f, L.refreshTargetRc.bottom - 6.0f), !targetEnabled ? theme::kDisabledText : theme::kTextSec, 1.4f);
+        R.DrawCard(L.refreshTargetRc, 7.0f, !refreshEnabled ? theme::kDisabledBg : (isHov(HitId::RefreshTargetBtn) ? theme::kSurfaceHover : theme::kSurface), theme::kCardBorder);
+        R.DrawIcon(VectorIcon::Refresh, D2D1::RectF(L.refreshTargetRc.left + 7.0f, L.refreshTargetRc.top + 6.0f, L.refreshTargetRc.right - 7.0f, L.refreshTargetRc.bottom - 6.0f), !refreshEnabled ? theme::kDisabledText : theme::kTextSec, 1.4f);
 
         // Live Confidence Preview card
         R.DrawCard(L.previewCardRc, 11.0f, theme::kCard, theme::kCardBorder);
@@ -2391,7 +2464,9 @@ void OpenControlDropdown(UiState& st, HitId id) {
                 RestartLivePreviewIfEnabled(st);
             };
         } else if (st.settings.captureMode == 2) {
-            for (const auto& w : st.windows) items.push_back(w.title);
+            for (const auto& w : st.windows) {
+                items.push_back(w.isMinimized ? (w.title + L" (Minimized)") : w.title);
+            }
             sel = st.selectedWindowIdx;
             onSel = [&st](int idx) {
                 st.selectedWindowIdx = idx;
@@ -2570,10 +2645,12 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             return;
         }
         case HitId::RefreshTargetBtn:
-            if (!rec && (st.settings.captureMode == 0 || st.settings.captureMode == 2)) {
+            if (!rec) {
                 PopulateSourcesAndDevices(st, true);
                 RestartLivePreviewIfEnabled(st);
-                SetUiStatus(st, L"Refreshed sources and audio devices.");
+                SetUiStatus(st, st.settings.captureMode == 1 && !st.detectedGameTitle.empty()
+                                    ? (L"Detected game: " + st.detectedGameTitle)
+                                    : L"Refreshed sources and audio devices.");
             }
             return;
         case HitId::TargetDrop: case HitId::SizeDrop: case HitId::QualPresetDrop:
@@ -3246,9 +3323,15 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
         case WM_ACTIVATE:
-            if (st && LOWORD(wParam) != WA_INACTIVE && st->pendingPostRecordReview &&
+            if (st && LOWORD(wParam) != WA_INACTIVE &&
                 !st->engine.IsRecording() && !st->shuttingDown.load(std::memory_order_acquire)) {
-                PostMessageW(hwnd, kWmOpenPendingReview, 0, 0);
+                if (st->activeTab == 0) {
+                    PopulateSourcesAndDevices(*st, false);
+                    RequestRepaint(*st);
+                }
+                if (st->pendingPostRecordReview) {
+                    PostMessageW(hwnd, kWmOpenPendingReview, 0, 0);
+                }
             }
             return 0;
         case kWmOpenPendingReview:

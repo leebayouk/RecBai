@@ -12,9 +12,10 @@
 namespace fr {
 
 // Bandicam-style Game Capture mode:
-// Tracks the active foreground window without process injection.
-// Uses WGC for borderless/windowed games and automatically switches to
-// DXGI Desktop Duplication when exclusive fullscreen (D3D fullscreen) is active.
+// Tracks the active game window without process injection (including elevated / anti-cheat
+// protected games like Valorant). Uses WGC for windowed games on Windows 11 and automatically
+// switches to DXGI Desktop Duplication on the game's monitor for exclusive fullscreen,
+// borderless fullscreen, minimized/Alt-Tabbed games, or when WGC is blocked by anti-cheat.
 class GameCaptureSource final : public ICaptureSource {
 public:
     bool Initialize(D3DContext& gpu, uint32_t fallbackMonitorIndex = 0, bool captureCursor = true, uint32_t targetFps = 0);
@@ -29,15 +30,19 @@ public:
 
 private:
     void CheckActiveTarget();
-    bool SwitchToDxgi();
+    bool SwitchToDxgi(uint32_t outputIndex);
     bool SwitchToWgc(HWND hwnd);
+    uint32_t ResolveOutputIndexForWindow(HWND hwnd) const noexcept;
 
     D3DContext* gpu_ = nullptr;
     uint32_t monitorIndex_ = 0;
+    uint32_t activeDxgiOutput_ = 0;
     bool captureCursor_ = true;
     uint32_t targetFps_ = 0;
 
     HWND currentHwnd_ = nullptr;
+    HWND failedWgcHwnd_ = nullptr;
+    int64_t failedWgcUntilUs_ = 0;
     bool usingDxgi_ = false;
     int64_t lastProbeUs_ = 0;
 

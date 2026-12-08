@@ -1,7 +1,12 @@
 #include "capture/game_watcher.h"
 #include "util/clock.h"
+#include "util/game_detect.h"
+#include "util/logger.h"
+#include "util/window_finder.h"
 
 #include <shellapi.h>
+#include <wrl/client.h>
+
 #include <memory>
 
 namespace fr {
@@ -15,25 +20,8 @@ bool IsExclusiveFullscreenActive() noexcept {
     return false;
 }
 
-bool IsBorderlessFullscreenWindow(HWND hwnd) noexcept {
-    if (!hwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
-        return false;
-    }
-    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-    if (!mon) return false;
-    MONITORINFO mi{};
-    mi.cbSize = sizeof(mi);
-    if (!GetMonitorInfoW(mon, &mi)) return false;
-    RECT wr{};
-    if (!GetWindowRect(hwnd, &wr)) return false;
-    return (wr.left <= mi.rcMonitor.left + 2) &&
-           (wr.top <= mi.rcMonitor.top + 2) &&
-           (wr.right >= mi.rcMonitor.right - 2) &&
-           (wr.bottom >= mi.rcMonitor.bottom - 2);
-}
-
-bool IsUsableGameWindow(HWND hwnd) noexcept {
-    if (!hwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+bool IsUsableForegroundWindow(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
         return false;
     }
     if (hwnd == GetDesktopWindow() || hwnd == GetShellWindow()) {
@@ -41,8 +29,13 @@ bool IsUsableGameWindow(HWND hwnd) noexcept {
     }
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
-    if (pid == GetCurrentProcessId()) {
-        return false;  // Never capture RecBai's own UI/About window at 508x412
+    if (pid == 0 || pid == GetCurrentProcessId()) {
+        return false;
+    }
+    wchar_t clsBuf[128]{};
+    const int clsLen = GetClassNameW(hwnd, clsBuf, 128);
+    if (clsLen > 0 && IsIgnoredSystemOrAppClass(std::wstring(clsBuf, static_cast<size_t>(clsLen)))) {
+        return false;
     }
     RECT rect{};
     if (!GetClientRect(hwnd, &rect)) {
@@ -53,36 +46,85 @@ bool IsUsableGameWindow(HWND hwnd) noexcept {
 
 }  // namespace
 
+uint32_t GameCaptureSource::ResolveOutputIndexForWindow(HWND hwnd) const noexcept {
+    if (!gpu_ || !gpu_->Adapter() || !hwnd || !IsWindow(hwnd)) {
+        return monitorIndex_;
+    }
+    HMONITOR hMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (!hMon) return monitorIndex_;
+
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    const bool hasMonInfo = GetMonitorInfoW(hMon, &mi) != FALSE;
+
+    for (UINT o = 0; ; ++o) {
+        Microsoft::WRL::ComPtr<IDXGIOutput> output;
+        if (gpu_->Adapter()->EnumOutputs(o, &output) == DXGI_ERROR_NOT_FOUND) {
+            break;
+        }
+        if (!output) continue;
+        DXGI_OUTPUT_DESC desc{};
+        if (FAILED(output->GetDesc(&desc)) || !desc.AttachedToDesktop) continue;
+        if (desc.Monitor == hMon) {
+            return o;
+        }
+        if (hasMonInfo &&
+            desc.DesktopCoordinates.left == mi.rcMonitor.left &&
+            desc.DesktopCoordinates.top == mi.rcMonitor.top &&
+            desc.DesktopCoordinates.right == mi.rcMonitor.right &&
+            desc.DesktopCoordinates.bottom == mi.rcMonitor.bottom) {
+            return o;
+        }
+    }
+    return monitorIndex_;
+}
+
 bool GameCaptureSource::Initialize(D3DContext& gpu,
                                    uint32_t fallbackMonitorIndex,
                                    bool captureCursor,
                                    uint32_t targetFps) {
     gpu_ = &gpu;
     monitorIndex_ = fallbackMonitorIndex;
+    activeDxgiOutput_ = fallbackMonitorIndex;
     captureCursor_ = captureCursor;
     targetFps_ = targetFps;
     currentHwnd_ = nullptr;
+    failedWgcHwnd_ = nullptr;
+    failedWgcUntilUs_ = 0;
     usingDxgi_ = false;
     lastProbeUs_ = 0;
 
     CheckActiveTarget();
     if (!active_) {
-        return SwitchToDxgi();
+        return SwitchToDxgi(monitorIndex_);
     }
     return true;
 }
 
-bool GameCaptureSource::SwitchToDxgi() {
+bool GameCaptureSource::SwitchToDxgi(uint32_t outputIndex) {
+    if (usingDxgi_ && active_ && activeDxgiOutput_ == outputIndex) {
+        return true;
+    }
     if (usingDxgi_) {
         active_.reset();
         usingDxgi_ = false;
     }
     auto dxgi = std::make_unique<DxgiCapture>();
-    if (!dxgi->Initialize(*gpu_, monitorIndex_, captureCursor_)) {
-        return false;
+    if (!dxgi->Initialize(*gpu_, outputIndex, captureCursor_)) {
+        if (outputIndex != monitorIndex_) {
+            dxgi = std::make_unique<DxgiCapture>();
+            if (dxgi->Initialize(*gpu_, monitorIndex_, captureCursor_)) {
+                outputIndex = monitorIndex_;
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        }
     }
     active_ = std::move(dxgi);
     usingDxgi_ = true;
+    activeDxgiOutput_ = outputIndex;
     currentHwnd_ = nullptr;
     return true;
 }
@@ -99,33 +141,58 @@ bool GameCaptureSource::SwitchToWgc(HWND hwnd) {
 }
 
 void GameCaptureSource::CheckActiveTarget() {
+    const int64_t now = NowMicroseconds();
     HWND fg = GetForegroundWindow();
-    // Use DXGI Desktop Duplication (zero yellow capture border, lowest latency) for:
+    HWND target = nullptr;
+
+    if (IsUsableForegroundWindow(fg)) {
+        target = fg;
+    } else {
+        // When RecBai or Desktop is foreground (e.g., right after clicking Start Recording),
+        // locate the best running game window (including Valorant behind RecBai or Alt-Tabbed).
+        WindowInfo bestGame{};
+        if (FindBestGameWindow(bestGame)) {
+            target = bestGame.hwnd;
+        }
+    }
+
+    const uint32_t targetOutput = target ? ResolveOutputIndexForWindow(target) : monitorIndex_;
+
+    // Use DXGI Desktop Duplication (zero yellow border, lowest latency, works under Riot Vanguard) for:
     // 1. Exclusive fullscreen games
     // 2. Borderless fullscreen games covering the monitor
-    // 3. Windows 10 where WGC does not support IsBorderRequired(false)
+    // 3. Minimized / Alt-Tabbed games (ready on the game's monitor as soon as the user tabs back)
+    // 4. Windows 10 where WGC does not support IsBorderRequired(false)
     if (IsExclusiveFullscreenActive() || !WgcCapture::SupportsBorderless() ||
-        IsBorderlessFullscreenWindow(fg)) {
-        if (!usingDxgi_) {
-            SwitchToDxgi();
-        }
+        (target && (IsWindowBorderlessFullscreen(target) || IsIconic(target)))) {
+        SwitchToDxgi(targetOutput);
         return;
     }
 
-    if (IsUsableGameWindow(fg)) {
-        if (usingDxgi_ || fg != currentHwnd_) {
-            if (!SwitchToWgc(fg) && !active_) {
-                SwitchToDxgi();
+    if (target) {
+        if (target == failedWgcHwnd_ && now < failedWgcUntilUs_) {
+            SwitchToDxgi(targetOutput);
+            return;
+        }
+        if (usingDxgi_ || target != currentHwnd_) {
+            if (!SwitchToWgc(target)) {
+                LogLine("WARN", "GameCapture: WGC failed for HWND 0x%p; falling back to DXGI output %u.",
+                        static_cast<void*>(target), targetOutput);
+                failedWgcHwnd_ = target;
+                failedWgcUntilUs_ = now + 3'000'000LL;
+                SwitchToDxgi(targetOutput);
+            } else {
+                failedWgcHwnd_ = nullptr;
+                failedWgcUntilUs_ = 0;
             }
         }
     } else if (!active_) {
-        SwitchToDxgi();
+        SwitchToDxgi(monitorIndex_);
     }
 }
 
 CaptureResult GameCaptureSource::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFrame) {
     const int64_t now = NowMicroseconds();
-    // Re-evaluate foreground window / fullscreen state every 250 ms (negligible overhead).
     if (now - lastProbeUs_ >= 250'000LL) {
         lastProbeUs_ = now;
         CheckActiveTarget();
@@ -137,7 +204,6 @@ CaptureResult GameCaptureSource::AcquireFrame(uint32_t timeoutMs, CapturedFrame&
 
     const CaptureResult res = active_->AcquireFrame(timeoutMs, outFrame);
     if (res == CaptureResult::Closed) {
-        // Target game window closed; fall back cleanly to desktop duplication or new foreground.
         currentHwnd_ = nullptr;
         active_.reset();
         CheckActiveTarget();
@@ -156,7 +222,7 @@ bool GameCaptureSource::Recreate() {
     if (active_ && active_->Recreate()) {
         return true;
     }
-    return SwitchToDxgi();
+    return SwitchToDxgi(activeDxgiOutput_);
 }
 
 uint32_t GameCaptureSource::Width() const noexcept {
@@ -168,8 +234,8 @@ uint32_t GameCaptureSource::Height() const noexcept {
 }
 
 const char* GameCaptureSource::Name() const noexcept {
-    return usingDxgi_ ? "Game Capture (DXGI Exclusive Fullscreen)"
-                      : "Game Capture (WGC Borderless/Windowed)";
+    return usingDxgi_ ? "Game Capture (DXGI Fullscreen/Borderless)"
+                      : "Game Capture (WGC Windowed)";
 }
 
 }  // namespace fr

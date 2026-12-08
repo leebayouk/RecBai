@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.1.1
+- **Fixed Game & Window Detection (`src/util/game_detect.h`, `src/util/window_finder.h/.cpp`):**
+  - Fixed Valorant and other fullscreen/anti-cheat games disappearing when Alt-Tabbed or minimized (`IsIconic` windows now read `GetWindowPlacement` normal bounds instead of being dropped).
+  - Handled Riot Vanguard `OpenProcess` access denials gracefully using window class (`UnrealWindow`) and trimmed title matching (`"VALORANT  "` -> `"VALORANT"`), while explicitly excluding launchers like Riot Client, Steam, and browsers.
+  - Allowed owned top-level windows with hidden owners or `WS_EX_APPWINDOW` and sorted detected games to the top of the Window picker.
+- **Hardened Active Game Capture (`src/capture/game_watcher.h/.cpp`, `src/app/win32_ui.cpp`):**
+  - Added per-monitor DXGI output resolution (`ResolveOutputIndexForWindow`) so games on secondary monitors are captured on the right display.
+  - Added 3-second WGC failure cooldown with immediate DXGI fallback when anti-cheat blocks WGC, preventing 250 ms retry stutter or stale-window capture.
+  - Displayed the live detected game in Active Game mode (`Detected: VALORANT`), enabled the Refresh button in Active Game mode, auto-refreshed on window focus, and fixed auto-naming when starting via the mouse.
+
 ## v2.1.0
 - **Native Direct2D Review & Trim Studio (`src/ui/trim_studio.h/.cpp`):** Replaced legacy Win32/GDI trim controls with a pure Direct2D studio featuring a dual-thumb Start/End range timeline, async FFmpeg audio amplitude waveform bars, 15 FPS in-window playback, and inline Direct2D Name/Start/End editing.
 - **Direct2D Info Dialogs & Modular UI (`src/ui/info_dialogs.h/.cpp`, `src/ui/status_overlay.h/.cpp`, `src/ui/ui_utils.h`):** Upgraded About and What's New to Direct2D and split the UI into focused modules.
