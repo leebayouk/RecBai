@@ -38,6 +38,7 @@ constexpr UINT kWmApplyUpdateExit = WM_APP + 3;
 constexpr UINT kWmUpdateProgress = WM_APP + 4;
 constexpr UINT kWmTrimDone = WM_APP + 5;
 constexpr UINT kWmTrimPreviewReady = WM_APP + 6;
+constexpr UINT kWmOpenPendingReview = WM_APP + 7;
 constexpr UINT_PTR kStatsTimerId = 1;
 
 constexpr int kHotkeyIdRecord = 1001;
@@ -266,6 +267,7 @@ struct UiState {
     bool trayAdded = false;
     bool updatingControls = false;
     bool autoMinimizedForRec = false;
+    bool pendingPostRecordReview = false;
     std::wstring activeRecordingPath;
     std::wstring lastSavedPath;
     std::wstring lastTargetExe;
@@ -1674,7 +1676,7 @@ LRESULT CALLBACK QuickTrimWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-void ShowQuickTrimWindow(UiState& st) {
+void ShowQuickTrimWindow(UiState& st, bool fromPostRecord = false) {
     if (st.engine.IsRecording() || st.trimBusy.load(std::memory_order_acquire)) return;
     if (st.lastSavedPath.empty() || GetFileAttributesW(st.lastSavedPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
         SetWindowTextW(st.statusLabel, L"No saved recording available to review or trim.");
@@ -1686,7 +1688,21 @@ void ShowQuickTrimWindow(UiState& st) {
     }
 
     double durSec = 0.0;
-    if (!ProbeVideoDurationSec(WideToUtf8(st.lastSavedPath), durSec) || durSec < 0.2) {
+    const std::string utf8Path = WideToUtf8(st.lastSavedPath);
+    bool probed = false;
+    const int maxTries = fromPostRecord ? 4 : 1;
+    for (int attempt = 0; attempt < maxTries; ++attempt) {
+        if (ProbeVideoDurationSec(utf8Path, durSec) && durSec >= 0.2) {
+            probed = true;
+            break;
+        }
+        if (attempt + 1 < maxTries) {
+            Sleep(40);
+        }
+    }
+    if (!probed) {
+        LogLine("WARN", "ReviewTrim: ProbeVideoDurationSec failed or too short (dur=%.3f) for %s",
+                durSec, utf8Path.c_str());
         SetWindowTextW(st.statusLabel, L"Recording is too short or unreadable to review.");
         return;
     }
@@ -1714,7 +1730,7 @@ void ShowQuickTrimWindow(UiState& st) {
     const int th = S(kTrimHeight, st.dpi);
     int x = (GetSystemMetrics(SM_CXSCREEN) - tw) / 2;
     int y = (GetSystemMetrics(SM_CYSCREEN) - th) / 2;
-    if (IsWindowVisible(st.hwnd)) {
+    if (IsWindowVisible(st.hwnd) && !IsIconic(st.hwnd)) {
         RECT pr{};
         GetWindowRect(st.hwnd, &pr);
         x = pr.left + ((pr.right - pr.left) - tw) / 2;
@@ -1730,6 +1746,20 @@ void ShowQuickTrimWindow(UiState& st) {
         SetForegroundWindow(st.trimHwnd);
         StartTrimPreviewWorker(st, st.trimSourcePath);
         RequestTrimPreviewFrame(st, 0.0);
+    }
+}
+
+void QueueOrShowPostRecordReview(UiState& st) {
+    if (!st.settings.postRecordPopup || st.lastSavedPath.empty()) {
+        return;
+    }
+    const bool recBaiFocused =
+        IsWindowVisible(st.hwnd) && !IsIconic(st.hwnd) && (GetForegroundWindow() == st.hwnd);
+    if (recBaiFocused) {
+        st.pendingPostRecordReview = false;
+        ShowQuickTrimWindow(st, true);
+    } else {
+        st.pendingPostRecordReview = true;
     }
 }
 
@@ -2805,8 +2835,8 @@ void ToggleRecording(UiState& st) {
             st.autoMinimizedForRec = false;
             ShowWindow(st.hwnd, SW_RESTORE);
         }
-        if (st.settings.postRecordPopup && stats.bytesWritten > 0 && !st.lastSavedPath.empty()) {
-            ShowQuickTrimWindow(st);
+        if (stats.bytesWritten > 0) {
+            QueueOrShowPostRecordReview(st);
         }
         ApplyPendingUpdateIfAny(st);
         return;
@@ -2965,6 +2995,10 @@ void ToggleRecording(UiState& st) {
     PlayCueBeepSync(st.settings.audioCue, 880, 75);
 
     if (st.engine.Start(cfg)) {
+        st.pendingPostRecordReview = false;
+        if (st.trimHwnd && IsWindow(st.trimHwnd)) {
+            DestroyWindow(st.trimHwnd);
+        }
         st.activeRecordingPath = outW;
         st.wasRecording = true;
         UpdateTrayIconState(st, true, false);
@@ -4130,8 +4164,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                         st->autoMinimizedForRec = false;
                         ShowWindow(hwnd, SW_RESTORE);
                     }
-                    if (st->settings.postRecordPopup && stats.bytesWritten > 0 && !st->lastSavedPath.empty()) {
-                        ShowQuickTrimWindow(*st);
+                    if (stats.bytesWritten > 0) {
+                        QueueOrShowPostRecordReview(*st);
                     }
                     ApplyPendingUpdateIfAny(*st);
                 }
@@ -4155,6 +4189,21 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     LayoutControls(*st, cw, ch);
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
+            }
+            return 0;
+        }
+        case WM_ACTIVATE: {
+            if (st && LOWORD(wParam) != WA_INACTIVE && st->pendingPostRecordReview &&
+                !st->engine.IsRecording() && !st->shuttingDown.load(std::memory_order_acquire)) {
+                PostMessageW(hwnd, kWmOpenPendingReview, 0, 0);
+            }
+            return 0;
+        }
+        case kWmOpenPendingReview: {
+            if (st && st->pendingPostRecordReview && !st->engine.IsRecording() &&
+                !st->shuttingDown.load(std::memory_order_acquire)) {
+                st->pendingPostRecordReview = false;
+                ShowQuickTrimWindow(*st, true);
             }
             return 0;
         }

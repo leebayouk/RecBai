@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.57
+- Deferred the post-recording **Review & Trim** popup when RecBai is in the background or minimized so it never interrupts games, and automatically open it as soon as you switch back to RecBai.
+
+## v1.0.56
+- Fixed the **Review & Trim** popup opening behind borderless fullscreen games (such as Geometry Dash) by giving it `WS_EX_TOPMOST`, attaching foreground input on activation, centering on the recorded monitor, and retrying duration probes briefly if antivirus locks the new file.
+
 ## v1.0.55
 - Upgraded **Quick-Trim** into a full **Review & Trim** popup (also toggleable via **Review & Trim Popup After Recording** in More, off by default):
   - Added live FFmpeg frame-scrubbing video preview (BT.709 YUV/NV12 to BGRA scaled preview, zero extra DLLs).
