@@ -221,6 +221,7 @@ struct UiState {
     int selectedWindowIdx = 0;
     HWND detectedGameHwnd = nullptr;
     std::wstring detectedGameTitle;
+    ULONGLONG lastGameProbeTick = 0;
     std::vector<MonitorInfo> monitors;
     std::vector<AudioDeviceInfo> sysDevices;
     std::vector<AudioDeviceInfo> micDevices;
@@ -963,6 +964,14 @@ void ApplyPendingUpdateIfAny(UiState& st) {
 
 // ==================== MULTI-MONITOR / CROSS-GPU LIVE PREVIEW ====================
 
+void UpdateMainWindowCaptureExclusion(UiState& st) noexcept {
+    if (!st.hwnd || !IsWindow(st.hwnd)) return;
+    // Exclude RecBai's own UI from DWM capture in Active Game and Window modes so RecBai
+    // never appears on top of the game in Live Preview or recorded videos.
+    const bool exclude = (st.settings.captureMode != 0);
+    ui::SetWindowCaptureExcluded(st.hwnd, exclude);
+}
+
 void StopLivePreview(UiState& st) {
     if (st.hwnd) KillTimer(st.hwnd, kPreviewTimerId);
     if (st.previewCapture) {
@@ -977,6 +986,7 @@ void StopLivePreview(UiState& st) {
 void StartLivePreview(UiState& st) {
     StopLivePreview(st);
     st.previewNotice.clear();
+    UpdateMainWindowCaptureExclusion(st);
 
     if (!st.settings.livePreview || st.activeTab != 0 || st.engine.IsRecording() ||
         !st.hwnd || !IsWindowVisible(st.hwnd) || IsIconic(st.hwnd) || !st.renderer.IsReady()) {
@@ -990,7 +1000,31 @@ void StartLivePreview(UiState& st) {
     }
 
     HWND previewMonitorFallbackHwnd = nullptr;
-    if (st.settings.captureMode == 2) {
+    if (st.settings.captureMode == 1) {
+        if (!st.detectedGameHwnd || !IsWindow(st.detectedGameHwnd)) {
+            WindowInfo bestGame{};
+            if (FindBestGameWindow(bestGame)) {
+                st.detectedGameHwnd = bestGame.hwnd;
+                st.detectedGameTitle = bestGame.title + (bestGame.isMinimized ? L" (Minimized)" : L"");
+            } else {
+                st.detectedGameHwnd = nullptr;
+                st.detectedGameTitle.clear();
+            }
+        }
+        HWND gameHwnd = st.detectedGameHwnd;
+        if (gameHwnd && IsWindow(gameHwnd) && IsWindowVisible(gameHwnd)) {
+            if (!IsIconic(gameHwnd) && !IsWindowBorderlessFullscreen(gameHwnd)) {
+                auto wgc = std::make_unique<WgcCapture>();
+                if (wgc->InitializeForWindow(uiGpu, gameHwnd, st.settings.captureCursor, 15u)) {
+                    st.previewCapture = std::move(wgc);
+                    st.previewIsCrossGpu = false;
+                }
+            }
+            if (!st.previewCapture) {
+                previewMonitorFallbackHwnd = gameHwnd;
+            }
+        }
+    } else if (st.settings.captureMode == 2) {
         if (st.windows.empty() || st.selectedWindowIdx < 0 ||
             static_cast<size_t>(st.selectedWindowIdx) >= st.windows.size()) {
             st.previewNotice = L"Select a window to preview";
@@ -1076,6 +1110,24 @@ void TickLivePreview(UiState& st) {
         !IsWindowVisible(st.hwnd) || IsIconic(st.hwnd)) {
         StopLivePreview(st);
         return;
+    }
+
+    if (st.settings.captureMode == 1) {
+        const ULONGLONG nowTick = GetTickCount64();
+        if (nowTick - st.lastGameProbeTick >= 1000ULL) {
+            st.lastGameProbeTick = nowTick;
+            WindowInfo bestGame{};
+            const bool found = FindBestGameWindow(bestGame);
+            const HWND nextHwnd = found ? bestGame.hwnd : nullptr;
+            const std::wstring nextTitle = found ? (bestGame.title + (bestGame.isMinimized ? L" (Minimized)" : L"")) : L"";
+            if (nextHwnd != st.detectedGameHwnd || nextTitle != st.detectedGameTitle) {
+                st.detectedGameHwnd = nextHwnd;
+                st.detectedGameTitle = nextTitle;
+                StartLivePreview(st);
+                RequestRepaint(st);
+                return;
+            }
+        }
     }
 
     CapturedFrame frame{};
@@ -1433,6 +1485,7 @@ void ToggleRecording(UiState& st) {
     cfg.outputPath = ui::WideToUtf8(outW);
 
     StopLivePreview(st);
+    UpdateMainWindowCaptureExclusion(st);
     ui::PlayCueBeepSync(st.settings.audioCue, 880, 75);
 
     if (st.engine.Start(cfg)) {
@@ -2642,6 +2695,7 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             const int m = (id == HitId::ModeScreen) ? 0 : (id == HitId::ModeGame ? 1 : 2);
             if (st.settings.captureMode != m) {
                 st.settings.captureMode = m;
+                UpdateMainWindowCaptureExclusion(st);
                 PopulateSourcesAndDevices(st, false);
                 SaveAppSettings(st.settings);
                 RestartLivePreviewIfEnabled(st);
@@ -2802,6 +2856,7 @@ void InitializeUiState(UiState& st) {
     ui::ClampPopupToWorkArea(initX, initY, physW, physH, nullptr);
     SetWindowPos(st.hwnd, nullptr, initX, initY, physW, physH, SWP_NOZORDER | SWP_NOACTIVATE);
     st.usesDwmCorners = ui::ApplyWindowRounding(st.hwnd, physW, physH, st.dpi);
+    UpdateMainWindowCaptureExclusion(st);
 
     st.renderer.Initialize(st.hwnd, static_cast<uint32_t>(physW), static_cast<uint32_t>(physH), st.dpi);
     if (st.logoIconLarge) st.renderer.LoadAppLogoIcon(st.logoIconLarge);

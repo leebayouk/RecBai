@@ -348,7 +348,10 @@ void InfoDialog::ShowAbout(HWND ownerHwnd,
     hwnd_ = CreateWindowExW(WS_EX_TOOLWINDOW, kClass, L"About RecBai",
                             WS_POPUP | WS_VISIBLE, x, y, pw, ph,
                             ownerHwnd, nullptr, hInst, this);
-    if (hwnd_) SetForegroundWindow(hwnd_);
+    if (hwnd_) {
+        ui::SyncOwnedPopupCaptureExclusion(hwnd_, ownerHwnd);
+        SetForegroundWindow(hwnd_);
+    }
 }
 
 void InfoDialog::ShowWhatsNew(HWND ownerHwnd,
@@ -396,7 +399,10 @@ void InfoDialog::ShowWhatsNew(HWND ownerHwnd,
     hwnd_ = CreateWindowExW(WS_EX_TOOLWINDOW, kClass, L"What's New in RecBai",
                             WS_POPUP | WS_VISIBLE, x, y, pw, ph,
                             ownerHwnd, nullptr, hInst, this);
-    if (hwnd_) SetForegroundWindow(hwnd_);
+    if (hwnd_) {
+        ui::SyncOwnedPopupCaptureExclusion(hwnd_, ownerHwnd);
+        SetForegroundWindow(hwnd_);
+    }
 }
 
 }  // namespace fr

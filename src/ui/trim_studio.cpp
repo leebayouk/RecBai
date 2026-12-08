@@ -936,6 +936,7 @@ bool TrimStudio::Open(HWND ownerHwnd,
         (ownerHwnd && IsWindowVisible(ownerHwnd)) ? ownerHwnd : nullptr,
         nullptr, hInst, this);
     if (hwnd_) {
+        ui::SyncOwnedPopupCaptureExclusion(hwnd_, ownerHwnd_);
         SetForegroundWindow(hwnd_);
         SetFocus(hwnd_);
         StartPreviewWorker(sourcePath_, hwnd_);

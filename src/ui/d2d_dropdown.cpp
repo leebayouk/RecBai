@@ -1,4 +1,5 @@
 #include "ui/d2d_dropdown.h"
+#include "ui/ui_utils.h"
 #include "ui/d2d_renderer.h"
 
 #include <dwmapi.h>
@@ -381,6 +382,7 @@ bool D2dDropdown::Open(HWND ownerHwnd,
         x, y, physW, physH,
         ownerHwnd_, nullptr, hInst, this);
     if (hwnd_) {
+        ui::SyncOwnedPopupCaptureExclusion(hwnd_, ownerHwnd_);
         SetForegroundWindow(hwnd_);
         SetFocus(hwnd_);
         InvalidateRect(hwnd_, nullptr, FALSE);

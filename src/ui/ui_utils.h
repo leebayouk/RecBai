@@ -60,6 +60,29 @@ inline bool EndsWithInsensitiveW(const std::wstring& s, const wchar_t* suffix) {
     return _wcsicmp(s.c_str() + (s.size() - len), suffix) == 0;
 }
 
+inline void SetWindowCaptureExcluded(HWND hwnd, bool exclude) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    constexpr DWORD kWdaNone = 0x00000000u;
+    constexpr DWORD kWdaMonitor = 0x00000001u;
+    constexpr DWORD kWdaExcludeFromCapture = 0x00000011u;
+    const DWORD desired = exclude ? kWdaExcludeFromCapture : kWdaNone;
+    DWORD cur = 0;
+    if (GetWindowDisplayAffinity(hwnd, &cur) && cur == desired) {
+        return;
+    }
+    if (!SetWindowDisplayAffinity(hwnd, desired) && exclude) {
+        SetWindowDisplayAffinity(hwnd, kWdaMonitor);
+    }
+}
+
+inline void SyncOwnedPopupCaptureExclusion(HWND popupHwnd, HWND ownerHwnd) noexcept {
+    if (!popupHwnd || !IsWindow(popupHwnd) || !ownerHwnd || !IsWindow(ownerHwnd)) return;
+    DWORD ownerAffinity = 0;
+    if (GetWindowDisplayAffinity(ownerHwnd, &ownerAffinity) && ownerAffinity != 0) {
+        SetWindowCaptureExcluded(popupHwnd, true);
+    }
+}
+
 inline bool ApplyWindowRounding(HWND hwnd, int width, int height, UINT dpi = 96) {
     constexpr DWORD kDwmwaWindowCornerPreference = 33;
     constexpr DWORD kDwmwaBorderColor = 34;

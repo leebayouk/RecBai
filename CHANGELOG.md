@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.1.3
+- **Hid RecBai UI in Active Game & Window Modes (`src/ui/ui_utils.h`, `src/app/win32_ui.cpp`, `src/ui/d2d_dropdown.cpp`, `src/ui/info_dialogs.cpp`, `src/ui/trim_studio.cpp`):**
+  - Applied `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` (with `WDA_MONITOR` fallback on older Windows 10 builds) to the RecBai main window and all owned popups whenever Active Game or Window mode is selected, preventing RecBai's UI from appearing over the game in Live Preview or recorded video.
+  - Updated Active Game Live Preview to capture windowed games directly via `WgcCapture::InitializeForWindow` (so the Windows taskbar is excluded too), falling back to monitor DXGI capture for fullscreen/anti-cheat games with live 1-second game re-detection.
+
 ## v2.1.2
 - **Fixed Window Mode `CreateForWindow (0x80070057)` on Valorant & Anti-Cheat Games (`src/app/recorder_engine.cpp`, `src/capture/wgc_capture.h/.cpp`, `src/app/win32_ui.cpp`):**
   - Added automatic monitor-level DXGI Desktop Duplication fallback (with Optimus display-adapter switching and `WgcCapture::InitializeForMonitor` secondary fallback) whenever `CreateForWindow` is blocked by anti-cheat (Riot Vanguard) or fails on fullscreen/minimized windows.
