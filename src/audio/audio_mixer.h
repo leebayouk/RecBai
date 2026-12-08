@@ -48,9 +48,16 @@ public:
         return std::min(1.0f, peak);
     }
 
-    void PushMicSamples(const float* data, uint32_t frameCount) {
+    void PushMicSamples(const float* data, uint32_t frameCount,
+                        uint32_t micRate = 0, uint16_t micChannels = 0) {
         if (!data || frameCount == 0) return;
         std::lock_guard<std::mutex> lock(mutex_);
+        if (micRate >= 8000u && micChannels >= 1u &&
+            (micRate != micRate_ || micChannels != micChannels_)) {
+            micRate_ = micRate;
+            micChannels_ = micChannels;
+            micFifo_.clear();
+        }
 
         const uint32_t outFrames =
             (micRate_ == targetRate_)

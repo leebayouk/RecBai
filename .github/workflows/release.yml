@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag (e.g. v2.1.3) to publish a GitHub Release"
+        description: "Release tag (e.g. v2.1.5) to publish a GitHub Release"
         required: false
         default: ""
 
@@ -31,7 +31,7 @@ jobs:
             $tag = "${{ github.ref_name }}"
           }
           $clean = $tag.TrimStart("v", "V")
-          if ([string]::IsNullOrWhiteSpace($clean)) { $clean = "2.1.3" }
+          if ([string]::IsNullOrWhiteSpace($clean)) { $clean = "2.1.5" }
           echo "version=$clean" >> $env:GITHUB_OUTPUT
           echo "tag=$tag" >> $env:GITHUB_OUTPUT
 

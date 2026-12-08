@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(RecBai VERSION 2.1.3 LANGUAGES CXX)
+project(RecBai VERSION 2.1.5 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "RecBai targets Windows 10/11 (MSVC x64) with Direct3D 11, DXGI, and Windows.Graphics.Capture.")
@@ -97,6 +97,10 @@ if(MSVC)
         /EHsc
         /utf-8
         /MP
+        $<$<CONFIG:Release>:/O2;/GL;/Gw;/Gy>
+    )
+    target_link_options(RecBai PRIVATE
+        $<$<CONFIG:Release>:/LTCG;/OPT:REF;/OPT:ICF>
     )
 endif()
 

@@ -12,13 +12,10 @@ struct AppSettings {
     int outputFormat = 0;         // 0 = MP4 (Default), 1 = MKV (Crash-Safe)
     int videoQualityPreset = 2;   // 0 = Low, 1 = Medium, 2 = High, 3 = Ultra, 4 = Custom
     int audioQualityPreset = 2;   // 0 = Off, 1 = Low (64k), 2 = Med (96k Default), 3 = High (192k), 4 = Ultra (256k)
-    bool showAdvanced = false;    // Retained for backward INI compatibility
 
     int codec = 0;                // 0 = HEVC (Default), 1 = H.264, 2 = AV1
     int resolution = 0;           // 0 = Native, 1 = 1080p, 2 = 900p Tiny, 3 = 720p, 4 = 480p
     int fpsIndex = 2;             // 0 = 30, 1 = 48, 2 = 60, 3 = 75, 4 = 90, 5 = 120, 6 = 144, 7 = 165
-    int rateControl = 1;          // 0 = VBR, 1 = CQP (Default)
-    uint32_t bitrateKbps = 15000;
     uint32_t qp = 21;
     int qualityPercent = 80;      // 10..100% quality slider (80% = sharp & small sweet spot)
 

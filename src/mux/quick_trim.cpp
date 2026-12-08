@@ -655,7 +655,8 @@ bool ExtractVideoThumbnailAndDuration(const std::string& inputPath,
 
 bool ExtractAudioWaveformPeaks(const std::string& inputPath,
                                int numBins,
-                               std::vector<float>& outPeaks) {
+                               std::vector<float>& outPeaks,
+                               const std::atomic<bool>* cancelFlag) {
     outPeaks.clear();
     if (inputPath.empty() || numBins <= 0) return false;
 #ifdef FR_ENABLE_FFMPEG
@@ -747,6 +748,12 @@ bool ExtractAudioWaveformPeaks(const std::string& inputPath,
     };
 
     while (av_read_frame(fc, p) >= 0 && packetsDecoded < kMaxAudioPackets) {
+        if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
+            av_packet_unref(p);
+            cleanup();
+            outPeaks.clear();
+            return false;
+        }
         if (p->stream_index != aIdx) {
             av_packet_unref(p);
             continue;
@@ -771,6 +778,7 @@ bool ExtractAudioWaveformPeaks(const std::string& inputPath,
 #else
     (void)inputPath;
     (void)numBins;
+    (void)cancelFlag;
     return false;
 #endif
 }

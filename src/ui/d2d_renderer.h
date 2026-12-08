@@ -89,11 +89,14 @@ public:
     void Shutdown();
 
     bool Resize(uint32_t physWidth, uint32_t physHeight, UINT dpi);
+    // Releases swap-chain backbuffers and trims DXGI VRAM while hidden in system tray.
+    void SuspendForHidden() noexcept;
+    bool IsSuspended() const noexcept { return suspended_; }
     bool BeginDraw();
     // Returns false if the device was lost and recreated (caller should schedule a repaint).
     bool EndDraw();
 
-    bool IsReady() const noexcept { return d2dCtx_ != nullptr && targetBitmap_ != nullptr; }
+    bool IsReady() const noexcept { return d2dCtx_ != nullptr && (targetBitmap_ != nullptr || suspended_); }
     ID2D1Factory1* Factory() const noexcept { return d2dFactory_.Get(); }
     IDWriteFactory* DWrite() const noexcept { return dwriteFactory_.Get(); }
     D3DContext& Gpu() noexcept { return uiGpu_; }
@@ -145,7 +148,8 @@ public:
                    DWRITE_TEXT_ALIGNMENT hAlign = DWRITE_TEXT_ALIGNMENT_LEADING,
                    DWRITE_PARAGRAPH_ALIGNMENT vAlign = DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                    bool ellipsis = true,
-                   bool wordWrap = false);
+                   bool wordWrap = false,
+                   bool cacheLayout = true);
     void DrawIcon(VectorIcon icon, const D2D1_RECT_F& rc, const D2D1_COLOR_F& color, float strokeWidth = 1.5f);
 
     IDWriteTextFormat* GetTextFormat(TextStyle style) const noexcept;
@@ -179,6 +183,7 @@ private:
 
     HWND hwnd_ = nullptr;
     UINT dpi_ = 96;
+    bool suspended_ = false;
     uint32_t physW_ = 1;
     uint32_t physH_ = 1;
     float dipW_ = 1.0f;

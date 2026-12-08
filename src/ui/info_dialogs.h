@@ -51,6 +51,7 @@ private:
     HICON logoIcon_ = nullptr;
     bool isAbout_ = true;
     bool usesDwmCorners_ = false;
+    bool trackingLeave_ = false;
     float dipW_ = 520.0f;
     float dipH_ = 480.0f;
     int hoveredBtn_ = 0;  // 0=none, 1=primary close, 2=secondary whatsnew

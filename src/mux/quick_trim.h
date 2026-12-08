@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -62,6 +63,7 @@ bool ExtractVideoThumbnailAndDuration(const std::string& inputPath,
 // Returns false if the file has no audio stream or cannot be decoded.
 bool ExtractAudioWaveformPeaks(const std::string& inputPath,
                                int numBins,
-                               std::vector<float>& outPeaks);
+                               std::vector<float>& outPeaks,
+                               const std::atomic<bool>* cancelFlag = nullptr);
 
 }  // namespace fr

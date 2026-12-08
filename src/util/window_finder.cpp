@@ -4,11 +4,14 @@
 #include <dwmapi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <string>
 #include <vector>
 
 namespace fr {
 namespace {
+
+std::atomic<uint64_t> gWindowStateEpoch{1};
 
 bool IsWindowCloaked(HWND hwnd) noexcept {
     DWORD cloaked = 0;
@@ -247,6 +250,14 @@ bool FindBestGameWindow(WindowInfo& outInfo) {
         }
     }
     return found;
+}
+
+void NotifyWindowStateChanged() noexcept {
+    gWindowStateEpoch.fetch_add(1, std::memory_order_release);
+}
+
+uint64_t GetWindowStateEpoch() noexcept {
+    return gWindowStateEpoch.load(std::memory_order_acquire);
 }
 
 }  // namespace fr

@@ -54,7 +54,6 @@ AppSettings LoadAppSettings() {
     s.outputFormat = std::clamp<int>(GetPrivateProfileIntW(kSec, L"OutputFormat", s.outputFormat, ini.c_str()), 0, 1);
     s.videoQualityPreset = std::clamp<int>(GetPrivateProfileIntW(kSec, L"VideoQualityPreset", s.videoQualityPreset, ini.c_str()), 0, 4);
     s.audioQualityPreset = std::clamp<int>(GetPrivateProfileIntW(kSec, L"AudioQualityPreset", s.audioQualityPreset, ini.c_str()), 0, 4);
-    s.showAdvanced = GetPrivateProfileIntW(kSec, L"ShowAdvanced", 0, ini.c_str()) != 0;
 
     s.codec = std::clamp<int>(GetPrivateProfileIntW(kSec, L"Codec", s.codec, ini.c_str()), 0, 2);
     if (settingsVer > 0 && settingsVer < 2) {
@@ -70,8 +69,6 @@ AppSettings LoadAppSettings() {
     } else if (settingsVer == 4 && s.fpsIndex == 3) {
         s.fpsIndex = 5;
     }
-    s.rateControl = std::clamp<int>(GetPrivateProfileIntW(kSec, L"RateControl", s.rateControl, ini.c_str()), 0, 1);
-    s.bitrateKbps = std::clamp<uint32_t>(GetPrivateProfileIntW(kSec, L"BitrateKbps", static_cast<int>(s.bitrateKbps), ini.c_str()), 500u, 200000u);
     s.qp = std::clamp<uint32_t>(GetPrivateProfileIntW(kSec, L"QP", static_cast<int>(s.qp), ini.c_str()), 16u, 38u);
     s.qualityPercent = std::clamp<int>(GetPrivateProfileIntW(kSec, L"QualityPercent", 80, ini.c_str()), 10, 100);
     if (settingsVer > 0 && settingsVer < 3 && s.videoQualityPreset == 2) {
@@ -147,13 +144,10 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"OutputFormat", s.outputFormat, ini);
     WriteInt(kSec, L"VideoQualityPreset", s.videoQualityPreset, ini);
     WriteInt(kSec, L"AudioQualityPreset", s.audioQualityPreset, ini);
-    WriteInt(kSec, L"ShowAdvanced", s.showAdvanced ? 1 : 0, ini);
 
     WriteInt(kSec, L"Codec", s.codec, ini);
     WriteInt(kSec, L"Resolution", s.resolution, ini);
     WriteInt(kSec, L"FpsIndex", s.fpsIndex, ini);
-    WriteInt(kSec, L"RateControl", s.rateControl, ini);
-    WriteInt(kSec, L"BitrateKbps", static_cast<int>(s.bitrateKbps), ini);
     WriteInt(kSec, L"QP", static_cast<int>(s.qp), ini);
     WriteInt(kSec, L"QualityPercent", s.qualityPercent, ini);
 

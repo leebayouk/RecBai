@@ -3,6 +3,7 @@
 #include "util/logger.h"
 
 #include <d3d11_1.h>
+#include <dxgi1_3.h>
 
 #include <algorithm>
 #include <cmath>
@@ -47,6 +48,7 @@ void D2dRenderer::Shutdown() {
 
 bool D2dRenderer::Initialize(HWND hwnd, uint32_t physWidth, uint32_t physHeight, UINT dpi) {
     Shutdown();
+    suspended_ = false;
     hwnd_ = hwnd;
     dpi_ = (dpi > 0) ? dpi : 96u;
     physW_ = std::max(1u, physWidth);
@@ -226,6 +228,24 @@ bool D2dRenderer::CreateSwapChainResources(uint32_t physWidth, uint32_t physHeig
     return true;
 }
 
+void D2dRenderer::SuspendForHidden() noexcept {
+    if (suspended_) return;
+    suspended_ = true;
+    ClearPreviewFrame();
+    layoutCache_.clear();
+    targetBitmap_.Reset();
+    if (d2dCtx_) {
+        d2dCtx_->SetTarget(nullptr);
+    }
+    swapChain_.Reset();
+    if (uiGpu_.DxgiDevice()) {
+        Microsoft::WRL::ComPtr<IDXGIDevice3> dxgi3;
+        if (SUCCEEDED(uiGpu_.DxgiDevice()->QueryInterface(IID_PPV_ARGS(&dxgi3))) && dxgi3) {
+            dxgi3->Trim();
+        }
+    }
+}
+
 bool D2dRenderer::Resize(uint32_t physWidth, uint32_t physHeight, UINT dpi) {
     const UINT nextDpi = (dpi > 0) ? dpi : 96u;
     if (nextDpi != dpi_) {
@@ -236,6 +256,7 @@ bool D2dRenderer::Resize(uint32_t physWidth, uint32_t physHeight, UINT dpi) {
     physH_ = std::max(1u, physHeight);
     dipW_ = static_cast<float>(physW_) * 96.0f / static_cast<float>(dpi_);
     dipH_ = static_cast<float>(physH_) * 96.0f / static_cast<float>(dpi_);
+    suspended_ = false;
     if (!d2dCtx_) {
         return Initialize(hwnd_, physW_, physH_, dpi_);
     }
@@ -246,7 +267,14 @@ bool D2dRenderer::Resize(uint32_t physWidth, uint32_t physHeight, UINT dpi) {
 }
 
 bool D2dRenderer::BeginDraw() {
-    if (!IsReady()) {
+    if (suspended_) {
+        suspended_ = false;
+        if (!d2dCtx_ || !CreateSwapChainResources(physW_, physH_)) {
+            if (!hwnd_ || !Initialize(hwnd_, physW_, physH_, dpi_)) {
+                return false;
+            }
+        }
+    } else if (!targetBitmap_) {
         if (!hwnd_ || !Initialize(hwnd_, physW_, physH_, dpi_)) {
             return false;
         }
@@ -751,7 +779,8 @@ void D2dRenderer::DrawLabel(const std::wstring& text,
                             DWRITE_TEXT_ALIGNMENT hAlign,
                             DWRITE_PARAGRAPH_ALIGNMENT vAlign,
                             bool ellipsis,
-                            bool wordWrap) {
+                            bool wordWrap,
+                            bool cacheLayout) {
     if (!d2dCtx_ || !dwriteFactory_ || !brush_ || text.empty()) return;
     IDWriteTextFormat* fmt = GetTextFormat(style);
     if (!fmt) return;
@@ -759,25 +788,11 @@ void D2dRenderer::DrawLabel(const std::wstring& text,
     const float maxW = std::max(1.0f, rc.right - rc.left);
     const float maxH = std::max(1.0f, rc.bottom - rc.top);
 
-    LayoutKey key{};
-    key.text = text;
-    key.maxW = static_cast<uint32_t>(std::lround(maxW));
-    key.maxH = static_cast<uint32_t>(std::lround(maxH));
-    key.flags = static_cast<uint32_t>(style) |
-                (static_cast<uint32_t>(hAlign) << 8) |
-                (static_cast<uint32_t>(vAlign) << 12) |
-                (ellipsis ? (1u << 16) : 0u) |
-                (wordWrap ? (1u << 17) : 0u);
-
-    IDWriteTextLayout* layoutPtr = nullptr;
-    auto it = layoutCache_.find(key);
-    if (it != layoutCache_.end()) {
-        layoutPtr = it->second.Get();
-    } else {
+    auto buildLayout = [&]() -> Microsoft::WRL::ComPtr<IDWriteTextLayout> {
         Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
         if (FAILED(dwriteFactory_->CreateTextLayout(
                 text.c_str(), static_cast<UINT32>(text.size()), fmt, maxW, maxH, &layout)) || !layout) {
-            return;
+            return nullptr;
         }
         layout->SetTextAlignment(hAlign);
         layout->SetParagraphAlignment(vAlign);
@@ -785,12 +800,39 @@ void D2dRenderer::DrawLabel(const std::wstring& text,
         DWRITE_TRIMMING trim{};
         trim.granularity = (ellipsis && !wordWrap) ? DWRITE_TRIMMING_GRANULARITY_CHARACTER : DWRITE_TRIMMING_GRANULARITY_NONE;
         layout->SetTrimming(&trim, (ellipsis && !wordWrap) ? ellipsisSign_.Get() : nullptr);
+        return layout;
+    };
 
-        if (layoutCache_.size() >= 160) {
-            layoutCache_.clear();
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> transientLayout;
+    IDWriteTextLayout* layoutPtr = nullptr;
+
+    if (!cacheLayout) {
+        transientLayout = buildLayout();
+        if (!transientLayout) return;
+        layoutPtr = transientLayout.Get();
+    } else {
+        LayoutKey key{};
+        key.text = text;
+        key.maxW = static_cast<uint32_t>(std::lround(maxW));
+        key.maxH = static_cast<uint32_t>(std::lround(maxH));
+        key.flags = static_cast<uint32_t>(style) |
+                    (static_cast<uint32_t>(hAlign) << 8) |
+                    (static_cast<uint32_t>(vAlign) << 12) |
+                    (ellipsis ? (1u << 16) : 0u) |
+                    (wordWrap ? (1u << 17) : 0u);
+
+        auto it = layoutCache_.find(key);
+        if (it != layoutCache_.end()) {
+            layoutPtr = it->second.Get();
+        } else {
+            auto layout = buildLayout();
+            if (!layout) return;
+            if (layoutCache_.size() >= 160) {
+                layoutCache_.clear();
+            }
+            layoutPtr = layout.Get();
+            layoutCache_.emplace(std::move(key), std::move(layout));
         }
-        layoutPtr = layout.Get();
-        layoutCache_.emplace(std::move(key), std::move(layout));
     }
 
     brush_->SetColor(color);

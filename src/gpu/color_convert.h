@@ -11,8 +11,8 @@
 
 namespace fr {
 
-// Zero-copy hardware BGRA -> NV12 converter & GPU scaler using ID3D11VideoProcessor.
-// Pre-allocates a fixed ring of NV12 textures and caches input views for persistent textures.
+// Zero-copy hardware BGRA -> NV12 converter & GPU scaler using ID3D11VideoProcessor,
+// with a lightweight D3D11 sharpened area-downscale shader when scaling below native resolution.
 class ColorConverter {
 public:
     static constexpr size_t kPoolSize = 6;
@@ -25,10 +25,20 @@ public:
                              uint32_t srcHeight = 0,
                              bool cacheInputView = false);
 
-    void ClearInputViewCache() noexcept { inputViewCache_.clear(); }
+    void ClearInputViewCache() noexcept {
+        inputViewCache_.clear();
+        downscaleSrvCache_.clear();
+    }
 
 private:
     bool EnsureProcessor(uint32_t inWidth, uint32_t inHeight);
+    bool EnsureDownscalePipeline();
+    ID3D11Texture2D* RunSharpenedDownscale(ID3D11Texture2D* bgraInput,
+                                           uint32_t texW,
+                                           uint32_t texH,
+                                           uint32_t cropW,
+                                           uint32_t cropH,
+                                           bool cacheInputView);
 
     D3DContext* gpu_ = nullptr;
     uint32_t outWidth_ = 0;
@@ -40,6 +50,17 @@ private:
 
     Microsoft::WRL::ComPtr<ID3D11VideoProcessorEnumerator> enumerator_;
     Microsoft::WRL::ComPtr<ID3D11VideoProcessor> processor_;
+
+    // GPU sharpened downscale pass (used only when cropW > outWidth_ || cropH > outHeight_)
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> downscaleVs_;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> downscalePs_;
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> downscaleSampler_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> downscaleCb_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> downscaledTex_;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> downscaledRtv_;
+    std::unordered_map<ID3D11Texture2D*, Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>> downscaleSrvCache_;
+    bool downscaleReady_ = false;
+    bool downscaleFailed_ = false;
 
     std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, kPoolSize> nv12Pool_;
     std::array<Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView>, kPoolSize> outputViews_;

@@ -20,7 +20,7 @@ namespace fr {
 // on Optimus laptops (with automatic 2-slot staging fallback), and a 2-slot async bitstream ring.
 class NvencEncoder final : public IVideoEncoder {
 public:
-    static constexpr size_t kBitstreamSlots = 2;
+    static constexpr size_t kBitstreamSlots = 4;
 
     ~NvencEncoder() override;
 
@@ -60,14 +60,17 @@ private:
     HMODULE dll_ = nullptr;
     void* apiTable_ = nullptr;  // Heap-allocated NV_ENCODE_API_FUNCTION_LIST owned by this instance
     void* encoder_ = nullptr;
-    std::array<void*, kBitstreamSlots> bitstreamBuffers_{nullptr, nullptr};
-    std::array<HANDLE, kBitstreamSlots> completionEvents_{nullptr, nullptr};
+    std::array<void*, kBitstreamSlots> bitstreamBuffers_{};
+    std::array<HANDLE, kBitstreamSlots> completionEvents_{};
+    size_t activeSlotCount_ = 1;
     std::deque<PendingAsyncFrame> pendingAsyncSlots_;
     size_t asyncWriteIdx_ = 0;
     bool asyncMode_ = false;
 
     EncodeConfig config_{};
     bool crossGpu_ = false;
+    bool bFramesActive_ = false;
+    std::deque<int64_t> dtsQueue_;
     bool usingSharedHandle_ = false;
     uint64_t framesSubmitted_ = 0;
     uint32_t errorLogCount_ = 0;

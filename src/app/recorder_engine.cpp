@@ -214,8 +214,9 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                     static_cast<void*>(targetHwnd), monAdapter, monOutput);
 
             if (monAdapter != gpu.Info().adapterIndex) {
-                if (!gpu.Initialize(monAdapter)) {
-                    gpu.Initialize(activeAdapter);
+                if (!gpu.Initialize(monAdapter) && !gpu.Initialize(activeAdapter)) {
+                    finishWithError(L"Error: Failed to reinitialize Direct3D 11 for monitor capture.");
+                    return;
                 }
             }
 
@@ -337,7 +338,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             const float mg = micGain_.load(std::memory_order_relaxed);
             micPeak_.store(AudioMixer::ComputePeak(chunk.samples.data(), chunk.samples.size(), mg), std::memory_order_relaxed);
             if (sysRunning) {
-                mixer.PushMicSamples(chunk.samples.data(), chunk.frameCount);
+                mixer.PushMicSamples(chunk.samples.data(), chunk.frameCount, mf.sampleRate, mf.channels);
             } else {
                 chunk.timestampUs = std::max<int64_t>(
                     0, chunk.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));

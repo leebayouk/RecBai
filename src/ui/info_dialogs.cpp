@@ -242,6 +242,13 @@ LRESULT CALLBACK InfoDialog::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         }
         case WM_MOUSEMOVE: {
             if (self) {
+                if (!self->trackingLeave_) {
+                    TRACKMOUSEEVENT tme{};
+                    tme.cbSize = sizeof(tme);
+                    tme.dwFlags = TME_LEAVE;
+                    tme.hwndTrack = hwnd;
+                    if (TrackMouseEvent(&tme)) self->trackingLeave_ = true;
+                }
                 const float dx = ui::PxToDip(static_cast<short>(LOWORD(lParam)), self->dpi_);
                 const float dy = ui::PxToDip(static_cast<short>(HIWORD(lParam)), self->dpi_);
                 int hov = 0;
@@ -249,6 +256,16 @@ LRESULT CALLBACK InfoDialog::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 else if (self->isAbout_ && PtInRc(dx, dy, self->secondaryBtnRc_)) hov = 2;
                 if (hov != self->hoveredBtn_) {
                     self->hoveredBtn_ = hov;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+            return 0;
+        }
+        case WM_MOUSELEAVE: {
+            if (self) {
+                self->trackingLeave_ = false;
+                if (self->hoveredBtn_ != 0) {
+                    self->hoveredBtn_ = 0;
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
             }
@@ -321,6 +338,7 @@ void InfoDialog::ShowAbout(HWND ownerHwnd,
     onOpenWhatsNew_ = std::move(onOpenWhatsNew);
     dipW_ = 524.0f;
     dipH_ = 496.0f;
+    trackingLeave_ = false;
     hoveredBtn_ = 0;
     pressedBtn_ = 0;
 
@@ -372,6 +390,7 @@ void InfoDialog::ShowWhatsNew(HWND ownerHwnd,
     onOpenWhatsNew_ = nullptr;
     dipW_ = 532.0f;
     dipH_ = 456.0f;
+    trackingLeave_ = false;
     hoveredBtn_ = 0;
     pressedBtn_ = 0;
 

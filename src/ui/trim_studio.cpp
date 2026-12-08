@@ -72,7 +72,7 @@ void TrimStudio::TogglePlayback() {
 void TrimStudio::StopPreviewWorker() {
     {
         std::lock_guard<std::mutex> lock(previewMutex_);
-        previewStop_ = true;
+        previewStop_.store(true, std::memory_order_release);
         previewHasReq_ = false;
     }
     previewCv_.notify_all();
@@ -82,7 +82,7 @@ void TrimStudio::StopPreviewWorker() {
     previewer_.Close();
     {
         std::lock_guard<std::mutex> lock(previewMutex_);
-        previewStop_ = false;
+        previewStop_.store(false, std::memory_order_release);
         previewFailed_ = false;
         previewDirty_ = false;
         previewBgra_.clear();
@@ -127,9 +127,9 @@ void TrimStudio::StartPreviewWorker(const std::wstring& srcPathW, HWND targetHwn
             {
                 std::unique_lock<std::mutex> lock(previewMutex_);
                 previewCv_.wait(lock, [&]() {
-                    return previewStop_ || previewHasReq_;
+                    return previewStop_.load(std::memory_order_acquire) || previewHasReq_;
                 });
-                if (previewStop_) break;
+                if (previewStop_.load(std::memory_order_acquire)) break;
                 reqSec = previewReqSec_;
                 maxW = previewMaxW_;
                 maxH = previewMaxH_;
@@ -140,7 +140,7 @@ void TrimStudio::StartPreviewWorker(const std::wstring& srcPathW, HWND targetHwn
             if (previewer_.DecodeFrameAt(reqSec, maxW, maxH, localBgra, fw, fh)) {
                 {
                     std::lock_guard<std::mutex> lock(previewMutex_);
-                    if (previewStop_) break;
+                    if (previewStop_.load(std::memory_order_acquire)) break;
                     previewFailed_ = false;
                     previewBgra_.swap(localBgra);
                     previewW_ = fw;
@@ -167,9 +167,9 @@ void TrimStudio::StartPreviewWorker(const std::wstring& srcPathW, HWND targetHwn
             if (!waveformLoaded) {
                 waveformLoaded = true;
                 std::vector<float> peaks;
-                if (ExtractAudioWaveformPeaks(srcUtf8, 96, peaks)) {
+                if (ExtractAudioWaveformPeaks(srcUtf8, 96, peaks, &previewStop_)) {
                     std::lock_guard<std::mutex> lock(previewMutex_);
-                    if (!previewStop_) {
+                    if (!previewStop_.load(std::memory_order_acquire)) {
                         waveformPeaks_.swap(peaks);
                     }
                     if (targetHwnd && IsWindow(targetHwnd) && !shuttingDown_.load(std::memory_order_acquire)) {
@@ -490,6 +490,10 @@ void TrimStudio::Paint() {
         previewBmpH_ = 0;
         brush_.Reset();
         rt_.Reset();
+        {
+            std::lock_guard<std::mutex> lock(previewMutex_);
+            if (!previewBgra_.empty()) previewDirty_ = true;
+        }
     }
 }
 
@@ -656,6 +660,13 @@ LRESULT CALLBACK TrimStudio::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         }
         case WM_MOUSEMOVE: {
             if (self) {
+                if (!self->trackingLeave_) {
+                    TRACKMOUSEEVENT tme{};
+                    tme.cbSize = sizeof(tme);
+                    tme.dwFlags = TME_LEAVE;
+                    tme.hwndTrack = hwnd;
+                    if (TrackMouseEvent(&tme)) self->trackingLeave_ = true;
+                }
                 const float dx = ui::PxToDip(static_cast<short>(LOWORD(lParam)), self->dpi_);
                 const float dy = ui::PxToDip(static_cast<short>(HIWORD(lParam)), self->dpi_);
                 if (self->dragMode_ != 0) {
@@ -683,6 +694,16 @@ LRESULT CALLBACK TrimStudio::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 else if (PtInRc(dx, dy, self->closeBtnRc_)) hov = 5;
                 if (hov != self->hoveredBtn_) {
                     self->hoveredBtn_ = hov;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+            return 0;
+        }
+        case WM_MOUSELEAVE: {
+            if (self) {
+                self->trackingLeave_ = false;
+                if (self->hoveredBtn_ != 0) {
+                    self->hoveredBtn_ = 0;
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
             }
@@ -853,7 +874,6 @@ bool TrimStudio::Open(HWND ownerHwnd,
                       UINT dpi,
                       const std::wstring& sourcePath,
                       bool fromPostRecord,
-                      bool audioCueEnabled,
                       TrimStudioCallbacks callbacks) {
     if (trimBusy_.load(std::memory_order_acquire)) return false;
     if (sourcePath.empty() || GetFileAttributesW(sourcePath.c_str()) == INVALID_FILE_ATTRIBUTES) {
@@ -888,7 +908,7 @@ bool TrimStudio::Open(HWND ownerHwnd,
     d2dFactory_ = d2dFactory;
     dwriteFactory_ = dwriteFactory;
     dpi_ = (dpi > 0) ? dpi : 96u;
-    audioCueEnabled_ = audioCueEnabled;
+    trackingLeave_ = false;
     callbacks_ = std::move(callbacks);
     sourcePath_ = sourcePath;
     ui::SplitFilePath(sourcePath_, origDir_, origStem_, origExt_);

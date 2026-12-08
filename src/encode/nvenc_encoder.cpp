@@ -180,6 +180,8 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
     errorLogCount_ = 0;
     asyncMode_ = false;
     asyncWriteIdx_ = 0;
+    bFramesActive_ = false;
+    dtsQueue_.clear();
     pendingAsyncSlots_.clear();
 
     dll_ = LoadLibraryW(L"nvEncodeAPI64.dll");
@@ -297,11 +299,15 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
     }
 
     encCfg.gopLength = (config_.fpsNum / std::max(1u, config_.fpsDen)) * std::max(1u, config_.gopSeconds);
-    encCfg.frameIntervalP = 1;  // 1-in 1-out (VFR-safe monotonic DTS + zero B-frame buffer collision)
+    // Enable 2 B-frames at 30..60 FPS on H.264/HEVC (~15-20% smaller files at identical sharpness);
+    // keep 1-in 1-out (0 B-frames) above 60 FPS for minimum latency.
+    const bool wantBFrames = (config_.fpsNum <= 60u) &&
+                             (config_.codec == VideoCodec::H264 || config_.codec == VideoCodec::HEVC);
+    encCfg.frameIntervalP = wantBFrames ? 3 : 1;
 
     // Never allocate CUDA lookahead shaders that steal 3D rendering cores from the game.
     encCfg.rcParams.enableLookahead = 0;
-    encCfg.rcParams.zeroReorderDelay = 1;
+    encCfg.rcParams.zeroReorderDelay = wantBFrames ? 0 : 1;
 
     // Spatial AQ runs on CUDA cores: enable up to 120 FPS for crisp text/edges, disable at 144/165 FPS
     // so pure fixed-function NVENC silicon handles the high frame rate with zero game FPS drop.
@@ -382,6 +388,12 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
     initParams.encodeConfig = &encCfg;
 
     st = api->nvEncInitializeEncoder(encoder_, &initParams);
+    if (st != NV_ENC_SUCCESS && encCfg.frameIntervalP > 1) {
+        // Older Pascal GPUs support H.264 B-frames but not HEVC B-frames; fall back to P-only cleanly.
+        encCfg.frameIntervalP = 1;
+        encCfg.rcParams.zeroReorderDelay = 1;
+        st = api->nvEncInitializeEncoder(encoder_, &initParams);
+    }
     if (st != NV_ENC_SUCCESS && initParams.enableEncodeAsync) {
         initParams.enableEncodeAsync = 0;
         st = api->nvEncInitializeEncoder(encoder_, &initParams);
@@ -402,9 +414,10 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
     }
 
     asyncMode_ = (initParams.enableEncodeAsync != 0);
-    const size_t slotsToCreate = asyncMode_ ? kBitstreamSlots : 1u;
+    bFramesActive_ = (encCfg.frameIntervalP > 1);
+    activeSlotCount_ = bFramesActive_ ? kBitstreamSlots : (asyncMode_ ? 2u : 1u);
 
-    for (size_t i = 0; i < slotsToCreate; ++i) {
+    for (size_t i = 0; i < activeSlotCount_; ++i) {
         NV_ENC_CREATE_BITSTREAM_BUFFER bsParams{};
         bsParams.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
         st = api->nvEncCreateBitstreamBuffer(encoder_, &bsParams);
@@ -433,8 +446,8 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
         }
     }
 
-    LogLine("INFO", "NvencEncoder initialized (crossGpu=%d, async=%d, %ux%u @ %u fps, preset=%s, codec=%d, AQ=%d).",
-            crossGpu_ ? 1 : 0, asyncMode_ ? 1 : 0, config_.width, config_.height, config_.fpsNum,
+    LogLine("INFO", "NvencEncoder initialized (crossGpu=%d, async=%d, bFrames=%d, %ux%u @ %u fps, preset=%s, codec=%d, AQ=%d).",
+            crossGpu_ ? 1 : 0, asyncMode_ ? 1 : 0, bFramesActive_ ? 2 : 0, config_.width, config_.height, config_.fpsNum,
             ultraHighFps ? "P3-LL" : (highFps ? "P4-LL" : "P5-HQ"),
             static_cast<int>(config_.codec), encCfg.rcParams.enableAQ ? 1 : 0);
     return true;
@@ -526,9 +539,12 @@ ID3D11Texture2D* NvencEncoder::TransferSharedSlotToNv(ID3D11Texture2D* nv12Textu
 
 bool NvencEncoder::EnsureCrossGpuSurfaces(const D3D11_TEXTURE2D_DESC& srcDesc) {
     if (!captureDevice_ || !ownedNvDevice_) return false;
-    const bool ready = usingSharedHandle_
-                           ? (sharedCaptureTex_[0] && sharedCaptureTex_[1] && sharedNvTex_[0] && sharedNvTex_[1] && nvUploadTex_[0] && nvUploadTex_[1])
-                           : (captureStaging_[0] && captureStaging_[1] && nvStagingTex_ && nvUploadTex_[0] && nvUploadTex_[1]);
+    bool uploadReady = true;
+    for (size_t i = 0; i < kBitstreamSlots; ++i) {
+        if (!nvUploadTex_[i]) { uploadReady = false; break; }
+        if (usingSharedHandle_ && (!sharedCaptureTex_[i] || !sharedNvTex_[i])) { uploadReady = false; break; }
+    }
+    const bool ready = uploadReady && (usingSharedHandle_ || (captureStaging_[0] && captureStaging_[1] && nvStagingTex_));
     if (ready &&
         stagingDesc_.Width == srcDesc.Width && stagingDesc_.Height == srcDesc.Height &&
         stagingDesc_.Format == srcDesc.Format) {
@@ -668,7 +684,15 @@ void NvencEncoder::DrainAsyncSlot(const PendingAsyncFrame& item, std::vector<Enc
                 pkt.data.resize(lock.bitstreamSizeInBytes);
                 std::memcpy(pkt.data.data(), lock.bitstreamBufferPtr, lock.bitstreamSizeInBytes);
                 pkt.ptsUs = static_cast<int64_t>(lock.outputTimeStamp);
-                pkt.dtsUs = pkt.ptsUs;
+                if (bFramesActive_ && !dtsQueue_.empty()) {
+                    const int64_t frameDurUs = 1'000'000LL / static_cast<int64_t>(std::max(1u, config_.fpsNum));
+                    const int64_t rawDts = std::min(dtsQueue_.front(), pkt.ptsUs);
+                    dtsQueue_.pop_front();
+                    pkt.dtsUs = std::max(rawDts, pkt.ptsUs - 2 * frameDurUs);
+                } else {
+                    pkt.dtsUs = pkt.ptsUs;
+                    if (!dtsQueue_.empty()) dtsQueue_.pop_front();
+                }
                 pkt.keyframe = (lock.pictureType == NV_ENC_PIC_TYPE_IDR || lock.pictureType == NV_ENC_PIC_TYPE_I);
                 outPackets.push_back(std::move(pkt));
             }
@@ -723,7 +747,7 @@ bool NvencEncoder::EncodeNativeTexture(ID3D11Texture2D* encodeTex,
         return false;
     }
 
-    const size_t slot = asyncMode_ ? asyncWriteIdx_ : 0u;
+    const size_t slot = (activeSlotCount_ > 1u) ? asyncWriteIdx_ : 0u;
 
     NV_ENC_PIC_PARAMS pic{};
     pic.version = NV_ENC_PIC_PARAMS_VER;
@@ -748,21 +772,27 @@ bool NvencEncoder::EncodeNativeTexture(ID3D11Texture2D* encodeTex,
         return false;
     }
     ++framesSubmitted_;
+    if (bFramesActive_) {
+        const int64_t frameDurUs = 1'000'000LL / static_cast<int64_t>(std::max(1u, config_.fpsNum));
+        if (dtsQueue_.empty()) {
+            dtsQueue_.push_back(ptsUs - 2 * frameDurUs);
+            dtsQueue_.push_back(ptsUs - frameDurUs);
+        }
+        dtsQueue_.push_back(ptsUs);
+    }
+
+    pendingAsyncSlots_.push_back(PendingAsyncFrame{slot, mapParams.mappedResource});
+    if (activeSlotCount_ > 1u) {
+        asyncWriteIdx_ = (asyncWriteIdx_ + 1u) % activeSlotCount_;
+    }
 
     if (encStatus == NV_ENC_SUCCESS) {
-        if (asyncMode_) {
-            asyncWriteIdx_ = (asyncWriteIdx_ + 1u) % kBitstreamSlots;
-            pendingAsyncSlots_.push_back(PendingAsyncFrame{slot, mapParams.mappedResource});
-            if (pendingAsyncSlots_.size() >= kBitstreamSlots) {
-                const PendingAsyncFrame readyItem = pendingAsyncSlots_.front();
-                pendingAsyncSlots_.pop_front();
-                DrainAsyncSlot(readyItem, outPackets);
-            }
-        } else {
-            DrainAsyncSlot(PendingAsyncFrame{0, mapParams.mappedResource}, outPackets);
+        const size_t keepInFlight = (asyncMode_ && !bFramesActive_) ? 1u : 0u;
+        while (pendingAsyncSlots_.size() > keepInFlight) {
+            const PendingAsyncFrame readyItem = pendingAsyncSlots_.front();
+            pendingAsyncSlots_.pop_front();
+            DrainAsyncSlot(readyItem, outPackets);
         }
-    } else {
-        api->nvEncUnmapInputResource(encoder_, mapParams.mappedResource);
     }
     return true;
 }
@@ -787,7 +817,7 @@ bool NvencEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     }
 
     if (usingSharedHandle_) {
-        const size_t uploadSlot = asyncMode_ ? asyncWriteIdx_ : 0u;
+        const size_t uploadSlot = (activeSlotCount_ > 1u) ? asyncWriteIdx_ : 0u;
         if (ID3D11Texture2D* nvTex = TransferSharedSlotToNv(nv12Texture, uploadSlot)) {
             return EncodeNativeTexture(nvTex, ptsUs, outPackets);
         }
@@ -810,7 +840,7 @@ bool NvencEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     pendingStagingPts_ = ptsUs;
     stagingWriteIdx_ = readSlot;
 
-    const size_t uploadSlot = asyncMode_ ? asyncWriteIdx_ : 0u;
+    const size_t uploadSlot = (activeSlotCount_ > 1u) ? asyncWriteIdx_ : 0u;
     ID3D11Texture2D* nvTex = UploadStagingSlotToNv(readSlot, uploadSlot);
     if (!nvTex) {
         return false;
@@ -827,30 +857,27 @@ bool NvencEncoder::Flush(std::vector<EncodedPacket>& outPackets) {
     if (crossGpu_ && hasPendingStaging_) {
         const size_t lastSlot = 1u - stagingWriteIdx_;
         hasPendingStaging_ = false;
-        const size_t uploadSlot = asyncMode_ ? asyncWriteIdx_ : 0u;
+        const size_t uploadSlot = (activeSlotCount_ > 1u) ? asyncWriteIdx_ : 0u;
         if (ID3D11Texture2D* nvTex = UploadStagingSlotToNv(lastSlot, uploadSlot)) {
             EncodeNativeTexture(nvTex, pendingStagingPts_, outPackets);
         }
+    }
+
+    if (framesSubmitted_ > 0) {
+        // Send EOS before draining buffered B-frame slots so NVENC flushes reordered frames into their
+        // already-submitted outputBitstream buffers.
+        NV_ENC_PIC_PARAMS eos{};
+        eos.version = NV_ENC_PIC_PARAMS_VER;
+        eos.encodePicFlags = NV_ENC_PIC_FLAG_EOS;
+        eos.outputBitstream = nullptr;
+        eos.completionEvent = nullptr;
+        (void)api->nvEncEncodePicture(encoder_, &eos);
     }
 
     while (!pendingAsyncSlots_.empty()) {
         const PendingAsyncFrame readyItem = pendingAsyncSlots_.front();
         pendingAsyncSlots_.pop_front();
         DrainAsyncSlot(readyItem, outPackets);
-    }
-
-    if (framesSubmitted_ == 0) {
-        return true;
-    }
-    // Per NVIDIA NVENC SDK spec, EOS passes outputBitstream=nullptr and never calls nvEncLockBitstream.
-    NV_ENC_PIC_PARAMS eos{};
-    eos.version = NV_ENC_PIC_PARAMS_VER;
-    eos.encodePicFlags = NV_ENC_PIC_FLAG_EOS;
-    eos.outputBitstream = nullptr;
-    eos.completionEvent = asyncMode_ ? completionEvents_[0] : nullptr;
-    const NVENCSTATUS eosSt = api->nvEncEncodePicture(encoder_, &eos);
-    if (asyncMode_ && eosSt == NV_ENC_SUCCESS && completionEvents_[0]) {
-        WaitForSingleObject(completionEvents_[0], 500);
     }
     return true;
 }

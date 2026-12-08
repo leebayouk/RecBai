@@ -45,6 +45,7 @@ private:
     int64_t failedWgcUntilUs_ = 0;
     bool usingDxgi_ = false;
     int64_t lastProbeUs_ = 0;
+    uint64_t lastWindowEpoch_ = 0;
 
     std::unique_ptr<ICaptureSource> active_;
 };

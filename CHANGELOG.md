@@ -1,5 +1,26 @@
 # Changelog
 
+## v2.1.5
+- **Critical Video, Encoder & Muxer Bug Fixes:**
+  - `ColorConverter`: Bound `downscaleCb_` to `VSSetConstantBuffers(0, 1, &cbPtr)`, checked `D3D11_BIND_SHADER_RESOURCE` before creating SRVs, and reset `downscaleReady_`/`downscaleFailed_` on re-initialization.
+  - `AsyncWriter`: Replaced single `reusableVideoBuf` with an 8-slot `AVBufferRef*` ring that verifies `av_buffer_is_writable()` before reuse so queued interleaved packets are never overwritten in place.
+  - `NvencEncoder`: Expanded `kBitstreamSlots` to 4, set `zeroReorderDelay = 0` when B-frames are enabled, properly queued `NV_ENC_ERR_NEED_MORE_INPUT` slots, and sent `NV_ENC_PIC_FLAG_EOS` before draining buffered B-frames on `Flush()`.
+  - `RecorderEngine` & `AudioMixer`: Passed live mic format into `PushMicSamples` to eliminate the mic resampler startup race and added an early error return if Window Mode monitor fallback fails D3D11 reinitialization.
+- **UI Glitch Fixes & Code Cleanup:**
+  - `win32_ui.cpp`: Tracked `previewedGameHwnd`/`previewedGameFullscreen` separately from `detectedGameHwnd`, re-probed on `CaptureResult::Closed` in Active Game mode, skipped hidden-tray stats string formatting/repaints, and deduplicated session stop cleanup into `FinalizeStoppedSession`.
+  - `TrimStudio`, `InfoDialog`, & `quick_trim.cpp`: Marked `previewDirty_ = true` on `D2DERR_RECREATE_TARGET`, added atomic cancellation to `ExtractAudioWaveformPeaks`, added `TrackMouseEvent(TME_LEAVE)` + `WM_MOUSELEAVE` to both dialogs, and removed dead settings/dialog fields.
+
+## v2.1.4
+- **Video & Recording Quality Optimization (`src/util/clock.h`, `src/capture/dxgi_capture.cpp`, `src/capture/wgc_capture.cpp`, `src/encode/nvenc_encoder.h/.cpp`, `src/gpu/color_convert.h/.cpp`):**
+  - Switched DXGI and WGC frame timestamps to compositor hardware presentation timestamps (`LastPresentTime` and `SystemRelativeTime`) with QPC bounds validation for smoother high-FPS pacing.
+  - Enabled 2 B-frames (`frameIntervalP = 3`) on NVIDIA NVENC at 30–60 FPS for H.264/HEVC with monotonic DTS tracking and automatic P-only fallback on older Pascal GPUs.
+  - Added a D3D11 sharpened area-downscale pixel shader in `ColorConverter` when recording below native resolution so HUD text and crosshairs stay crisp.
+- **Lightweight Runtime & Memory Efficiency (`src/ui/d2d_renderer.h/.cpp`, `src/app/win32_ui.cpp`, `src/util/window_finder.h/.cpp`, `src/capture/game_watcher.h/.cpp`, `src/mux/async_writer.cpp`, `CMakeLists.txt`):**
+  - Added `D2dRenderer::SuspendForHidden()` to release swap-chain backbuffers and call `IDXGIDevice3::Trim()` when RecBai is hidden to the system tray.
+  - Bypassed `layoutCache_` for rapidly updating timer, telemetry, status, storage, and volume readouts to prevent every-16-second cache flushes.
+  - Replaced 250 ms polling in `GameCaptureSource` with a lightweight `SetWinEventHook` foreground/minimize epoch counter.
+  - Reused a persistent `AVBufferRef` in `AsyncWriter` to eliminate per-frame `av_new_packet` allocations and enabled MSVC Release `/GL` + `/LTCG` + `/OPT:REF` + `/OPT:ICF`.
+
 ## v2.1.3
 - **Hid RecBai UI in Active Game & Window Modes (`src/ui/ui_utils.h`, `src/app/win32_ui.cpp`, `src/ui/d2d_dropdown.cpp`, `src/ui/info_dialogs.cpp`, `src/ui/trim_studio.cpp`):**
   - Applied `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` (with `WDA_MONITOR` fallback on older Windows 10 builds) to the RecBai main window and all owned popups whenever Active Game or Window mode is selected, preventing RecBai's UI from appearing over the game in Live Preview or recorded video.

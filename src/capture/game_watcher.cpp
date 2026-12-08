@@ -92,7 +92,8 @@ bool GameCaptureSource::Initialize(D3DContext& gpu,
     failedWgcHwnd_ = nullptr;
     failedWgcUntilUs_ = 0;
     usingDxgi_ = false;
-    lastProbeUs_ = 0;
+    lastProbeUs_ = NowMicroseconds();
+    lastWindowEpoch_ = GetWindowStateEpoch();
 
     CheckActiveTarget();
     if (!active_) {
@@ -193,7 +194,10 @@ void GameCaptureSource::CheckActiveTarget() {
 
 CaptureResult GameCaptureSource::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFrame) {
     const int64_t now = NowMicroseconds();
-    if (now - lastProbeUs_ >= 250'000LL) {
+    const uint64_t epoch = GetWindowStateEpoch();
+    // React immediately to foreground/minimize WinEvents; run a 1.5s fallback check for display-mode changes.
+    if (epoch != lastWindowEpoch_ || (now - lastProbeUs_) >= 1'500'000LL) {
+        lastWindowEpoch_ = epoch;
         lastProbeUs_ = now;
         CheckActiveTarget();
     }

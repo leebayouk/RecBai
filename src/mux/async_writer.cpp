@@ -5,6 +5,7 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <climits>
 #include <cstring>
@@ -353,6 +354,8 @@ bool AsyncWriter::Start(const WriterConfig& config) {
         }
 
         AVPacket* avPkt = av_packet_alloc();
+        std::array<AVBufferRef*, 8> videoBufPool{};
+        size_t videoBufPoolIdx = 0;
         if (!avPkt) {
             LogLine("ERROR", "AsyncWriter: av_packet_alloc failed.");
             cleanup();
@@ -407,8 +410,32 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             const int64_t relDts = (pkt.dtsUs <= pkt.ptsUs) ? (pkt.dtsUs - firstPtsUs) : relPts;
 
             av_packet_unref(avPkt);
-            if (av_new_packet(avPkt, static_cast<int>(pkt.data.size())) < 0) return true;
+            const int pktSize = static_cast<int>(pkt.data.size());
+            const size_t paddedSize = pkt.data.size() + AV_INPUT_BUFFER_PADDING_SIZE;
+            AVBufferRef* pktRef = nullptr;
+            for (size_t attempt = 0; attempt < videoBufPool.size(); ++attempt) {
+                const size_t idx = (videoBufPoolIdx + attempt) % videoBufPool.size();
+                AVBufferRef*& slot = videoBufPool[idx];
+                if (!slot || av_buffer_is_writable(slot)) {
+                    if (!slot || slot->size < paddedSize) {
+                        if (av_buffer_realloc(&slot, paddedSize) < 0 || !slot) {
+                            break;
+                        }
+                    }
+                    pktRef = av_buffer_ref(slot);
+                    videoBufPoolIdx = (idx + 1u) % videoBufPool.size();
+                    break;
+                }
+            }
+            if (!pktRef) {
+                pktRef = av_buffer_alloc(paddedSize);
+                if (!pktRef) return true;
+            }
+            avPkt->buf = pktRef;
+            avPkt->data = pktRef->data;
+            avPkt->size = pktSize;
             std::memcpy(avPkt->data, pkt.data.data(), pkt.data.size());
+            std::memset(avPkt->data + pkt.data.size(), 0, AV_INPUT_BUFFER_PADDING_SIZE);
             avPkt->stream_index = videoStream->index;
 
             const int64_t nominalDur = std::max<int64_t>(
@@ -489,6 +516,9 @@ bool AsyncWriter::Start(const WriterConfig& config) {
         }
 
         av_packet_free(&avPkt);
+        for (AVBufferRef*& slot : videoBufPool) {
+            av_buffer_unref(&slot);
+        }
         cleanup();
 #else
         std::ofstream out(config_.outputPath, std::ios::binary | std::ios::trunc);

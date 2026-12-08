@@ -37,7 +37,6 @@ public:
               UINT dpi,
               const std::wstring& sourcePath,
               bool fromPostRecord,
-              bool audioCueEnabled,
               TrimStudioCallbacks callbacks);
 
     void Close();
@@ -80,7 +79,7 @@ private:
     IDWriteFactory* dwriteFactory_ = nullptr;
     UINT dpi_ = 96;
     bool usesDwmCorners_ = false;
-    bool audioCueEnabled_ = true;
+    bool trackingLeave_ = false;
     float dipW_ = 580.0f;
     float dipH_ = 556.0f;
 
@@ -137,7 +136,7 @@ private:
     std::thread previewThread_;
     std::mutex previewMutex_;
     std::condition_variable previewCv_;
-    bool previewStop_ = false;
+    std::atomic<bool> previewStop_{false};
     bool previewHasReq_ = false;
     bool previewFailed_ = false;
     double previewReqSec_ = 0.0;

@@ -7,19 +7,23 @@
 
 namespace fr {
 
-inline int64_t NowMicroseconds() noexcept {
+inline int64_t QpcTicksToMicroseconds(int64_t qpcTicks) noexcept {
     static const int64_t freq = []() {
         LARGE_INTEGER f{};
         QueryPerformanceFrequency(&f);
         return f.QuadPart > 0 ? f.QuadPart : 1;
     }();
 
+    // Avoid overflow for long uptimes by splitting seconds and remainder.
+    const int64_t wholeSeconds = qpcTicks / freq;
+    const int64_t remainder = qpcTicks % freq;
+    return wholeSeconds * 1'000'000LL + (remainder * 1'000'000LL) / freq;
+}
+
+inline int64_t NowMicroseconds() noexcept {
     LARGE_INTEGER counter{};
     QueryPerformanceCounter(&counter);
-    // Avoid overflow for long uptimes by splitting seconds and remainder.
-    const int64_t wholeSeconds = counter.QuadPart / freq;
-    const int64_t remainder = counter.QuadPart % freq;
-    return wholeSeconds * 1'000'000LL + (remainder * 1'000'000LL) / freq;
+    return QpcTicksToMicroseconds(counter.QuadPart);
 }
 
 class MmcssGuard {

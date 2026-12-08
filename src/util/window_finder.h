@@ -33,4 +33,8 @@ bool FindBestGameWindow(WindowInfo& outInfo);
 // Checks whether a specific HWND is a borderless fullscreen window covering its monitor.
 bool IsWindowBorderlessFullscreen(HWND hwnd) noexcept;
 
+// Monotonic foreground/minimize epoch bumped by SetWinEventHook for zero-polling game tracking.
+void NotifyWindowStateChanged() noexcept;
+uint64_t GetWindowStateEpoch() noexcept;
+
 }  // namespace fr

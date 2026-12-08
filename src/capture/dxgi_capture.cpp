@@ -389,15 +389,22 @@ CaptureResult DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFr
         return CaptureResult::Timeout;
     }
     const int64_t nowUs = NowMicroseconds();
+    int64_t frameUs = nowUs;
+    if (!noDesktopChange && frameInfo.LastPresentTime.QuadPart > 0) {
+        const int64_t hwUs = QpcTicksToMicroseconds(frameInfo.LastPresentTime.QuadPart);
+        if (hwUs > 0 && hwUs <= nowUs + 50'000LL && hwUs >= nowUs - 250'000LL) {
+            frameUs = std::min(hwUs, nowUs);
+        }
+    }
     if (noDesktopChange && !noMouseChange) {
         // Static desktop/browser where only the cursor moved: cap cursor-only frames to ~20 FPS to keep files tiny.
-        if (lastMouseOnlyUs_ > 0 && (nowUs - lastMouseOnlyUs_) < 50'000LL) {
+        if (lastMouseOnlyUs_ > 0 && (frameUs - lastMouseOnlyUs_) < 50'000LL) {
             ReleaseFrame();
             return CaptureResult::Timeout;
         }
-        lastMouseOnlyUs_ = nowUs;
+        lastMouseOnlyUs_ = frameUs;
     } else {
-        lastMouseOnlyUs_ = nowUs;
+        lastMouseOnlyUs_ = frameUs;
     }
 
     const HRESULT qiHr = desktopResource.As(&currentTexture_);
@@ -422,7 +429,7 @@ CaptureResult DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFr
     }
 
     outFrame.texture = outputTex;
-    outFrame.timestampUs = nowUs;
+    outFrame.timestampUs = frameUs;
     outFrame.width = width_;
     outFrame.height = height_;
     outFrame.persistentTexture = isPersistent;
