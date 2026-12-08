@@ -989,6 +989,7 @@ void StartLivePreview(UiState& st) {
         return;
     }
 
+    HWND previewMonitorFallbackHwnd = nullptr;
     if (st.settings.captureMode == 2) {
         if (st.windows.empty() || st.selectedWindowIdx < 0 ||
             static_cast<size_t>(st.selectedWindowIdx) >= st.windows.size()) {
@@ -996,25 +997,30 @@ void StartLivePreview(UiState& st) {
             return;
         }
         HWND targetHwnd = st.windows[static_cast<size_t>(st.selectedWindowIdx)].hwnd;
-        if (!targetHwnd || !IsWindow(targetHwnd) || !IsWindowVisible(targetHwnd) || IsIconic(targetHwnd)) {
-            st.previewNotice = L"Selected window is minimized or closed";
+        if (!targetHwnd || !IsWindow(targetHwnd) || !IsWindowVisible(targetHwnd)) {
+            st.previewNotice = L"Selected window is closed - click Refresh";
             return;
         }
-        auto wgc = std::make_unique<WgcCapture>();
-        if (!wgc->InitializeForWindow(uiGpu, targetHwnd, st.settings.captureCursor, 15u)) {
-            st.previewNotice = L"Window preview unavailable";
-            return;
+        if (!IsIconic(targetHwnd) && !IsWindowBorderlessFullscreen(targetHwnd)) {
+            auto wgc = std::make_unique<WgcCapture>();
+            if (wgc->InitializeForWindow(uiGpu, targetHwnd, st.settings.captureCursor, 15u)) {
+                st.previewCapture = std::move(wgc);
+                st.previewIsCrossGpu = false;
+            }
         }
-        st.previewCapture = std::move(wgc);
-        st.previewIsCrossGpu = false;
-    } else {
+        if (!st.previewCapture) {
+            previewMonitorFallbackHwnd = targetHwnd;
+        }
+    }
+    if (!st.previewCapture) {
         uint32_t outIdx = 0;
         D3DContext* capGpu = &uiGpu;
         int targetMonIdx = -1;
         if (st.settings.captureMode == 0 && !st.monitors.empty()) {
             targetMonIdx = std::clamp(st.settings.monitorIndex, 0, static_cast<int>(st.monitors.size() - 1));
-        } else if (st.settings.captureMode == 1 && st.detectedGameHwnd && IsWindow(st.detectedGameHwnd) && !st.monitors.empty()) {
-            HMONITOR hMon = MonitorFromWindow(st.detectedGameHwnd, MONITOR_DEFAULTTONEAREST);
+        } else if (!st.monitors.empty() && (previewMonitorFallbackHwnd || (st.settings.captureMode == 1 && st.detectedGameHwnd && IsWindow(st.detectedGameHwnd)))) {
+            HWND monHwnd = previewMonitorFallbackHwnd ? previewMonitorFallbackHwnd : st.detectedGameHwnd;
+            HMONITOR hMon = MonitorFromWindow(monHwnd, MONITOR_DEFAULTTONEAREST);
             MONITORINFO mi{};
             mi.cbSize = sizeof(mi);
             if (hMon && GetMonitorInfoW(hMon, &mi)) {
@@ -1321,13 +1327,11 @@ void ToggleRecording(UiState& st) {
         }
         if (IsIconic(cfg.targetWindow)) {
             ShowWindow(cfg.targetWindow, SW_RESTORE);
-            for (int wait = 0; wait < 10 && IsIconic(cfg.targetWindow); ++wait) {
+            for (int wait = 0; wait < 5 && IsIconic(cfg.targetWindow); ++wait) {
                 Sleep(20);
             }
-            if (IsIconic(cfg.targetWindow)) {
-                SetUiStatus(st, L"Target window is minimized - Alt-Tab into the game first, or use Active Game mode.");
-                return;
-            }
+            // If UIPI/anti-cheat prevents restoring an elevated game (e.g. Valorant),
+            // RecorderEngine will automatically capture its monitor via DXGI Desktop Duplication.
         }
     } else {
         cfg.mode = CaptureMode::Fullscreen;

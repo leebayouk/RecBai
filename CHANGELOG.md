@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.1.2
+- **Fixed Window Mode `CreateForWindow (0x80070057)` on Valorant & Anti-Cheat Games (`src/app/recorder_engine.cpp`, `src/capture/wgc_capture.h/.cpp`, `src/app/win32_ui.cpp`):**
+  - Added automatic monitor-level DXGI Desktop Duplication fallback (with Optimus display-adapter switching and `WgcCapture::InitializeForMonitor` secondary fallback) whenever `CreateForWindow` is blocked by anti-cheat (Riot Vanguard) or fails on fullscreen/minimized windows.
+  - Added the same automatic monitor fallback to Window Mode Live Confidence Preview so previewing Valorant works without errors.
+  - Canonicalized target HWNDs with `GetAncestor(hwnd, GA_ROOT)` and stopped aborting Window Mode when UIPI blocks `ShowWindow(SW_RESTORE)` on elevated/protected games.
+
 ## v2.1.1
 - **Fixed Game & Window Detection (`src/util/game_detect.h`, `src/util/window_finder.h/.cpp`):**
   - Fixed Valorant and other fullscreen/anti-cheat games disappearing when Alt-Tabbed or minimized (`IsIconic` windows now read `GetWindowPlacement` normal bounds instead of being dropped).

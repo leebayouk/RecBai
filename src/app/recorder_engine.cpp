@@ -10,6 +10,7 @@
 #include "mux/async_writer.h"
 #include "util/clock.h"
 #include "util/logger.h"
+#include "util/window_finder.h"
 
 #include <winrt/base.h>
 
@@ -167,12 +168,71 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             finishWithError(L"Error: Selected window is invalid or closed.");
             return;
         }
-        auto wgc = std::make_unique<WgcCapture>();
-        if (!wgc->InitializeForWindow(gpu, config.targetWindow, config.captureCursor, config.fps)) {
-            finishWithError(L"Error: Windows.Graphics.Capture failed.");
-            return;
+        HWND rootHwnd = GetAncestor(config.targetWindow, GA_ROOT);
+        HWND targetHwnd = (rootHwnd && IsWindow(rootHwnd)) ? rootHwnd : config.targetWindow;
+        const bool preferMonitorFallback = IsIconic(targetHwnd) || IsWindowBorderlessFullscreen(targetHwnd);
+
+        if (!preferMonitorFallback) {
+            auto wgc = std::make_unique<WgcCapture>();
+            if (wgc->InitializeForWindow(gpu, targetHwnd, config.captureCursor, config.fps)) {
+                capture = std::move(wgc);
+            }
         }
-        capture = std::move(wgc);
+
+        // Anti-cheat / elevated games (such as Valorant under Riot Vanguard) or exclusive/borderless
+        // fullscreen windows return E_INVALIDARG (0x80070057) from CreateForWindow.
+        // Fall back seamlessly to DXGI Desktop Duplication on that window's monitor (or WGC monitor capture).
+        if (!capture) {
+            HMONITOR hMon = MonitorFromWindow(targetHwnd, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            const bool hasMonInfo = hMon && GetMonitorInfoW(hMon, &mi);
+
+            uint32_t monAdapter = gpu.Info().adapterIndex;
+            uint32_t monOutput = 0;
+            bool foundMon = false;
+            const auto mons = D3DContext::ListDisplayMonitors();
+            if (hasMonInfo) {
+                for (const auto& m : mons) {
+                    if (m.desktopRect.left == mi.rcMonitor.left &&
+                        m.desktopRect.top == mi.rcMonitor.top &&
+                        m.desktopRect.right == mi.rcMonitor.right &&
+                        m.desktopRect.bottom == mi.rcMonitor.bottom) {
+                        monAdapter = m.adapterIndex;
+                        monOutput = m.outputIndex;
+                        foundMon = true;
+                        break;
+                    }
+                }
+            }
+            if (!foundMon && !mons.empty()) {
+                monAdapter = mons[0].adapterIndex;
+                monOutput = mons[0].outputIndex;
+            }
+
+            LogLine("INFO", "Window WGC unavailable for HWND 0x%p (anti-cheat/fullscreen/minimized); falling back to monitor capture (adapter=%u, output=%u).",
+                    static_cast<void*>(targetHwnd), monAdapter, monOutput);
+
+            if (monAdapter != gpu.Info().adapterIndex) {
+                if (!gpu.Initialize(monAdapter)) {
+                    gpu.Initialize(activeAdapter);
+                }
+            }
+
+            auto dxgi = std::make_unique<DxgiCapture>();
+            if (dxgi->Initialize(gpu, monOutput, config.captureCursor)) {
+                capture = std::move(dxgi);
+            } else if (hMon) {
+                auto wgcMon = std::make_unique<WgcCapture>();
+                if (wgcMon->InitializeForMonitor(gpu, hMon, config.captureCursor, config.fps)) {
+                    capture = std::move(wgcMon);
+                }
+            }
+            if (!capture) {
+                finishWithError(L"Error: Window and monitor capture fallback both failed.");
+                return;
+            }
+        }
     } else {
         auto game = std::make_unique<GameCaptureSource>();
         if (!game->Initialize(gpu, config.monitorIndex, config.captureCursor, config.fps)) {

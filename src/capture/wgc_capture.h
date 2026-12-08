@@ -16,7 +16,7 @@
 
 namespace fr {
 
-// Window and borderless-game capture via Windows.Graphics.Capture (free-threaded frame pool).
+// Window, borderless-game, and monitor capture via Windows.Graphics.Capture (free-threaded frame pool).
 class WgcCapture final : public ICaptureSource {
 public:
     struct CallbackState {
@@ -31,6 +31,7 @@ public:
     static bool SupportsBorderless() noexcept;
 
     bool InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCursor = true, uint32_t targetFps = 0);
+    bool InitializeForMonitor(D3DContext& gpu, HMONITOR hMon, bool captureCursor = true, uint32_t targetFps = 0);
 
     CaptureResult AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFrame) override;
     void ReleaseFrame() override;
@@ -38,13 +39,18 @@ public:
 
     uint32_t Width() const noexcept override { return width_.load(std::memory_order_relaxed); }
     uint32_t Height() const noexcept override { return height_.load(std::memory_order_relaxed); }
-    const char* Name() const noexcept override { return "Windows.Graphics.Capture"; }
+    const char* Name() const noexcept override {
+        return monitorMode_ ? "Windows.Graphics.Capture (Monitor)" : "Windows.Graphics.Capture";
+    }
 
 private:
+    bool InitializeFromItem();
     void Stop();
 
     D3DContext* gpu_ = nullptr;
     HWND hwnd_ = nullptr;
+    HMONITOR hMon_ = nullptr;
+    bool monitorMode_ = false;
     bool captureCursor_ = true;
     uint32_t targetFps_ = 0;
     bool dirtyRegionActive_ = false;

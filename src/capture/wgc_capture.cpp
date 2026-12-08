@@ -58,11 +58,102 @@ void WgcCapture::Stop() {
     cbState_.reset();
 }
 
+bool WgcCapture::InitializeFromItem() {
+    if (!gpu_ || !item_) return false;
+
+    poolSize_ = item_.Size();
+    if (poolSize_.Width <= 0 || poolSize_.Height <= 0) {
+        LogLine("WARN", "WgcCapture: Capture target has zero dimensions.");
+        return false;
+    }
+
+    width_.store(static_cast<uint32_t>(poolSize_.Width), std::memory_order_relaxed);
+    height_.store(static_cast<uint32_t>(poolSize_.Height), std::memory_order_relaxed);
+
+    framePool_ = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(
+        gpu_->WinRTDevice(),
+        wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized,
+        2,
+        poolSize_);
+
+    session_ = framePool_.CreateCaptureSession(item_);
+
+    try {
+        if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
+                L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsCursorCaptureEnabled")) {
+            session_.IsCursorCaptureEnabled(captureCursor_);
+        }
+    } catch (...) {}
+
+    try {
+        if (SupportsBorderless()) {
+            if (winrt::Windows::Foundation::Metadata::ApiInformation::IsMethodPresent(
+                    L"Windows.Graphics.Capture.GraphicsCaptureAccess", L"RequestAccessAsync")) {
+                APTTYPE aptType = APTTYPE_CURRENT;
+                APTTYPEQUALIFIER aptQual = APTTYPEQUALIFIER_NONE;
+                const bool isSta = SUCCEEDED(CoGetApartmentType(&aptType, &aptQual)) &&
+                                   (aptType == APTTYPE_STA || aptType == APTTYPE_MAINSTA);
+                auto op = wgc::GraphicsCaptureAccess::RequestAccessAsync(
+                    wgc::GraphicsCaptureAccessKind::Borderless);
+                if (!isSta) {
+                    (void)op.get();
+                }
+            }
+            session_.IsBorderRequired(false);
+        }
+    } catch (...) {}
+
+    if (targetFps_ > 0) {
+        if constexpr (requires(wgc::GraphicsCaptureSession s, winrt::Windows::Foundation::TimeSpan ts) {
+                          s.MinUpdateInterval(ts);
+                      }) {
+            try {
+                if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
+                        L"Windows.Graphics.Capture.GraphicsCaptureSession", L"MinUpdateInterval")) {
+                    const int64_t ticks = 9'500'000LL / static_cast<int64_t>(targetFps_);
+                    session_.MinUpdateInterval(winrt::Windows::Foundation::TimeSpan{ticks});
+                }
+            } catch (...) {}
+        }
+    }
+
+    if constexpr (requires(wgc::GraphicsCaptureSession s) {
+                      s.DirtyRegionMode(wgc::GraphicsCaptureDirtyRegionMode::ReportOnly);
+                  }) {
+        try {
+            if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
+                    L"Windows.Graphics.Capture.GraphicsCaptureSession", L"DirtyRegionMode")) {
+                session_.DirtyRegionMode(wgc::GraphicsCaptureDirtyRegionMode::ReportOnly);
+                dirtyRegionActive_ = true;
+            }
+        } catch (...) {}
+    }
+
+    auto state = cbState_;
+    closedToken_ = item_.Closed([state](auto&&, auto&&) {
+        state->closed.store(true, std::memory_order_release);
+        state->cv.notify_all();
+    });
+
+    frameArrivedToken_ = framePool_.FrameArrived([state](auto&&, auto&&) {
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->hasPendingFrame = true;
+        }
+        state->cv.notify_one();
+    });
+
+    session_.StartCapture();
+    return true;
+}
+
 bool WgcCapture::InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCursor, uint32_t targetFps) {
     Stop();
 
     gpu_ = &gpu;
     hwnd_ = hwnd;
+    hMon_ = nullptr;
+    monitorMode_ = false;
     captureCursor_ = captureCursor;
     targetFps_ = targetFps;
     dirtyRegionActive_ = false;
@@ -70,8 +161,13 @@ bool WgcCapture::InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCur
     cbState_ = std::make_shared<CallbackState>();
 
     if (!gpu_ || !hwnd_ || !IsWindow(hwnd_)) {
-        LogLine("ERROR", "WgcCapture: Invalid GPU context or HWND.");
+        LogLine("WARN", "WgcCapture: Invalid GPU context or HWND.");
         return false;
+    }
+
+    HWND root = GetAncestor(hwnd_, GA_ROOT);
+    if (root && IsWindow(root)) {
+        hwnd_ = root;
     }
 
     try {
@@ -82,109 +178,72 @@ bool WgcCapture::InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCur
             winrt::guid_of<wgc::IGraphicsCaptureItem>(),
             winrt::put_abi(item_));
         if (FAILED(hr) || !item_) {
-            LogLine("ERROR", "WgcCapture: CreateForWindow failed (0x%08X).", static_cast<unsigned>(hr));
+            LogLine("WARN", "WgcCapture: CreateForWindow failed (0x%08X, hwnd=0x%p, iconic=%d, vis=%d).",
+                    static_cast<unsigned>(hr), static_cast<void*>(hwnd_),
+                    IsIconic(hwnd_) ? 1 : 0, IsWindowVisible(hwnd_) ? 1 : 0);
             return false;
         }
-
-        poolSize_ = item_.Size();
-        if (poolSize_.Width <= 0 || poolSize_.Height <= 0) {
-            LogLine("ERROR", "WgcCapture: Target window has zero dimensions.");
+        if (!InitializeFromItem()) {
+            Stop();
             return false;
         }
-
-        width_.store(static_cast<uint32_t>(poolSize_.Width), std::memory_order_relaxed);
-        height_.store(static_cast<uint32_t>(poolSize_.Height), std::memory_order_relaxed);
-
-        framePool_ = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(
-            gpu_->WinRTDevice(),
-            wgd::DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            2,
-            poolSize_);
-
-        session_ = framePool_.CreateCaptureSession(item_);
-
-        try {
-            if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
-                    L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsCursorCaptureEnabled")) {
-                session_.IsCursorCaptureEnabled(captureCursor_);
-            }
-        } catch (...) {}
-
-        try {
-            if (SupportsBorderless()) {
-                if (winrt::Windows::Foundation::Metadata::ApiInformation::IsMethodPresent(
-                        L"Windows.Graphics.Capture.GraphicsCaptureAccess", L"RequestAccessAsync")) {
-                    APTTYPE aptType = APTTYPE_CURRENT;
-                    APTTYPEQUALIFIER aptQual = APTTYPEQUALIFIER_NONE;
-                    const bool isSta = SUCCEEDED(CoGetApartmentType(&aptType, &aptQual)) &&
-                                       (aptType == APTTYPE_STA || aptType == APTTYPE_MAINSTA);
-                    auto op = wgc::GraphicsCaptureAccess::RequestAccessAsync(
-                        wgc::GraphicsCaptureAccessKind::Borderless);
-                    if (!isSta) {
-                        (void)op.get();
-                    }
-                }
-                session_.IsBorderRequired(false);
-            }
-        } catch (...) {}
-
-        // Native Windows 11 WGC frame-rate pacing: let the OS throttle frame delivery directly to targetFps.
-        if (targetFps_ > 0) {
-            if constexpr (requires(wgc::GraphicsCaptureSession s, winrt::Windows::Foundation::TimeSpan ts) {
-                              s.MinUpdateInterval(ts);
-                          }) {
-                try {
-                    if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
-                            L"Windows.Graphics.Capture.GraphicsCaptureSession", L"MinUpdateInterval")) {
-                        // Slightly below exact 1/fps (95%) so VSync jitter never drops a frame.
-                        const int64_t ticks = 9'500'000LL / static_cast<int64_t>(targetFps_);
-                        session_.MinUpdateInterval(winrt::Windows::Foundation::TimeSpan{ticks});
-                    }
-                } catch (...) {}
-            }
-        }
-
-        // Windows 11 dirty-region tracking: skip encoding completely static window frames.
-        if constexpr (requires(wgc::GraphicsCaptureSession s) {
-                          s.DirtyRegionMode(wgc::GraphicsCaptureDirtyRegionMode::ReportOnly);
-                      }) {
-            try {
-                if (winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
-                        L"Windows.Graphics.Capture.GraphicsCaptureSession", L"DirtyRegionMode")) {
-                    session_.DirtyRegionMode(wgc::GraphicsCaptureDirtyRegionMode::ReportOnly);
-                    dirtyRegionActive_ = true;
-                }
-            } catch (...) {}
-        }
-
-        auto state = cbState_;
-        closedToken_ = item_.Closed([state](auto&&, auto&&) {
-            state->closed.store(true, std::memory_order_release);
-            state->cv.notify_all();
-        });
-
-        frameArrivedToken_ = framePool_.FrameArrived([state](auto&&, auto&&) {
-            {
-                std::lock_guard<std::mutex> lock(state->mutex);
-                state->hasPendingFrame = true;
-            }
-            state->cv.notify_one();
-        });
-
-        session_.StartCapture();
         return true;
     } catch (const winrt::hresult_error& err) {
-        LogLine("ERROR", "WgcCapture: WinRT error 0x%08X: %ls", static_cast<unsigned>(err.code().value), err.message().c_str());
+        LogLine("WARN", "WgcCapture: Window WinRT error 0x%08X: %ls",
+                static_cast<unsigned>(err.code().value), err.message().c_str());
+        Stop();
+        return false;
+    }
+}
+
+bool WgcCapture::InitializeForMonitor(D3DContext& gpu, HMONITOR hMon, bool captureCursor, uint32_t targetFps) {
+    Stop();
+
+    gpu_ = &gpu;
+    hwnd_ = nullptr;
+    hMon_ = hMon;
+    monitorMode_ = true;
+    captureCursor_ = captureCursor;
+    targetFps_ = targetFps;
+    dirtyRegionActive_ = false;
+    hasDeliveredFirstFrame_ = false;
+    cbState_ = std::make_shared<CallbackState>();
+
+    if (!gpu_ || !hMon_) {
+        LogLine("WARN", "WgcCapture: Invalid GPU context or HMONITOR.");
+        return false;
+    }
+
+    try {
+        auto interop = winrt::get_activation_factory<wgc::GraphicsCaptureItem,
+                                                     IGraphicsCaptureItemInterop>();
+        HRESULT hr = interop->CreateForMonitor(
+            hMon_,
+            winrt::guid_of<wgc::IGraphicsCaptureItem>(),
+            winrt::put_abi(item_));
+        if (FAILED(hr) || !item_) {
+            LogLine("WARN", "WgcCapture: CreateForMonitor failed (0x%08X).", static_cast<unsigned>(hr));
+            return false;
+        }
+        if (!InitializeFromItem()) {
+            Stop();
+            return false;
+        }
+        return true;
+    } catch (const winrt::hresult_error& err) {
+        LogLine("WARN", "WgcCapture: Monitor WinRT error 0x%08X: %ls",
+                static_cast<unsigned>(err.code().value), err.message().c_str());
         Stop();
         return false;
     }
 }
 
 bool WgcCapture::Recreate() {
-    if (!gpu_ || !hwnd_) {
-        return false;
+    if (!gpu_) return false;
+    if (monitorMode_) {
+        return hMon_ ? InitializeForMonitor(*gpu_, hMon_, captureCursor_, targetFps_) : false;
     }
-    return InitializeForWindow(*gpu_, hwnd_, captureCursor_, targetFps_);
+    return hwnd_ ? InitializeForWindow(*gpu_, hwnd_, captureCursor_, targetFps_) : false;
 }
 
 CaptureResult WgcCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFrame) {
@@ -215,7 +274,6 @@ CaptureResult WgcCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFra
     }
 
     try {
-        // Drain to the newest available frame so latency stays minimal if the consumer lagged.
         wgc::Direct3D11CaptureFrame latest{nullptr};
         while (auto next = framePool_.TryGetNextFrame()) {
             if (latest) {
@@ -266,7 +324,6 @@ CaptureResult WgcCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFra
         D3D11_TEXTURE2D_DESC desc{};
         currentTexture_->GetDesc(&desc);
 
-        // Clamp to active ContentSize so WGC resize padding is cropped cleanly by ColorConverter.
         const uint32_t activeW = (contentSize.Width > 0)
                                      ? std::min(static_cast<uint32_t>(contentSize.Width), desc.Width)
                                      : desc.Width;
@@ -282,7 +339,8 @@ CaptureResult WgcCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFra
         hasDeliveredFirstFrame_ = true;
         return CaptureResult::Frame;
     } catch (const winrt::hresult_error& err) {
-        LogLine("ERROR", "WgcCapture: AcquireFrame WinRT error 0x%08X: %ls", static_cast<unsigned>(err.code().value), err.message().c_str());
+        LogLine("ERROR", "WgcCapture: AcquireFrame WinRT error 0x%08X: %ls",
+                static_cast<unsigned>(err.code().value), err.message().c_str());
         ReleaseFrame();
         return (cbState_ && cbState_->closed.load(std::memory_order_acquire))
                    ? CaptureResult::Closed
