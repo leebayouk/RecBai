@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.1.7
+- **Fixed Auto-Close Crash When Turning On Live Preview in Window Mode (`src/main.cpp`, `src/app/win32_ui.cpp`, `src/ui/d2d_renderer.cpp`, `src/capture/wgc_capture.cpp`, `src/app/recorder_engine.cpp`):**
+  - Switched UI thread initialization in `main.cpp` from `CoInitializeEx` to `winrt::init_apartment(single_threaded)` so WinRT `Windows.Graphics.Capture` APIs are properly initialized on the UI thread, and added `SetUnhandledExceptionFilter` crash logging to `recbai.log`.
+  - Isolated WGC Live Preview onto its own dedicated `D3DContext` (transferred to Direct2D via DXGI shared-handle `IDXGIKeyedMutex`) and switched `D2dRenderer` to `D2D1_FACTORY_TYPE_MULTI_THREADED` so WGC's `CreateFreeThreaded` background thread never races against Direct2D rendering.
+  - Skipped fire-and-forget `GraphicsCaptureAccess::RequestAccessAsync` on STA threads and added `catch(...)` guards across `WgcCapture` and `RecorderEngine::WorkerMain`.
+
 ## v2.1.6
 - **Fixed Window Mode Capture for Discord & Maximized Apps (`src/util/window_finder.cpp`, `src/app/recorder_engine.cpp`, `src/app/win32_ui.cpp`, `src/gpu/color_convert.h/.cpp`, `src/capture/wgc_capture.cpp`):**
   - Updated `IsWindowBorderlessFullscreen` to read `DWMWA_EXTENDED_FRAME_BOUNDS` and exclude maximized captioned windows (`IsZoomed` + `WS_CAPTION`) so maximized Discord/browser windows are not misclassified as borderless fullscreen.

@@ -1003,6 +1003,23 @@ void StartLivePreview(UiState& st) {
         return;
     }
 
+    // Isolate WGC Live Preview onto its own D3DContext so CreateFreeThreaded's background thread
+    // never contends with D2dRenderer's Direct2D device on the UI thread.
+    auto tryStartIsolatedWgcPreview = [&](HWND target) -> bool {
+        if (!st.previewCrossGpu.Initialize(uiGpu.Info().adapterIndex)) {
+            return false;
+        }
+        auto wgc = std::make_unique<WgcCapture>();
+        if (wgc->InitializeForWindow(st.previewCrossGpu, target, st.settings.captureCursor, 15u)) {
+            st.previewCapture = std::move(wgc);
+            st.previewIsCrossGpu = true;
+            return true;
+        }
+        st.previewCrossGpu.Reset();
+        st.previewIsCrossGpu = false;
+        return false;
+    };
+
     HWND previewMonitorFallbackHwnd = nullptr;
     if (st.settings.captureMode == 1) {
         if (!st.detectedGameHwnd || !IsWindow(st.detectedGameHwnd)) {
@@ -1022,11 +1039,7 @@ void StartLivePreview(UiState& st) {
         st.previewedGameFullscreen = isFsOrIconic;
         if (gameHwnd && IsWindow(gameHwnd) && IsWindowVisible(gameHwnd)) {
             if (!isFsOrIconic) {
-                auto wgc = std::make_unique<WgcCapture>();
-                if (wgc->InitializeForWindow(uiGpu, gameHwnd, st.settings.captureCursor, 15u)) {
-                    st.previewCapture = std::move(wgc);
-                    st.previewIsCrossGpu = false;
-                }
+                (void)tryStartIsolatedWgcPreview(gameHwnd);
             }
             if (!st.previewCapture) {
                 previewMonitorFallbackHwnd = gameHwnd;
@@ -1044,11 +1057,7 @@ void StartLivePreview(UiState& st) {
             return;
         }
         if (!IsIconic(targetHwnd)) {
-            auto wgc = std::make_unique<WgcCapture>();
-            if (wgc->InitializeForWindow(uiGpu, targetHwnd, st.settings.captureCursor, 15u)) {
-                st.previewCapture = std::move(wgc);
-                st.previewIsCrossGpu = false;
-            }
+            (void)tryStartIsolatedWgcPreview(targetHwnd);
         }
         if (!st.previewCapture) {
             previewMonitorFallbackHwnd = targetHwnd;
@@ -2163,11 +2172,13 @@ void PaintMainWindowD2d(UiState& st) {
         } else if (st.settings.livePreview && R.HasPreviewFrame()) {
             R.DrawPreviewFrame(D2D1::RectF(L.previewStageRc.left + 2.0f, L.previewStageRc.top + 2.0f,
                                            L.previewStageRc.right - 2.0f, L.previewStageRc.bottom - 2.0f), 8.0f);
+            const bool diffAdapter = st.previewIsCrossGpu && st.previewCrossGpu.Device() &&
+                                     (st.previewCrossGpu.Info().adapterIndex != st.renderer.Gpu().Info().adapterIndex);
             const D2D1_RECT_F badgeRc{L.previewStageRc.left + 10.0f, L.previewStageRc.top + 10.0f,
-                                      L.previewStageRc.left + (st.previewIsCrossGpu ? 148.0f : 106.0f), L.previewStageRc.top + 30.0f};
+                                      L.previewStageRc.left + (diffAdapter ? 148.0f : 106.0f), L.previewStageRc.top + 30.0f};
             R.FillRoundRect(badgeRc, 6.0f, theme::Rgba(10, 14, 22, 0.80f));
             R.FillRoundRect(D2D1::RectF(badgeRc.left + 8.0f, badgeRc.top + 7.0f, badgeRc.left + 14.0f, badgeRc.top + 13.0f), 3.0f, theme::kAccentGreen);
-            R.DrawLabel(st.previewIsCrossGpu ? L"LIVE 15 FPS \u2022 X-GPU" : L"LIVE 15 FPS",
+            R.DrawLabel(diffAdapter ? L"LIVE 15 FPS \u2022 X-GPU" : L"LIVE 15 FPS",
                         D2D1::RectF(badgeRc.left + 19.0f, badgeRc.top, badgeRc.right - 6.0f, badgeRc.bottom),
                         TextStyle::Caption, theme::kText);
         } else {

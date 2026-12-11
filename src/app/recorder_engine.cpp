@@ -128,6 +128,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         running_.store(false, std::memory_order_release);
         winrt::uninit_apartment();
     };
+    try {
 
     uint32_t activeAdapter = config.adapterIndex;
     if (config.mode == CaptureMode::Window && config.encodeAdapterIndex >= 0) {
@@ -568,6 +569,17 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     micPeak_.store(0.0f, std::memory_order_relaxed);
     running_.store(false, std::memory_order_release);
     winrt::uninit_apartment();
+    } catch (const winrt::hresult_error& err) {
+        LogLine("ERROR", "RecorderEngine: Unhandled WinRT error 0x%08X: %ls",
+                static_cast<unsigned>(err.code().value), err.message().c_str());
+        finishWithError(L"Error: Capture session interrupted (WinRT error).");
+    } catch (const std::exception& ex) {
+        LogLine("ERROR", "RecorderEngine: Unhandled exception: %s", ex.what());
+        finishWithError(L"Error: Capture session interrupted.");
+    } catch (...) {
+        LogLine("ERROR", "RecorderEngine: Unknown unhandled exception.");
+        finishWithError(L"Error: Capture session interrupted.");
+    }
 }
 
 }  // namespace fr

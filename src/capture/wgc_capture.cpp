@@ -88,17 +88,14 @@ bool WgcCapture::InitializeFromItem() {
 
     try {
         if (SupportsBorderless()) {
-            if (winrt::Windows::Foundation::Metadata::ApiInformation::IsMethodPresent(
+            APTTYPE aptType = APTTYPE_CURRENT;
+            APTTYPEQUALIFIER aptQual = APTTYPEQUALIFIER_NONE;
+            const bool isSta = SUCCEEDED(CoGetApartmentType(&aptType, &aptQual)) &&
+                               (aptType == APTTYPE_STA || aptType == APTTYPE_MAINSTA);
+            if (!isSta && winrt::Windows::Foundation::Metadata::ApiInformation::IsMethodPresent(
                     L"Windows.Graphics.Capture.GraphicsCaptureAccess", L"RequestAccessAsync")) {
-                APTTYPE aptType = APTTYPE_CURRENT;
-                APTTYPEQUALIFIER aptQual = APTTYPEQUALIFIER_NONE;
-                const bool isSta = SUCCEEDED(CoGetApartmentType(&aptType, &aptQual)) &&
-                                   (aptType == APTTYPE_STA || aptType == APTTYPE_MAINSTA);
-                auto op = wgc::GraphicsCaptureAccess::RequestAccessAsync(
-                    wgc::GraphicsCaptureAccessKind::Borderless);
-                if (!isSta) {
-                    (void)op.get();
-                }
+                (void)wgc::GraphicsCaptureAccess::RequestAccessAsync(
+                    wgc::GraphicsCaptureAccessKind::Borderless).get();
             }
             session_.IsBorderRequired(false);
         }
@@ -197,6 +194,10 @@ bool WgcCapture::InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCur
                 static_cast<unsigned>(err.code().value), err.message().c_str());
         Stop();
         return false;
+    } catch (...) {
+        LogLine("WARN", "WgcCapture: Unexpected exception in InitializeForWindow.");
+        Stop();
+        return false;
     }
 }
 
@@ -237,6 +238,10 @@ bool WgcCapture::InitializeForMonitor(D3DContext& gpu, HMONITOR hMon, bool captu
     } catch (const winrt::hresult_error& err) {
         LogLine("WARN", "WgcCapture: Monitor WinRT error 0x%08X: %ls",
                 static_cast<unsigned>(err.code().value), err.message().c_str());
+        Stop();
+        return false;
+    } catch (...) {
+        LogLine("WARN", "WgcCapture: Unexpected exception in InitializeForMonitor.");
         Stop();
         return false;
     }
@@ -361,6 +366,10 @@ CaptureResult WgcCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFra
         return (cbState_ && cbState_->closed.load(std::memory_order_acquire))
                    ? CaptureResult::Closed
                    : CaptureResult::AccessLost;
+    } catch (...) {
+        LogLine("ERROR", "WgcCapture: Unexpected exception in AcquireFrame.");
+        ReleaseFrame();
+        return CaptureResult::Error;
     }
 }
 

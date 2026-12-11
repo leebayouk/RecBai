@@ -1,10 +1,25 @@
 #include "app/win32_ui.h"
+#include "util/logger.h"
 
 #include <Windows.h>
-#include <objbase.h>
+#include <winrt/base.h>
 #include <cwchar>
 
+namespace {
+
+LONG WINAPI RecBaiUnhandledExceptionFilter(EXCEPTION_POINTERS* ep) noexcept {
+    if (ep && ep->ExceptionRecord) {
+        fr::LogLine("FATAL", "Unhandled exception 0x%08X at 0x%p.",
+                    static_cast<unsigned>(ep->ExceptionRecord->ExceptionCode),
+                    ep->ExceptionRecord->ExceptionAddress);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+}  // namespace
+
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdShow) {
+    SetUnhandledExceptionFilter(RecBaiUnhandledExceptionFilter);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
     HANDLE singleMutex = CreateMutexW(nullptr, FALSE, L"Local\\RecBai_SingleInstance_Mutex");
@@ -18,11 +33,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdSho
     }
 
     const bool startMinimized = (lpCmdLine && std::wcsstr(lpCmdLine, L"--minimized") != nullptr);
-    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    winrt::init_apartment(winrt::apartment_type::single_threaded);
     const int exitCode = fr::RunWin32Ui(hInstance, nCmdShow, startMinimized);
-    if (SUCCEEDED(comHr)) {
-        CoUninitialize();
-    }
+    winrt::uninit_apartment();
     if (singleMutex) {
         CloseHandle(singleMutex);
     }
