@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.1.8
+- **Fixed `0xC0000005` Crash on First Window Capture / Live Preview Frame (`src/capture/wgc_capture.cpp`):**
+  - Fixed a use-after-move null pointer dereference in `WgcCapture::AcquireFrame` where `latest.SystemRelativeTime().count()` was called after `currentFrame_ = std::move(latest);`, replacing it with `currentFrame_.SystemRelativeTime().count()`.
+
 ## v2.1.7
 - **Fixed Auto-Close Crash When Turning On Live Preview in Window Mode (`src/main.cpp`, `src/app/win32_ui.cpp`, `src/ui/d2d_renderer.cpp`, `src/capture/wgc_capture.cpp`, `src/app/recorder_engine.cpp`):**
   - Switched UI thread initialization in `main.cpp` from `CoInitializeEx` to `winrt::init_apartment(single_threaded)` so WinRT `Windows.Graphics.Capture` APIs are properly initialized on the UI thread, and added `SetUnhandledExceptionFilter` crash logging to `recbai.log`.

@@ -343,7 +343,7 @@ CaptureResult WgcCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFra
         const int64_t nowUs = NowMicroseconds();
         int64_t frameUs = nowUs;
         try {
-            const int64_t relTicks100ns = latest.SystemRelativeTime().count();
+            const int64_t relTicks100ns = currentFrame_.SystemRelativeTime().count();
             if (relTicks100ns > 0) {
                 const int64_t hwUs = relTicks100ns / 10LL;
                 if (hwUs <= nowUs + 50'000LL && hwUs >= nowUs - 250'000LL) {
