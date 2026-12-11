@@ -12,6 +12,7 @@
 #include "util/logger.h"
 #include "util/window_finder.h"
 
+#include <dwmapi.h>
 #include <winrt/base.h>
 
 #include <algorithm>
@@ -156,6 +157,40 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     }
 
     std::unique_ptr<ICaptureSource> capture;
+    bool windowMonitorFallback = false;
+    HWND fallbackWindowHwnd = nullptr;
+    RECT fallbackMonitorRect{0, 0, 0, 0};
+
+    auto computeWindowCropOnMonitor = [](HWND hwnd,
+                                         const RECT& monRect,
+                                         uint32_t frameW,
+                                         uint32_t frameH,
+                                         uint32_t& outX,
+                                         uint32_t& outY,
+                                         uint32_t& outW,
+                                         uint32_t& outH) -> bool {
+        if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd) ||
+            frameW < 2u || frameH < 2u) {
+            return false;
+        }
+        RECT wr{};
+        if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &wr, sizeof(wr)))) {
+            if (!GetWindowRect(hwnd, &wr)) return false;
+        }
+        const LONG relL = std::clamp<LONG>(wr.left - monRect.left, 0, static_cast<LONG>(frameW));
+        const LONG relT = std::clamp<LONG>(wr.top - monRect.top, 0, static_cast<LONG>(frameH));
+        const LONG relR = std::clamp<LONG>(wr.right - monRect.left, 0, static_cast<LONG>(frameW));
+        const LONG relB = std::clamp<LONG>(wr.bottom - monRect.top, 0, static_cast<LONG>(frameH));
+        if (relR - relL < 64 || relB - relT < 64) {
+            return false;
+        }
+        outX = static_cast<uint32_t>(relL);
+        outY = static_cast<uint32_t>(relT);
+        outW = static_cast<uint32_t>(relR - relL);
+        outH = static_cast<uint32_t>(relB - relT);
+        return true;
+    };
+
     if (config.mode == CaptureMode::Fullscreen) {
         auto dxgi = std::make_unique<DxgiCapture>();
         if (!dxgi->Initialize(gpu, config.monitorIndex, config.captureCursor)) {
@@ -170,18 +205,19 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         }
         HWND rootHwnd = GetAncestor(config.targetWindow, GA_ROOT);
         HWND targetHwnd = (rootHwnd && IsWindow(rootHwnd)) ? rootHwnd : config.targetWindow;
-        const bool preferMonitorFallback = IsIconic(targetHwnd) || IsWindowBorderlessFullscreen(targetHwnd);
 
-        if (!preferMonitorFallback) {
+        // Always try WGC window capture first for non-minimized windows so Discord, browsers, and
+        // maximized/fullscreen desktop apps stay strictly window-isolated.
+        if (!IsIconic(targetHwnd)) {
             auto wgc = std::make_unique<WgcCapture>();
             if (wgc->InitializeForWindow(gpu, targetHwnd, config.captureCursor, config.fps)) {
                 capture = std::move(wgc);
             }
         }
 
-        // Anti-cheat / elevated games (such as Valorant under Riot Vanguard) or exclusive/borderless
-        // fullscreen windows return E_INVALIDARG (0x80070057) from CreateForWindow.
-        // Fall back seamlessly to DXGI Desktop Duplication on that window's monitor (or WGC monitor capture).
+        // Elevated apps (e.g. Discord running as Admin), anti-cheat games (Valorant under Vanguard),
+        // or minimized windows that UIPI cannot restore return 0x80070057 from CreateForWindow.
+        // Fall back to monitor capture on that window's display with live GPU window cropping.
         if (!capture) {
             HMONITOR hMon = MonitorFromWindow(targetHwnd, MONITOR_DEFAULTTONEAREST);
             MONITORINFO mi{};
@@ -193,6 +229,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             bool foundMon = false;
             const auto mons = D3DContext::ListDisplayMonitors();
             if (hasMonInfo) {
+                fallbackMonitorRect = mi.rcMonitor;
                 for (const auto& m : mons) {
                     if (m.desktopRect.left == mi.rcMonitor.left &&
                         m.desktopRect.top == mi.rcMonitor.top &&
@@ -208,9 +245,10 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             if (!foundMon && !mons.empty()) {
                 monAdapter = mons[0].adapterIndex;
                 monOutput = mons[0].outputIndex;
+                fallbackMonitorRect = mons[0].desktopRect;
             }
 
-            LogLine("INFO", "Window WGC unavailable for HWND 0x%p (anti-cheat/fullscreen/minimized); falling back to monitor capture (adapter=%u, output=%u).",
+            LogLine("INFO", "Window WGC unavailable for HWND 0x%p (elevated/anti-cheat/minimized); falling back to cropped monitor capture (adapter=%u, output=%u).",
                     static_cast<void*>(targetHwnd), monAdapter, monOutput);
 
             if (monAdapter != gpu.Info().adapterIndex) {
@@ -233,6 +271,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                 finishWithError(L"Error: Window and monitor capture fallback both failed.");
                 return;
             }
+            windowMonitorFallback = true;
+            fallbackWindowHwnd = targetHwnd;
         }
     } else {
         auto game = std::make_unique<GameCaptureSource>();
@@ -244,8 +284,15 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     }
 
     // Scale proportionally inside target bounds without upscaling or distorting non-16:9 windows/ultrawides.
-    const uint32_t srcW = std::max(2u, capture->Width());
-    const uint32_t srcH = std::max(2u, capture->Height());
+    uint32_t srcW = std::max(2u, capture->Width());
+    uint32_t srcH = std::max(2u, capture->Height());
+    if (windowMonitorFallback && fallbackWindowHwnd) {
+        uint32_t cx = 0, cy = 0, cw = 0, ch = 0;
+        if (computeWindowCropOnMonitor(fallbackWindowHwnd, fallbackMonitorRect, srcW, srcH, cx, cy, cw, ch)) {
+            srcW = std::max(2u, cw);
+            srcH = std::max(2u, ch);
+        }
+    }
     uint32_t rawOutW = srcW;
     uint32_t rawOutH = srcH;
     if (config.outWidth > 0 && config.outHeight > 0 &&
@@ -459,7 +506,20 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         const int64_t relPtsUs = std::max<int64_t>(
             0, frame.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
 
-        ID3D11Texture2D* nv12Texture = converter.Convert(frame.texture, frame.width, frame.height, frame.persistentTexture);
+        uint32_t cropX = 0;
+        uint32_t cropY = 0;
+        uint32_t cropW = frame.width;
+        uint32_t cropH = frame.height;
+        if (windowMonitorFallback && fallbackWindowHwnd) {
+            uint32_t cx = 0, cy = 0, cw = 0, ch = 0;
+            if (computeWindowCropOnMonitor(fallbackWindowHwnd, fallbackMonitorRect, frame.width, frame.height, cx, cy, cw, ch)) {
+                cropX = cx;
+                cropY = cy;
+                cropW = cw;
+                cropH = ch;
+            }
+        }
+        ID3D11Texture2D* nv12Texture = converter.Convert(frame.texture, cropW, cropH, frame.persistentTexture, cropX, cropY);
         if (nv12Texture) {
             batchPackets.clear();
             if (encoder->EncodeFrame(nv12Texture, relPtsUs, batchPackets)) {

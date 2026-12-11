@@ -15,22 +15,23 @@ uint32_t MakeEvenAtLeast2(uint32_t value) noexcept {
 }
 
 struct alignas(16) DownscaleConstants {
+    float uvOffsetX;
+    float uvOffsetY;
     float uvScaleX;
     float uvScaleY;
     float srcTexelX;
     float srcTexelY;
     float sharpStrength;
     float pad0;
-    float pad1;
-    float pad2;
 };
 
 constexpr char kDownscaleShaderHlsl[] = R"(
 cbuffer DownscaleCB : register(b0) {
+    float2 uvOffset;
     float2 uvScale;
     float2 srcTexel;
     float sharpStrength;
-    float3 pad;
+    float pad0;
 };
 struct VSOut {
     float4 pos : SV_Position;
@@ -40,20 +41,21 @@ VSOut VSMain(uint id : SV_VertexID) {
     VSOut o;
     float2 uv = float2((id & 1u) ? 1.0 : 0.0, (id & 2u) ? 1.0 : 0.0);
     o.pos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
-    o.uv = uv * uvScale;
+    o.uv = uvOffset + uv * uvScale;
     return o;
 }
 Texture2D srcTex : register(t0);
 SamplerState linearSamp : register(s0);
 float4 PSMain(VSOut i) : SV_Target {
-    float2 maxUv = max(float2(0.0, 0.0), uvScale - srcTexel * 0.5);
-    float2 uv = clamp(i.uv, srcTexel * 0.5, maxUv);
+    float2 minUv = uvOffset + srcTexel * 0.5;
+    float2 maxUv = max(minUv, uvOffset + uvScale - srcTexel * 0.5);
+    float2 uv = clamp(i.uv, minUv, maxUv);
     float2 off = srcTexel * 0.75;
     float3 c = srcTex.SampleLevel(linearSamp, uv, 0).rgb;
-    float3 n = srcTex.SampleLevel(linearSamp, clamp(uv + float2(0.0, -off.y), srcTexel * 0.5, maxUv), 0).rgb;
-    float3 s = srcTex.SampleLevel(linearSamp, clamp(uv + float2(0.0,  off.y), srcTexel * 0.5, maxUv), 0).rgb;
-    float3 e = srcTex.SampleLevel(linearSamp, clamp(uv + float2( off.x, 0.0), srcTexel * 0.5, maxUv), 0).rgb;
-    float3 w = srcTex.SampleLevel(linearSamp, clamp(uv + float2(-off.x, 0.0), srcTexel * 0.5, maxUv), 0).rgb;
+    float3 n = srcTex.SampleLevel(linearSamp, clamp(uv + float2(0.0, -off.y), minUv, maxUv), 0).rgb;
+    float3 s = srcTex.SampleLevel(linearSamp, clamp(uv + float2(0.0,  off.y), minUv, maxUv), 0).rgb;
+    float3 e = srcTex.SampleLevel(linearSamp, clamp(uv + float2( off.x, 0.0), minUv, maxUv), 0).rgb;
+    float3 w = srcTex.SampleLevel(linearSamp, clamp(uv + float2(-off.x, 0.0), minUv, maxUv), 0).rgb;
     float3 blur = (n + s + e + w) * 0.25;
     float3 sharp = clamp(c + (c - blur) * sharpStrength, 0.0, 1.0);
     return float4(sharp, 1.0);
@@ -68,6 +70,8 @@ bool ColorConverter::Initialize(D3DContext& gpu, uint32_t outputWidth, uint32_t 
     outHeight_ = MakeEvenAtLeast2(outputHeight);
     inWidth_ = 0;
     inHeight_ = 0;
+    lastCropX_ = 0;
+    lastCropY_ = 0;
     lastCropW_ = 0;
     lastCropH_ = 0;
     poolIndex_ = 0;
@@ -165,6 +169,8 @@ bool ColorConverter::EnsureDownscalePipeline() {
 ID3D11Texture2D* ColorConverter::RunSharpenedDownscale(ID3D11Texture2D* bgraInput,
                                                        uint32_t texW,
                                                        uint32_t texH,
+                                                       uint32_t cropX,
+                                                       uint32_t cropY,
                                                        uint32_t cropW,
                                                        uint32_t cropH,
                                                        bool cacheInputView) {
@@ -194,6 +200,8 @@ ID3D11Texture2D* ColorConverter::RunSharpenedDownscale(ID3D11Texture2D* bgraInpu
     }
 
     DownscaleConstants cb{};
+    cb.uvOffsetX = static_cast<float>(cropX) / static_cast<float>(texW);
+    cb.uvOffsetY = static_cast<float>(cropY) / static_cast<float>(texH);
     cb.uvScaleX = static_cast<float>(cropW) / static_cast<float>(texW);
     cb.uvScaleY = static_cast<float>(cropH) / static_cast<float>(texH);
     cb.srcTexelX = 1.0f / static_cast<float>(texW);
@@ -245,6 +253,8 @@ bool ColorConverter::EnsureProcessor(uint32_t inWidth, uint32_t inHeight) {
     inputViewCache_.clear();
     enumerator_.Reset();
     processor_.Reset();
+    lastCropX_ = 0;
+    lastCropY_ = 0;
     lastCropW_ = 0;
     lastCropH_ = 0;
 
@@ -310,7 +320,9 @@ bool ColorConverter::EnsureProcessor(uint32_t inWidth, uint32_t inHeight) {
 ID3D11Texture2D* ColorConverter::Convert(ID3D11Texture2D* bgraInput,
                                          uint32_t srcWidth,
                                          uint32_t srcHeight,
-                                         bool cacheInputView) {
+                                         bool cacheInputView,
+                                         uint32_t srcX,
+                                         uint32_t srcY) {
     if (!gpu_ || !bgraInput) {
         return nullptr;
     }
@@ -321,8 +333,12 @@ ID3D11Texture2D* ColorConverter::Convert(ID3D11Texture2D* bgraInput,
         return nullptr;
     }
 
-    uint32_t cropW = (srcWidth > 0) ? std::min(srcWidth, srcDesc.Width) : srcDesc.Width;
-    uint32_t cropH = (srcHeight > 0) ? std::min(srcHeight, srcDesc.Height) : srcDesc.Height;
+    uint32_t cropX = (srcX < srcDesc.Width) ? srcX : 0u;
+    uint32_t cropY = (srcY < srcDesc.Height) ? srcY : 0u;
+    const uint32_t availW = srcDesc.Width - cropX;
+    const uint32_t availH = srcDesc.Height - cropY;
+    uint32_t cropW = (srcWidth > 0) ? std::min(srcWidth, availW) : availW;
+    uint32_t cropH = (srcHeight > 0) ? std::min(srcHeight, availH) : availH;
 
     ID3D11Texture2D* procInput = bgraInput;
     uint32_t procInW = srcDesc.Width;
@@ -331,10 +347,12 @@ ID3D11Texture2D* ColorConverter::Convert(ID3D11Texture2D* bgraInput,
 
     if ((cropW > outWidth_ || cropH > outHeight_) && srcDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM &&
         (srcDesc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0) {
-        if (ID3D11Texture2D* sharpened = RunSharpenedDownscale(bgraInput, srcDesc.Width, srcDesc.Height, cropW, cropH, cacheInputView)) {
+        if (ID3D11Texture2D* sharpened = RunSharpenedDownscale(bgraInput, srcDesc.Width, srcDesc.Height, cropX, cropY, cropW, cropH, cacheInputView)) {
             procInput = sharpened;
             procInW = outWidth_;
             procInH = outHeight_;
+            cropX = 0;
+            cropY = 0;
             cropW = outWidth_;
             cropH = outHeight_;
             procCacheView = true;
@@ -345,9 +363,16 @@ ID3D11Texture2D* ColorConverter::Convert(ID3D11Texture2D* bgraInput,
         return nullptr;
     }
 
-    if (cropW != lastCropW_ || cropH != lastCropH_) {
-        const RECT srcRect{0, 0, static_cast<LONG>(cropW), static_cast<LONG>(cropH)};
+    if (cropX != lastCropX_ || cropY != lastCropY_ || cropW != lastCropW_ || cropH != lastCropH_) {
+        const RECT srcRect{
+            static_cast<LONG>(cropX),
+            static_cast<LONG>(cropY),
+            static_cast<LONG>(cropX + cropW),
+            static_cast<LONG>(cropY + cropH)
+        };
         gpu_->VideoContext()->VideoProcessorSetStreamSourceRect(processor_.Get(), 0, TRUE, &srcRect);
+        lastCropX_ = cropX;
+        lastCropY_ = cropY;
         lastCropW_ = cropW;
         lastCropH_ = cropH;
     }

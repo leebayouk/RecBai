@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.1.6
+- **Fixed Window Mode Capture for Discord & Maximized Apps (`src/util/window_finder.cpp`, `src/app/recorder_engine.cpp`, `src/app/win32_ui.cpp`, `src/gpu/color_convert.h/.cpp`, `src/capture/wgc_capture.cpp`):**
+  - Updated `IsWindowBorderlessFullscreen` to read `DWMWA_EXTENDED_FRAME_BOUNDS` and exclude maximized captioned windows (`IsZoomed` + `WS_CAPTION`) so maximized Discord/browser windows are not misclassified as borderless fullscreen.
+  - Always attempt `WgcCapture::InitializeForWindow` first in Window Mode recording and Live Preview for non-minimized windows instead of skipping WGC on fullscreen/maximized windows.
+  - Added live GPU window cropping (`srcX`, `srcY`, `srcW`, `srcH`) in `ColorConverter::Convert` and the sharpened downscale shader so Window Mode monitor fallbacks (e.g. Discord running as Administrator or anti-cheat games) still record only the selected window bounds in VRAM.
+  - Switched minimized window restore to non-blocking `ShowWindowAsync` with a 200 ms restore wait and added `DWMWA_CLOAKED` logging to `WgcCapture::InitializeForWindow`.
+
 ## v2.1.5
 - **Critical Video, Encoder & Muxer Bug Fixes:**
   - `ColorConverter`: Bound `downscaleCb_` to `VSSetConstantBuffers(0, 1, &cbPtr)`, checked `D3D11_BIND_SHADER_RESOURCE` before creating SRVs, and reset `downscaleReady_`/`downscaleFailed_` on re-initialization.

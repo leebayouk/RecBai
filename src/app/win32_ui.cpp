@@ -1043,7 +1043,7 @@ void StartLivePreview(UiState& st) {
             st.previewNotice = L"Selected window is closed - click Refresh";
             return;
         }
-        if (!IsIconic(targetHwnd) && !IsWindowBorderlessFullscreen(targetHwnd)) {
+        if (!IsIconic(targetHwnd)) {
             auto wgc = std::make_unique<WgcCapture>();
             if (wgc->InitializeForWindow(uiGpu, targetHwnd, st.settings.captureCursor, 15u)) {
                 st.previewCapture = std::move(wgc);
@@ -1409,12 +1409,12 @@ void ToggleRecording(UiState& st) {
             return;
         }
         if (IsIconic(cfg.targetWindow)) {
-            ShowWindow(cfg.targetWindow, SW_RESTORE);
-            for (int wait = 0; wait < 5 && IsIconic(cfg.targetWindow); ++wait) {
+            ShowWindowAsync(cfg.targetWindow, SW_RESTORE);
+            for (int wait = 0; wait < 10 && IsIconic(cfg.targetWindow); ++wait) {
                 Sleep(20);
             }
-            // If UIPI/anti-cheat prevents restoring an elevated game (e.g. Valorant),
-            // RecorderEngine will automatically capture its monitor via DXGI Desktop Duplication.
+            // If UIPI/anti-cheat prevents restoring an elevated window (e.g. Valorant or Admin Discord),
+            // RecorderEngine will automatically capture its monitor with GPU window cropping.
         }
     } else {
         cfg.mode = CaptureMode::Fullscreen;

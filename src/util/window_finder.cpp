@@ -171,13 +171,19 @@ bool IsWindowBorderlessFullscreen(HWND hwnd) noexcept {
     if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
         return false;
     }
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    if (IsZoomed(hwnd) && (style & WS_CAPTION) == WS_CAPTION) {
+        return false;
+    }
     HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
     if (!mon) return false;
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
     if (!GetMonitorInfoW(mon, &mi)) return false;
     RECT wr{};
-    if (!GetWindowRect(hwnd, &wr)) return false;
+    if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &wr, sizeof(wr)))) {
+        if (!GetWindowRect(hwnd, &wr)) return false;
+    }
     return (wr.left <= mi.rcMonitor.left + 2) &&
            (wr.top <= mi.rcMonitor.top + 2) &&
            (wr.right >= mi.rcMonitor.right - 2) &&

@@ -2,6 +2,7 @@
 #include "util/clock.h"
 #include "util/logger.h"
 
+#include <dwmapi.h>
 #include <objbase.h>
 #include <windows.graphics.capture.interop.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
@@ -178,9 +179,12 @@ bool WgcCapture::InitializeForWindow(D3DContext& gpu, HWND hwnd, bool captureCur
             winrt::guid_of<wgc::IGraphicsCaptureItem>(),
             winrt::put_abi(item_));
         if (FAILED(hr) || !item_) {
-            LogLine("WARN", "WgcCapture: CreateForWindow failed (0x%08X, hwnd=0x%p, iconic=%d, vis=%d).",
+            DWORD cloaked = 0;
+            (void)DwmGetWindowAttribute(hwnd_, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+            LogLine("WARN", "WgcCapture: CreateForWindow failed (0x%08X, hwnd=0x%p, iconic=%d, vis=%d, cloaked=%lu).",
                     static_cast<unsigned>(hr), static_cast<void*>(hwnd_),
-                    IsIconic(hwnd_) ? 1 : 0, IsWindowVisible(hwnd_) ? 1 : 0);
+                    IsIconic(hwnd_) ? 1 : 0, IsWindowVisible(hwnd_) ? 1 : 0,
+                    static_cast<unsigned long>(cloaked));
             return false;
         }
         if (!InitializeFromItem()) {

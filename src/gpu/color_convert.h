@@ -23,7 +23,9 @@ public:
     ID3D11Texture2D* Convert(ID3D11Texture2D* bgraInput,
                              uint32_t srcWidth = 0,
                              uint32_t srcHeight = 0,
-                             bool cacheInputView = false);
+                             bool cacheInputView = false,
+                             uint32_t srcX = 0,
+                             uint32_t srcY = 0);
 
     void ClearInputViewCache() noexcept {
         inputViewCache_.clear();
@@ -36,6 +38,8 @@ private:
     ID3D11Texture2D* RunSharpenedDownscale(ID3D11Texture2D* bgraInput,
                                            uint32_t texW,
                                            uint32_t texH,
+                                           uint32_t cropX,
+                                           uint32_t cropY,
                                            uint32_t cropW,
                                            uint32_t cropH,
                                            bool cacheInputView);
@@ -45,6 +49,8 @@ private:
     uint32_t outHeight_ = 0;
     uint32_t inWidth_ = 0;
     uint32_t inHeight_ = 0;
+    uint32_t lastCropX_ = 0;
+    uint32_t lastCropY_ = 0;
     uint32_t lastCropW_ = 0;
     uint32_t lastCropH_ = 0;
 
