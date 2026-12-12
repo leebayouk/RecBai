@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.1.9
+- **Hardware AV1 Capability Probe (`src/encode/encoder_factory.h/.cpp`, `src/encode/amf_encoder.cpp`, `src/app/win32_ui.cpp`):**
+  - Added `IsHardwareCodecSupported` to probe the active encoder GPU at startup and whenever switching GPUs via the header GPU pill.
+  - Automatically disabled the `AV1` codec button (skipped in Tab focus order and click handling) when hardware AV1 encoding is unavailable, and fell back saved AV1 selections to HEVC.
+
 ## v2.1.8
 - **Fixed `0xC0000005` Crash on First Window Capture / Live Preview Frame (`src/capture/wgc_capture.cpp`):**
   - Fixed a use-after-move null pointer dereference in `WgcCapture::AcquireFrame` where `latest.SystemRelativeTime().count()` was called after `currentFrame_ = std::move(latest);`, replacing it with `currentFrame_.SystemRelativeTime().count()`.

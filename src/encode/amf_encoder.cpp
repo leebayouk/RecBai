@@ -176,7 +176,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     amf::AMFComponent* comp = nullptr;
     res = factory->CreateComponent(ctx, CodecToAmfComponent(config_.codec), &comp);
     if (res != AMF_OK || !comp) {
-        LogLine("ERROR", "AmfEncoder: CreateComponent failed (%d) for codec %d.",
+        LogLine("WARN", "AmfEncoder: CreateComponent failed (%d) for codec %d.",
                 static_cast<int>(res), static_cast<int>(config_.codec));
         return false;
     }

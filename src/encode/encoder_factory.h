@@ -14,4 +14,10 @@ std::unique_ptr<IVideoEncoder> CreateHardwareEncoder(D3DContext& gpu,
                                                      EncodeConfig& config,
                                                      int preferredEncodeAdapter = -1);
 
+// Probes whether the target GPU supports hardware encoding for `codec`
+// (used by the UI to disable unsupported codecs such as AV1 on older GPUs).
+bool IsHardwareCodecSupported(D3DContext& gpu,
+                              VideoCodec codec,
+                              int preferredEncodeAdapter = -1);
+
 }  // namespace fr

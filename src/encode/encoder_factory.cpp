@@ -97,4 +97,39 @@ std::unique_ptr<IVideoEncoder> CreateHardwareEncoder(D3DContext& gpu,
     return nullptr;
 }
 
+
+bool IsHardwareCodecSupported(D3DContext& gpu,
+                              VideoCodec codec,
+                              int preferredEncodeAdapter) {
+    if (!gpu.Device()) {
+        return false;
+    }
+
+    EncodeConfig probeCfg{};
+    probeCfg.width = 1280;
+    probeCfg.height = 720;
+    probeCfg.fpsNum = 30;
+    probeCfg.fpsDen = 1;
+    probeCfg.gopSeconds = 2;
+    probeCfg.rateControl = RateControlMode::CQP;
+    probeCfg.qp = 26;
+    probeCfg.bitrateKbps = 8000;
+    probeCfg.codec = codec;
+    probeCfg.lowLatency = false;
+
+    if (preferredEncodeAdapter >= 0 &&
+        static_cast<uint32_t>(preferredEncodeAdapter) != gpu.Info().adapterIndex) {
+        if (TryCreateForConfig(gpu, probeCfg, preferredEncodeAdapter) != nullptr) {
+            return true;
+        }
+        D3DContext altGpu;
+        if (altGpu.Initialize(static_cast<uint32_t>(preferredEncodeAdapter))) {
+            return TryCreateForConfig(altGpu, probeCfg, preferredEncodeAdapter) != nullptr;
+        }
+        return false;
+    }
+
+    return TryCreateForConfig(gpu, probeCfg, preferredEncodeAdapter) != nullptr;
+}
+
 }  // namespace fr

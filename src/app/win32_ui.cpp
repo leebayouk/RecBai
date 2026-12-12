@@ -6,6 +6,7 @@
 #include "audio/wasapi_capture.h"
 #include "capture/dxgi_capture.h"
 #include "capture/wgc_capture.h"
+#include "encode/encoder_factory.h"
 #include "mux/quick_trim.h"
 #include "ui/d2d_dropdown.h"
 #include "ui/d2d_renderer.h"
@@ -217,6 +218,7 @@ struct UiState {
 
     std::vector<AdapterInfo> gpus;
     size_t selectedGpuListIdx = 0;
+    bool av1Supported = true;
     std::vector<WindowInfo> windows;
     int selectedWindowIdx = 0;
     HWND detectedGameHwnd = nullptr;
@@ -1233,6 +1235,24 @@ void QueueOrShowPostRecordReview(UiState& st) {
     }
 }
 
+void RefreshCodecSupport(UiState& st) {
+    if (st.renderer.Gpu().Device()) {
+        st.av1Supported = IsHardwareCodecSupported(
+            st.renderer.Gpu(), VideoCodec::AV1, st.settings.preferredGpuIndex);
+    } else {
+        st.av1Supported = false;
+    }
+    LogLine("INFO", "Codec capability probe: AV1=%s (adapter=%d).",
+            st.av1Supported ? "supported" : "unavailable",
+            st.settings.preferredGpuIndex);
+    if (!st.av1Supported && st.settings.codec == 2) {
+        st.settings.codec = 0;  // Fall back to HEVC when AV1 is unsupported
+        st.outputPathText = MakeTimestampedPath(
+            st.settings.outputDir, L"RecBai", st.settings.outputFormat, CodecIndexToEnum(st.settings.codec));
+        SaveAppSettings(st.settings);
+    }
+}
+
 void UpdateGpuPillText(UiState& st) {
     if (st.gpus.empty()) {
         st.gpuPillText = L"D3D11 Probe Failed";
@@ -1993,6 +2013,8 @@ bool IsHitInteractive(const UiState& st, HitId id) noexcept {
             return !rec && st.settings.enableMic;
         case HitId::MicVolSlider:
             return st.settings.enableMic;
+        case HitId::CodecAv1:
+            return !rec && st.av1Supported;
         case HitId::GpuPill:
             return !rec && !st.gpus.empty();
         default:
@@ -2246,11 +2268,12 @@ void PaintMainWindowD2d(UiState& st) {
         const wchar_t* codecLbls[3] = {L"HEVC", L"H.264", L"AV1"};
         const HitId codecIds[3] = {HitId::CodecHevc, HitId::CodecH264, HitId::CodecAv1};
         for (int i = 0; i < 3; ++i) {
-            const bool sel = (st.settings.codec == i);
+            const bool disabled = rec || (i == 2 && !st.av1Supported);
+            const bool sel = !disabled && (st.settings.codec == i);
             R.DrawButton(L.codecRc[i], 6.0f, codecLbls[i],
                          sel ? theme::Rgba(30, 58, 108) : (isHov(codecIds[i]) ? theme::kSurfaceHover : theme::kSurface),
                          sel ? theme::kAccentBlue : theme::kCardBorder,
-                         sel ? theme::kText : theme::kTextSec, sel ? TextStyle::SmallBold : TextStyle::Small, rec);
+                         sel ? theme::kText : theme::kTextSec, sel ? TextStyle::SmallBold : TextStyle::Small, disabled);
         }
 
         R.DrawLabel(L"Size", D2D1::RectF(vL, L.sizeDropRc.top, vL + 54.0f, L.sizeDropRc.bottom), TextStyle::Small, theme::kTextSec);
@@ -2717,6 +2740,7 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
                 const auto& sel = st.gpus[st.selectedGpuListIdx];
                 st.settings.preferredGpuIndex = static_cast<int>(sel.adapterIndex);
                 UpdateGpuPillText(st);
+                RefreshCodecSupport(st);
                 SaveAppSettings(st.settings);
                 SetUiStatus(st, L"Encoder GPU switched to " + sel.name + L" (" + VendorEncoderTag(sel.vendor) + L").");
             } else if (st.gpus.size() == 1) {
@@ -2795,7 +2819,7 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
         case HitId::CodecHevc:
         case HitId::CodecH264:
         case HitId::CodecAv1:
-            if (rec) return;
+            if (rec || (id == HitId::CodecAv1 && !st.av1Supported)) return;
             st.settings.codec = (id == HitId::CodecHevc) ? 0 : (id == HitId::CodecH264 ? 1 : 2);
             st.outputPathText = MakeTimestampedPath(st.settings.outputDir, L"RecBai", st.settings.outputFormat, CodecIndexToEnum(st.settings.codec));
             SaveAppSettings(st.settings);
@@ -2936,6 +2960,7 @@ void InitializeUiState(UiState& st) {
         }
     }
     UpdateGpuPillText(st);
+    RefreshCodecSupport(st);
     if (st.settings.videoQualityPreset < 4) ApplyVideoQualityPreset(st, st.settings.videoQualityPreset);
 
     st.outputPathText = MakeTimestampedPath(
