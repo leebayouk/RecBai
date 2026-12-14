@@ -6,6 +6,7 @@
 #include <winrt/base.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cwchar>
 #include <vector>
 

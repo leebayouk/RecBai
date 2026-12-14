@@ -34,6 +34,8 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace fr {
@@ -49,6 +51,7 @@ constexpr UINT kWmClipThumbReady = WM_APP + 8;
 
 constexpr UINT_PTR kStatsTimerId = 1;
 constexpr UINT_PTR kPreviewTimerId = 2;
+constexpr UINT_PTR kAnimTimerId = 3;
 
 constexpr int kHotkeyIdRecord = 1001;
 constexpr int kHotkeyIdPause = 1002;
@@ -74,13 +77,13 @@ enum class HitId {
     QualPresetDrop, QualSlider,
     AudioQualDrop, SysDevDrop, SysVolSlider,
     MicToggle, CleanMicModeBtn, MicBoostBtn, MicDevDrop, MicVolSlider,
-    AutoStopDrop, CursorToggle, OverlayToggle, PostPopupToggle,
+    AutoStopDrop, CursorToggle, OverlayToggle, OverlayCornerBtn, PostPopupToggle,
     // Settings tab
     SetHkRecBtn, SetHkPauseBtn, SetBrowseBtn, SetOpenDirBtn,
-    SetCursorToggle, SetBeepToggle, SetHideToggle, SetOverlayToggle, SetPostPopupToggle, SetPreviewToggle,
+    SetCursorToggle, SetBeepToggle, SetHideToggle, SetOverlayToggle, SetOverlayCornerBtn, SetPostPopupToggle, SetPreviewToggle,
     SetCheckUpdateBtn, SetWhatsNewBtn, SetAboutBtn,
     // Clips tab
-    ClipsSearchBox, ClipsRefreshBtn, ClipsOpenDirBtn,
+    ClipsSearchBox, ClipsSortBtn, ClipsSelectAllBtn, ClipsBulkDeleteBtn, ClipsRefreshBtn, ClipsOpenDirBtn,
 };
 
 struct ClipEntry {
@@ -102,8 +105,19 @@ struct ClipThumbResult {
     double durationSec = 0.0;
 };
 
+struct CachedClipThumb {
+    FILETIME writeTime{};
+    double durationSec = 0.0;
+    std::wstring durationText;
+    std::vector<uint8_t> bgra;
+    int width = 0;
+    int height = 0;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> bmp;
+};
+
 struct ClipRowHit {
     D2D1_RECT_F rowRc{};
+    D2D1_RECT_F checkRc{};
     D2D1_RECT_F thumbRc{};
     D2D1_RECT_F playRc{};
     D2D1_RECT_F trimRc{};
@@ -127,15 +141,15 @@ struct UiLayout {
     D2D1_RECT_F fpsRc[8]{}, qualPresetDropRc{}, qualSliderRc{}, qualReadoutRc{};
     D2D1_RECT_F audioCardRc{}, audioQualDropRc{}, sysDevDropRc{}, sysVolSliderRc{}, sysVolValRc{}, sysVuRc{};
     D2D1_RECT_F micToggleRc{}, cleanMicModeRc{}, micBoostRc{}, micDevDropRc{}, micVolSliderRc{}, micVolValRc{}, micVuRc{};
-    D2D1_RECT_F autoCardRc{}, autoStopDropRc{}, cursorToggleRc{}, overlayToggleRc{}, postPopupToggleRc{};
+    D2D1_RECT_F autoCardRc{}, autoStopDropRc{}, cursorToggleRc{}, overlayToggleRc{}, overlayCornerRc{}, postPopupToggleRc{};
 
     // Settings tab
     D2D1_RECT_F setHotkeysCardRc{}, setHkRecRc{}, setHkPauseRc{}, setSavePathRc{}, setBrowseRc{}, setOpenDirRc{};
-    D2D1_RECT_F setPrefsCardRc{}, setCursorTogRc{}, setBeepTogRc{}, setHideTogRc{}, setOverlayTogRc{}, setPostPopupTogRc{}, setPreviewTogRc{};
+    D2D1_RECT_F setPrefsCardRc{}, setCursorTogRc{}, setBeepTogRc{}, setHideTogRc{}, setOverlayTogRc{}, setOverlayCornerRc{}, setPostPopupTogRc{}, setPreviewTogRc{};
     D2D1_RECT_F setAboutCardRc{}, setCheckUpdRc{}, setWhatsNewRc{}, setAboutRc{};
 
     // Clips tab
-    D2D1_RECT_F clipsCardRc{}, clipsSearchRc{}, clipsRefreshRc{}, clipsOpenDirRc{}, clipsListRc{};
+    D2D1_RECT_F clipsCardRc{}, clipsSearchRc{}, clipsSortRc{}, clipsSelectAllRc{}, clipsBulkDelRc{}, clipsRefreshRc{}, clipsOpenDirRc{}, clipsListRc{};
     int clipsVisibleRows = 1;
     std::vector<int> filteredClipIndices;
     std::vector<ClipRowHit> clipRows;
@@ -178,13 +192,15 @@ struct UiState {
     int pressedClipRow = -1;
     int pressedClipAction = 0;
     int clipsScrollOffset = 0;
+    float animClipsScroll = 0.0f;
     std::wstring clipsSearchQuery;
+    std::unordered_set<std::wstring> selectedClips;
+    std::unordered_map<std::wstring, CachedClipThumb> clipThumbCache;
     bool clipsSearchFocused = false;
     bool trackingMouseLeave = false;
 
     UiLayout layout{};
 
-    HFONT overlayFont = nullptr;
     HICON logoIconLarge = nullptr;
 
     // Live Confidence Preview (same-GPU or cross-GPU)
@@ -215,6 +231,17 @@ struct UiState {
     RECT activeMonitorRect{0, 0, 1920, 1080};
     float sysPeak = 0.0f;
     float micPeak = 0.0f;
+    float sysPeakHold = 0.0f;
+    float micPeakHold = 0.0f;
+    bool animTimerActive = false;
+    float animNavY = 60.0f;
+    float animTogPreview = 0.0f;
+    float animTogMic = 0.0f;
+    float animTogCursor = 1.0f;
+    float animTogOverlay = 1.0f;
+    float animTogPostPopup = 0.0f;
+    float animTogBeep = 1.0f;
+    float animTogHide = 0.0f;
 
     std::vector<AdapterInfo> gpus;
     size_t selectedGpuListIdx = 0;
@@ -372,6 +399,94 @@ const wchar_t* AutoStopLabel(int idx) noexcept {
         L"20 MB (Discord)", L"25 MB (Discord)", L"50 MB (Discord)", L"100 MB (Discord)", L"1 GB (Discord)"
     };
     return kLabels[std::clamp(idx, 0, 9)];
+}
+
+const wchar_t* OverlayCornerShortLabel(int corner) noexcept {
+    static constexpr const wchar_t* kShort[4] = {L"TL", L"TR", L"BL", L"BR"};
+    return kShort[std::clamp(corner, 0, 3)];
+}
+
+const wchar_t* OverlayCornerFullLabel(int corner) noexcept {
+    static constexpr const wchar_t* kFull[4] = {L"Top-Left", L"Top-Right", L"Bottom-Left", L"Bottom-Right"};
+    return kFull[std::clamp(corner, 0, 3)];
+}
+
+const wchar_t* ClipsSortLabel(int mode) noexcept {
+    static constexpr const wchar_t* kSort[3] = {L"Sort: Newest", L"Sort: Largest", L"Sort: Longest"};
+    return kSort[std::clamp(mode, 0, 2)];
+}
+
+void StartUiAnimation(UiState& st) {
+    if (!st.hwnd || !IsWindow(st.hwnd) || !IsWindowVisible(st.hwnd) || IsIconic(st.hwnd)) return;
+    if (!st.animTimerActive) {
+        st.animTimerActive = true;
+        SetTimer(st.hwnd, kAnimTimerId, 16, nullptr);
+    }
+}
+
+void StopUiAnimation(UiState& st) {
+    if (st.animTimerActive) {
+        st.animTimerActive = false;
+        if (st.hwnd && IsWindow(st.hwnd)) KillTimer(st.hwnd, kAnimTimerId);
+    }
+}
+
+void SyncAnimationTargetsImmediate(UiState& st) {
+    st.animNavY = 48.0f + 12.0f + static_cast<float>(st.activeTab) * 40.0f;
+    st.animTogPreview = st.settings.livePreview ? 1.0f : 0.0f;
+    st.animTogMic = st.settings.enableMic ? 1.0f : 0.0f;
+    st.animTogCursor = st.settings.captureCursor ? 1.0f : 0.0f;
+    st.animTogOverlay = st.settings.showOverlay ? 1.0f : 0.0f;
+    st.animTogPostPopup = st.settings.postRecordPopup ? 1.0f : 0.0f;
+    st.animTogBeep = st.settings.audioCue ? 1.0f : 0.0f;
+    st.animTogHide = st.settings.minimizeOnRecord ? 1.0f : 0.0f;
+    st.animClipsScroll = static_cast<float>(st.clipsScrollOffset);
+}
+
+void TickUiAnimation(UiState& st) {
+    if (!st.hwnd || !IsWindowVisible(st.hwnd) || IsIconic(st.hwnd)) {
+        StopUiAnimation(st);
+        return;
+    }
+    bool moving = false;
+    auto approach = [&](float& cur, float target, float speed) {
+        const float diff = target - cur;
+        if (std::fabs(diff) <= 0.004f) {
+            cur = target;
+        } else {
+            cur += diff * speed;
+            moving = true;
+        }
+    };
+
+    const float targetNavY = 48.0f + 12.0f + static_cast<float>(st.activeTab) * 40.0f;
+    approach(st.animNavY, targetNavY, 0.28f);
+    approach(st.animTogPreview, st.settings.livePreview ? 1.0f : 0.0f, 0.28f);
+    approach(st.animTogMic, st.settings.enableMic ? 1.0f : 0.0f, 0.28f);
+    approach(st.animTogCursor, st.settings.captureCursor ? 1.0f : 0.0f, 0.28f);
+    approach(st.animTogOverlay, st.settings.showOverlay ? 1.0f : 0.0f, 0.28f);
+    approach(st.animTogPostPopup, st.settings.postRecordPopup ? 1.0f : 0.0f, 0.28f);
+    approach(st.animTogBeep, st.settings.audioCue ? 1.0f : 0.0f, 0.28f);
+    approach(st.animTogHide, st.settings.minimizeOnRecord ? 1.0f : 0.0f, 0.28f);
+    if (st.activeTab == 1) {
+        approach(st.animClipsScroll, static_cast<float>(st.clipsScrollOffset), 0.30f);
+    }
+
+    const bool recVis = st.engine.IsRecording() && !st.engine.IsPaused();
+    if (recVis) {
+        st.sysPeakHold = std::max(st.sysPeak, std::max(0.0f, st.sysPeakHold - 0.008f));
+        st.micPeakHold = std::max(st.micPeak, std::max(0.0f, st.micPeakHold - 0.008f));
+        moving = true;
+    } else if (st.sysPeakHold > 0.001f || st.micPeakHold > 0.001f) {
+        st.sysPeakHold = std::max(0.0f, st.sysPeakHold - 0.03f);
+        st.micPeakHold = std::max(0.0f, st.micPeakHold - 0.03f);
+        moving = true;
+    }
+
+    RequestRepaint(st);
+    if (!moving) {
+        StopUiAnimation(st);
+    }
 }
 
 const wchar_t* CleanMicModeLabel(int mode) noexcept {
@@ -551,6 +666,18 @@ void EnsureClipThumbWorkerRunning(UiState& st) {
     });
 }
 
+void SortClipsList(UiState& st) {
+    const int mode = std::clamp(st.settings.clipsSortMode, 0, 2);
+    std::stable_sort(st.clips.begin(), st.clips.end(), [mode](const ClipEntry& a, const ClipEntry& b) {
+        if (mode == 1) {
+            if (a.sizeBytes != b.sizeBytes) return a.sizeBytes > b.sizeBytes;
+        } else if (mode == 2) {
+            if (std::fabs(a.durationSec - b.durationSec) > 0.05) return a.durationSec > b.durationSec;
+        }
+        return CompareFileTime(&a.writeTime, &b.writeTime) > 0;
+    });
+}
+
 void DrainClipThumbResults(UiState& st) {
     std::deque<ClipThumbResult> ready;
     {
@@ -569,19 +696,35 @@ void DrainClipThumbResults(UiState& st) {
                     clip.thumbBmp = st.renderer.CreateBitmapFromBgra(
                         res.bgra.data(), static_cast<uint32_t>(res.width), static_cast<uint32_t>(res.height));
                 }
+                if (st.clipThumbCache.size() >= 96 && st.clipThumbCache.find(clip.fullPath) == st.clipThumbCache.end()) {
+                    st.clipThumbCache.erase(st.clipThumbCache.begin());
+                }
+                CachedClipThumb cached{};
+                cached.writeTime = clip.writeTime;
+                cached.durationSec = clip.durationSec;
+                cached.durationText = clip.durationText;
+                cached.bgra = std::move(res.bgra);
+                cached.width = res.width;
+                cached.height = res.height;
+                cached.bmp = clip.thumbBmp;
+                st.clipThumbCache[clip.fullPath] = std::move(cached);
                 changed = true;
                 break;
             }
         }
     }
-    if (changed && st.activeTab == 1) {
-        RequestRepaint(st);
+    if (changed) {
+        if (st.settings.clipsSortMode == 2) SortClipsList(st);
+        if (st.activeTab == 1) RequestRepaint(st);
     }
 }
 
 void ClearClipThumbnails(UiState& st) {
     for (auto& clip : st.clips) {
         clip.thumbBmp.Reset();
+    }
+    for (auto& [path, cached] : st.clipThumbCache) {
+        cached.bmp.Reset();
     }
 }
 
@@ -599,8 +742,12 @@ void RefreshClipsList(UiState& st) {
     const std::wstring search = (dir.back() == L'\\' || dir.back() == L'/') ? (dir + L"*") : (dir + L"\\*");
     WIN32_FIND_DATAW fd{};
     HANDLE hFind = FindFirstFileW(search.c_str(), &fd);
-    if (hFind == INVALID_HANDLE_VALUE) return;
+    if (hFind == INVALID_HANDLE_VALUE) {
+        st.selectedClips.clear();
+        return;
+    }
 
+    std::unordered_set<std::wstring> presentPaths;
     do {
         if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
         std::wstring fn(fd.cFileName);
@@ -611,6 +758,7 @@ void RefreshClipsList(UiState& st) {
         entry.fullPath = (dir.back() == L'\\' || dir.back() == L'/') ? (dir + fn) : (dir + L"\\" + fn);
         entry.sizeBytes = (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | static_cast<uint64_t>(fd.nFileSizeLow);
         entry.writeTime = fd.ftLastWriteTime;
+        presentPaths.insert(entry.fullPath);
 
         FILETIME localFt{};
         SYSTEMTIME sysT{};
@@ -619,23 +767,48 @@ void RefreshClipsList(UiState& st) {
             std::swprintf(dt, 64, L"%04u-%02u-%02u %02u:%02u", sysT.wYear, sysT.wMonth, sysT.wDay, sysT.wHour, sysT.wMinute);
             entry.dateText = dt;
         }
+
+        auto cit = st.clipThumbCache.find(entry.fullPath);
+        if (cit != st.clipThumbCache.end() && CompareFileTime(&cit->second.writeTime, &entry.writeTime) == 0) {
+            entry.durationSec = cit->second.durationSec;
+            entry.durationText = cit->second.durationText;
+            if (!cit->second.bmp && !cit->second.bgra.empty() && cit->second.width > 0 && cit->second.height > 0 && st.renderer.IsReady()) {
+                cit->second.bmp = st.renderer.CreateBitmapFromBgra(
+                    cit->second.bgra.data(), static_cast<uint32_t>(cit->second.width), static_cast<uint32_t>(cit->second.height));
+            }
+            entry.thumbBmp = cit->second.bmp;
+        }
+
         st.clips.push_back(std::move(entry));
     } while (FindNextFileW(hFind, &fd) && st.clips.size() < 120);
     FindClose(hFind);
 
-    std::sort(st.clips.begin(), st.clips.end(), [](const ClipEntry& a, const ClipEntry& b) {
-        return CompareFileTime(&a.writeTime, &b.writeTime) > 0;
-    });
-    st.clipsScrollOffset = 0;
+    // Prune deleted files from selection & cache
+    for (auto it = st.selectedClips.begin(); it != st.selectedClips.end(); ) {
+        if (presentPaths.find(*it) == presentPaths.end()) it = st.selectedClips.erase(it);
+        else ++it;
+    }
+    for (auto it = st.clipThumbCache.begin(); it != st.clipThumbCache.end(); ) {
+        if (presentPaths.find(it->first) == presentPaths.end()) it = st.clipThumbCache.erase(it);
+        else ++it;
+    }
 
-    if (!st.clips.empty()) {
+    SortClipsList(st);
+    st.clipsScrollOffset = 0;
+    st.animClipsScroll = 0.0f;
+
+    std::vector<std::wstring> toDecode;
+    const size_t maxQueue = std::min<size_t>(st.clips.size(), 40);
+    for (size_t i = 0; i < maxQueue; ++i) {
+        if (!st.clips[i].thumbBmp && st.clips[i].durationSec <= 0.05) {
+            toDecode.push_back(st.clips[i].fullPath);
+        }
+    }
+    if (!toDecode.empty()) {
         EnsureClipThumbWorkerRunning(st);
         {
             std::lock_guard<std::mutex> lock(st.clipThumbMutex);
-            const size_t maxQueue = std::min<size_t>(st.clips.size(), 40);
-            for (size_t i = 0; i < maxQueue; ++i) {
-                st.clipThumbQueue.push_back(st.clips[i].fullPath);
-            }
+            for (auto& p : toDecode) st.clipThumbQueue.push_back(std::move(p));
         }
         st.clipThumbCv.notify_one();
     }
@@ -826,10 +999,6 @@ void RemoveTrayIcon(UiState& st) {
 
 void RecreateOverlayResources(UiState& st, UINT dpi) {
     dpi = (dpi > 0) ? dpi : 96u;
-    if (st.overlayFont) { DeleteObject(st.overlayFont); st.overlayFont = nullptr; }
-    st.overlayFont = CreateFontW(-ui::S(11, dpi), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     if (st.logoIconLarge) { DestroyIcon(st.logoIconLarge); st.logoIconLarge = nullptr; }
     st.logoIconLarge = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101),
                                                      IMAGE_ICON, ui::S(32, dpi), ui::S(32, dpi), LR_DEFAULTCOLOR));
@@ -1375,6 +1544,8 @@ void FinalizeStoppedSession(UiState& st, const RecorderStats& stats, bool always
     }
     st.sysPeak = 0.0f;
     st.micPeak = 0.0f;
+    st.sysPeakHold = 0.0f;
+    st.micPeakHold = 0.0f;
     st.timerText = L"IDLE  00:00:00";
 
     wchar_t msg[256]{};
@@ -1559,11 +1730,15 @@ void ToggleRecording(UiState& st) {
         st.telemetryText = L"Starting capture...";
         st.statusText = L"Recording in progress...";
         st.statusOverlay.ShowOrUpdate(st.settings.showOverlay, st.activeMonitorRect, st.dpi,
-                                      st.overlayFont, L"REC 00:00", ui::kColAccentRed);
+                                      st.renderer.Factory(), st.renderer.DWrite(),
+                                      st.settings.overlayCorner, L"REC 00:00", theme::kAccentRedHi, true);
+        StartUiAnimation(st);
         RequestRepaint(st);
 
         if (st.settings.minimizeOnRecord && IsWindowVisible(st.hwnd)) {
             st.autoMinimizedForRec = true;
+            StopUiAnimation(st);
+            ClearClipThumbnails(st);
             st.renderer.SuspendForHidden();
             ShowWindow(st.hwnd, SW_HIDE);
         }
@@ -1578,6 +1753,7 @@ void HandlePauseToggle(UiState& st) {
         ui::PlayCueBeepSync(st.settings.audioCue, 780, 60);
         const bool nowPaused = st.engine.TogglePause();
         UpdateTrayIconState(st, true, nowPaused);
+        StartUiAnimation(st);
     } else {
         const bool nowPaused = st.engine.TogglePause();
         ui::PlayCueBeepAsync(st.settings.audioCue, 620, 60, false, 25);
@@ -1761,12 +1937,21 @@ void ComputeLayout(UiState& st) {
         const float rowStep = std::min(24.0f, remH / 3.0f);
         L.cursorToggleRc = D2D1::RectF(uR - 34.0f, uy, uR, uy + 18.0f);
         L.overlayToggleRc = D2D1::RectF(uR - 34.0f, uy + rowStep, uR, uy + rowStep + 18.0f);
+        L.overlayCornerRc = D2D1::RectF(L.overlayToggleRc.left - 34.0f, uy + rowStep - 1.0f, L.overlayToggleRc.left - 6.0f, uy + rowStep + 19.0f);
         L.postPopupToggleRc = D2D1::RectF(uR - 34.0f, uy + rowStep * 2.0f, uR, uy + rowStep * 2.0f + 18.0f);
     } else if (st.activeTab == 1) {
         L.clipsCardRc = D2D1::RectF(contentL, contentT, contentR, contentB);
-        L.clipsOpenDirRc = D2D1::RectF(contentR - 104.0f, contentT + 12.0f, contentR - 14.0f, contentT + 38.0f);
-        L.clipsRefreshRc = D2D1::RectF(L.clipsOpenDirRc.left - 78.0f, contentT + 12.0f, L.clipsOpenDirRc.left - 8.0f, contentT + 38.0f);
-        L.clipsSearchRc = D2D1::RectF(L.clipsRefreshRc.left - 196.0f, contentT + 12.0f, L.clipsRefreshRc.left - 8.0f, contentT + 38.0f);
+        L.clipsOpenDirRc = D2D1::RectF(contentR - 74.0f, contentT + 12.0f, contentR - 14.0f, contentT + 38.0f);
+        L.clipsRefreshRc = D2D1::RectF(L.clipsOpenDirRc.left - 64.0f, contentT + 12.0f, L.clipsOpenDirRc.left - 6.0f, contentT + 38.0f);
+        L.clipsSortRc = D2D1::RectF(L.clipsRefreshRc.left - 96.0f, contentT + 12.0f, L.clipsRefreshRc.left - 6.0f, contentT + 38.0f);
+        float rightEdge = L.clipsSortRc.left - 6.0f;
+        if (!st.selectedClips.empty()) {
+            L.clipsBulkDelRc = D2D1::RectF(rightEdge - 82.0f, contentT + 12.0f, rightEdge, contentT + 38.0f);
+            rightEdge = L.clipsBulkDelRc.left - 6.0f;
+        }
+        L.clipsSelectAllRc = D2D1::RectF(rightEdge - 58.0f, contentT + 12.0f, rightEdge, contentT + 38.0f);
+        const float searchL = std::max(contentL + 114.0f, L.clipsSelectAllRc.left - 190.0f);
+        L.clipsSearchRc = D2D1::RectF(searchL, contentT + 12.0f, L.clipsSelectAllRc.left - 6.0f, contentT + 38.0f);
         L.clipsListRc = D2D1::RectF(contentL + 14.0f, contentT + 48.0f, contentR - 14.0f, contentB - 14.0f);
 
         L.filteredClipIndices.clear();
@@ -1784,16 +1969,22 @@ void ComputeLayout(UiState& st) {
         const float rowRight = hasScroll ? (L.clipsListRc.right - 10.0f) : L.clipsListRc.right;
         const int maxScroll = std::max(0, static_cast<int>(L.filteredClipIndices.size()) - visible);
         st.clipsScrollOffset = std::clamp(st.clipsScrollOffset, 0, maxScroll);
+        st.animClipsScroll = std::clamp(st.animClipsScroll, 0.0f, static_cast<float>(maxScroll));
 
         L.clipRows.clear();
-        for (int r = 0; r < visible; ++r) {
-            const int fIdx = st.clipsScrollOffset + r;
+        const int baseRow = std::clamp(static_cast<int>(std::floor(st.animClipsScroll)), 0, maxScroll);
+        const float fracOffset = (st.animClipsScroll - static_cast<float>(baseRow)) * rowH;
+        for (int r = 0; r <= visible; ++r) {
+            const int fIdx = baseRow + r;
             if (fIdx >= static_cast<int>(L.filteredClipIndices.size())) break;
-            const float y0 = L.clipsListRc.top + static_cast<float>(r) * rowH;
+            const float y0 = L.clipsListRc.top + static_cast<float>(r) * rowH - fracOffset;
+            if (y0 + rowH < L.clipsListRc.top + 4.0f || y0 > L.clipsListRc.bottom - 4.0f) continue;
             ClipRowHit hit{};
             hit.clipIndex = L.filteredClipIndices[static_cast<size_t>(fIdx)];
             hit.rowRc = D2D1::RectF(L.clipsListRc.left, y0 + 2.0f, rowRight, y0 + rowH - 2.0f);
-            hit.thumbRc = D2D1::RectF(hit.rowRc.left + 8.0f, hit.rowRc.top + 5.0f, hit.rowRc.left + 86.0f, hit.rowRc.bottom - 5.0f);
+            const float chkCy = (hit.rowRc.top + hit.rowRc.bottom) * 0.5f;
+            hit.checkRc = D2D1::RectF(hit.rowRc.left + 8.0f, chkCy - 8.0f, hit.rowRc.left + 24.0f, chkCy + 8.0f);
+            hit.thumbRc = D2D1::RectF(hit.checkRc.right + 8.0f, hit.rowRc.top + 5.0f, hit.checkRc.right + 86.0f, hit.rowRc.bottom - 5.0f);
             hit.delRc = D2D1::RectF(hit.rowRc.right - 64.0f, hit.rowRc.top + 13.0f, hit.rowRc.right - 8.0f, hit.rowRc.bottom - 13.0f);
             hit.trimRc = D2D1::RectF(hit.delRc.left - 62.0f, hit.rowRc.top + 13.0f, hit.delRc.left - 6.0f, hit.rowRc.bottom - 13.0f);
             hit.playRc = D2D1::RectF(hit.trimRc.left - 60.0f, hit.rowRc.top + 13.0f, hit.trimRc.left - 6.0f, hit.rowRc.bottom - 13.0f);
@@ -1829,7 +2020,8 @@ void ComputeLayout(UiState& st) {
         L.setCursorTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 20.0f); py += step;
         L.setBeepTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 20.0f); py += step;
         L.setHideTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 20.0f); py += step;
-        L.setOverlayTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 20.0f); py += step;
+        L.setOverlayTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 20.0f);
+        L.setOverlayCornerRc = D2D1::RectF(L.setOverlayTogRc.left - 90.0f, py - 2.0f, L.setOverlayTogRc.left - 8.0f, py + 22.0f); py += step;
         L.setPostPopupTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 20.0f); py += step;
         L.setPreviewTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 20.0f);
     }
@@ -1876,8 +2068,12 @@ bool GetRectForHit(const UiState& st, HitId id, D2D1_RECT_F& outRc, float& outRa
         case HitId::AutoStopDrop: outRc = L.autoStopDropRc; return true;
         case HitId::CursorToggle: outRc = L.cursorToggleRc; outRad = 9.0f; return true;
         case HitId::OverlayToggle: outRc = L.overlayToggleRc; outRad = 9.0f; return true;
+        case HitId::OverlayCornerBtn: outRc = L.overlayCornerRc; outRad = 5.0f; return true;
         case HitId::PostPopupToggle: outRc = L.postPopupToggleRc; outRad = 9.0f; return true;
         case HitId::ClipsSearchBox: outRc = L.clipsSearchRc; return true;
+        case HitId::ClipsSortBtn: outRc = L.clipsSortRc; return true;
+        case HitId::ClipsSelectAllBtn: outRc = L.clipsSelectAllRc; return true;
+        case HitId::ClipsBulkDeleteBtn: outRc = L.clipsBulkDelRc; return true;
         case HitId::ClipsRefreshBtn: outRc = L.clipsRefreshRc; return true;
         case HitId::ClipsOpenDirBtn: outRc = L.clipsOpenDirRc; return true;
         case HitId::SetHkRecBtn: outRc = L.setHkRecRc; return true;
@@ -1888,6 +2084,7 @@ bool GetRectForHit(const UiState& st, HitId id, D2D1_RECT_F& outRc, float& outRa
         case HitId::SetBeepToggle: outRc = L.setBeepTogRc; outRad = 10.0f; return true;
         case HitId::SetHideToggle: outRc = L.setHideTogRc; outRad = 10.0f; return true;
         case HitId::SetOverlayToggle: outRc = L.setOverlayTogRc; outRad = 10.0f; return true;
+        case HitId::SetOverlayCornerBtn: outRc = L.setOverlayCornerRc; outRad = 6.0f; return true;
         case HitId::SetPostPopupToggle: outRc = L.setPostPopupTogRc; outRad = 10.0f; return true;
         case HitId::SetPreviewToggle: outRc = L.setPreviewTogRc; outRad = 10.0f; return true;
         case HitId::SetCheckUpdateBtn: outRc = L.setCheckUpdRc; return true;
@@ -1953,18 +2150,25 @@ HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClip
         if (PtInDipRect(x, y, L.autoStopDropRc)) return HitId::AutoStopDrop;
         if (PtInDipRect(x, y, L.cursorToggleRc)) return HitId::CursorToggle;
         if (PtInDipRect(x, y, L.overlayToggleRc)) return HitId::OverlayToggle;
+        if (PtInDipRect(x, y, L.overlayCornerRc)) return HitId::OverlayCornerBtn;
         if (PtInDipRect(x, y, L.postPopupToggleRc)) return HitId::PostPopupToggle;
     } else if (st.activeTab == 1) {
         if (PtInDipRect(x, y, L.clipsSearchRc)) return HitId::ClipsSearchBox;
+        if (PtInDipRect(x, y, L.clipsSortRc)) return HitId::ClipsSortBtn;
+        if (PtInDipRect(x, y, L.clipsSelectAllRc)) return HitId::ClipsSelectAllBtn;
+        if (!st.selectedClips.empty() && PtInDipRect(x, y, L.clipsBulkDelRc)) return HitId::ClipsBulkDeleteBtn;
         if (PtInDipRect(x, y, L.clipsRefreshRc)) return HitId::ClipsRefreshBtn;
         if (PtInDipRect(x, y, L.clipsOpenDirRc)) return HitId::ClipsOpenDirBtn;
-        for (const auto& row : L.clipRows) {
-            if (PtInDipRect(x, y, row.rowRc)) {
-                outClipRow = row.clipIndex;
-                if (PtInDipRect(x, y, row.playRc) || PtInDipRect(x, y, row.thumbRc)) outClipAct = 1;
-                else if (PtInDipRect(x, y, row.trimRc)) outClipAct = 2;
-                else if (PtInDipRect(x, y, row.delRc)) outClipAct = 3;
-                return HitId::None;
+        if (PtInDipRect(x, y, L.clipsListRc)) {
+            for (const auto& row : L.clipRows) {
+                if (PtInDipRect(x, y, row.rowRc)) {
+                    outClipRow = row.clipIndex;
+                    if (PtInDipRect(x, y, row.checkRc)) outClipAct = 4;
+                    else if (PtInDipRect(x, y, row.playRc) || PtInDipRect(x, y, row.thumbRc)) outClipAct = 1;
+                    else if (PtInDipRect(x, y, row.trimRc)) outClipAct = 2;
+                    else if (PtInDipRect(x, y, row.delRc)) outClipAct = 3;
+                    return HitId::None;
+                }
             }
         }
     } else {
@@ -1976,6 +2180,7 @@ HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClip
         if (PtInDipRect(x, y, L.setBeepTogRc)) return HitId::SetBeepToggle;
         if (PtInDipRect(x, y, L.setHideTogRc)) return HitId::SetHideToggle;
         if (PtInDipRect(x, y, L.setOverlayTogRc)) return HitId::SetOverlayToggle;
+        if (PtInDipRect(x, y, L.setOverlayCornerRc)) return HitId::SetOverlayCornerBtn;
         if (PtInDipRect(x, y, L.setPostPopupTogRc)) return HitId::SetPostPopupToggle;
         if (PtInDipRect(x, y, L.setPreviewTogRc)) return HitId::SetPreviewToggle;
         if (PtInDipRect(x, y, L.setCheckUpdRc)) return HitId::SetCheckUpdateBtn;
@@ -1993,8 +2198,13 @@ bool IsHitInteractive(const UiState& st, HitId id) noexcept {
         case HitId::NavRecord: case HitId::NavClips: case HitId::NavSettings:
         case HitId::RecordBtn: case HitId::OpenDirBtn: case HitId::SetOpenDirBtn:
         case HitId::SetWhatsNewBtn: case HitId::SetAboutBtn:
-        case HitId::ClipsSearchBox: case HitId::ClipsRefreshBtn: case HitId::ClipsOpenDirBtn:
+        case HitId::ClipsSearchBox: case HitId::ClipsSortBtn: case HitId::ClipsSelectAllBtn:
+        case HitId::ClipsRefreshBtn: case HitId::ClipsOpenDirBtn:
             return true;
+        case HitId::ClipsBulkDeleteBtn:
+            return !rec && !st.selectedClips.empty();
+        case HitId::OverlayCornerBtn: case HitId::SetOverlayCornerBtn:
+            return !rec && st.settings.showOverlay;
         case HitId::UpdateBtn: case HitId::SetCheckUpdateBtn:
             return !rec && !st.updateBusy.load(std::memory_order_acquire);
         case HitId::PauseBtn:
@@ -2033,17 +2243,18 @@ std::vector<HitId> GetFocusableOrder(const UiState& st) {
             HitId::QualPresetDrop, HitId::QualSlider,
             HitId::AudioQualDrop, HitId::SysDevDrop, HitId::SysVolSlider,
             HitId::MicToggle, HitId::CleanMicModeBtn, HitId::MicBoostBtn, HitId::MicDevDrop, HitId::MicVolSlider,
-            HitId::AutoStopDrop, HitId::CursorToggle, HitId::OverlayToggle, HitId::PostPopupToggle
+            HitId::AutoStopDrop, HitId::CursorToggle, HitId::OverlayCornerBtn, HitId::OverlayToggle, HitId::PostPopupToggle
         };
     } else if (st.activeTab == 1) {
         candidates = {HitId::NavRecord, HitId::NavClips, HitId::NavSettings,
-                      HitId::ClipsSearchBox, HitId::ClipsRefreshBtn, HitId::ClipsOpenDirBtn};
+                      HitId::ClipsSearchBox, HitId::ClipsSelectAllBtn, HitId::ClipsBulkDeleteBtn,
+                      HitId::ClipsSortBtn, HitId::ClipsRefreshBtn, HitId::ClipsOpenDirBtn};
     } else {
         candidates = {
             HitId::NavRecord, HitId::NavClips, HitId::NavSettings,
             HitId::SetHkRecBtn, HitId::SetHkPauseBtn, HitId::SetBrowseBtn, HitId::SetOpenDirBtn,
             HitId::SetCursorToggle, HitId::SetBeepToggle, HitId::SetHideToggle,
-            HitId::SetOverlayToggle, HitId::SetPostPopupToggle, HitId::SetPreviewToggle,
+            HitId::SetOverlayCornerBtn, HitId::SetOverlayToggle, HitId::SetPostPopupToggle, HitId::SetPreviewToggle,
             HitId::SetCheckUpdateBtn, HitId::SetWhatsNewBtn, HitId::SetAboutBtn
         };
     }
@@ -2126,16 +2337,12 @@ void PaintMainWindowD2d(UiState& st) {
                isHov(HitId::CloseBtn) ? theme::kAccentRed : theme::kCardBorder);
     R.DrawIcon(VectorIcon::Close, D2D1::RectF(L.closeBtnRc.left + 8.0f, L.closeBtnRc.top + 6.0f, L.closeBtnRc.right - 8.0f, L.closeBtnRc.bottom - 6.0f), theme::kText, 1.5f);
 
-    // 2. Sidebar Navigation
+    // 2. Sidebar Navigation with sliding active pill
     auto drawNavItem = [&](const D2D1_RECT_F& rc, HitId id, int tabIdx, VectorIcon ico, const wchar_t* label) {
         const bool active = (st.activeTab == tabIdx);
         if (active || isHov(id)) {
             R.DrawCard(rc, 8.0f, active ? theme::kSurface : theme::kCard,
                        active ? theme::kCardBorder : theme::Rgba(34, 42, 58));
-        }
-        if (active) {
-            R.FillRoundRect(D2D1::RectF(rc.left + 2.0f, rc.top + 8.0f, rc.left + 5.0f, rc.bottom - 8.0f),
-                            1.5f, (tabIdx == 0 && rec) ? theme::kAccentRedHi : theme::kAccentBlue);
         }
         const D2D1_COLOR_F icoCol = active ? ((tabIdx == 0 && rec) ? theme::kAccentRedHi : theme::kAccentBlueHi) : theme::kTextSec;
         R.DrawIcon(ico, D2D1::RectF(rc.left + 12.0f, rc.top + 9.0f, rc.left + 28.0f, rc.bottom - 9.0f), icoCol, 1.5f);
@@ -2145,6 +2352,9 @@ void PaintMainWindowD2d(UiState& st) {
     drawNavItem(L.navRecordRc, HitId::NavRecord, 0, VectorIcon::RecordDot, L"Record");
     drawNavItem(L.navClipsRc, HitId::NavClips, 1, VectorIcon::Film, L"Clips");
     drawNavItem(L.navSettingsRc, HitId::NavSettings, 2, VectorIcon::Gear, L"Settings");
+    R.FillRoundRect(D2D1::RectF(L.navRecordRc.left + 2.0f, st.animNavY + 8.0f,
+                                L.navRecordRc.left + 5.0f, st.animNavY + 26.0f),
+                    1.5f, (st.activeTab == 0 && rec) ? theme::kAccentRedHi : theme::kAccentBlue);
 
     R.DrawLabel(st.storageText, D2D1::RectF(L.storageRc.left, L.storageRc.top, L.storageRc.right, L.storageRc.top + 18.0f), TextStyle::Caption, theme::kTextSec,
                 DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true, false, false);
@@ -2180,7 +2390,7 @@ void PaintMainWindowD2d(UiState& st) {
         std::swprintf(specBuf, 96, L"LIVE PREVIEW  \u2022  %ls  \u2022  %u FPS  \u2022  %d%%",
                       CodecShortName(st.settings.codec), FpsIndexToValue(st.settings.fpsIndex), st.settings.qualityPercent);
         R.DrawLabel(specBuf, D2D1::RectF(L.previewCardRc.left + 12.0f, L.previewCardRc.top + 9.0f, L.previewToggleRc.left - 8.0f, L.previewCardRc.top + 27.0f), TextStyle::Section, theme::kTextMuted);
-        R.DrawToggleSwitch(L.previewToggleRc, st.settings.livePreview, isHov(HitId::PreviewToggle), rec);
+        R.DrawToggleSwitchAnimated(L.previewToggleRc, st.animTogPreview, isHov(HitId::PreviewToggle), rec);
 
         R.DrawCard(L.previewStageRc, 9.0f, theme::kWell, theme::kCardBorder);
         if (rec) {
@@ -2225,10 +2435,16 @@ void PaintMainWindowD2d(UiState& st) {
         R.DrawCard(L.deckCardRc, 11.0f, theme::kCard, rec ? theme::kAccentRedDk : theme::kCardBorder);
         const std::wstring recKey = FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord);
         const std::wstring pauseKey = FormatHotkey(st.settings.hotkeyPauseMod, st.settings.hotkeyPause);
-        const D2D1_COLOR_F recFill = rec ? (isHov(HitId::RecordBtn) ? theme::kAccentRed : theme::kAccentRedDk)
+        float recPulse = 0.0f;
+        if (rec && !paused) {
+            const double pt = static_cast<double>(GetTickCount64() % 1400ULL) / 1400.0;
+            recPulse = 0.5f - 0.5f * static_cast<float>(std::cos(pt * 6.2831853));
+        }
+        const D2D1_COLOR_F recFill = rec ? (isHov(HitId::RecordBtn) ? theme::kAccentRed : theme::LerpColor(theme::kAccentRedDk, theme::kAccentRed, recPulse * 0.45f))
                                          : (isPre(HitId::RecordBtn) ? theme::kAccentRedDk
                                           : isHov(HitId::RecordBtn) ? theme::kAccentRedHi : theme::kAccentRed);
-        R.DrawCard(L.recordBtnRc, 9.0f, recFill, recFill);
+        const D2D1_COLOR_F recBorder = (rec && !paused) ? theme::LerpColor(recFill, theme::kAccentRedHi, recPulse * 0.7f) : recFill;
+        R.DrawCard(L.recordBtnRc, 9.0f, recFill, recBorder);
         R.DrawIcon(rec ? VectorIcon::StopSquare : VectorIcon::RecordDot,
                    D2D1::RectF(L.recordBtnRc.left + 14.0f, L.recordBtnRc.top + 14.0f, L.recordBtnRc.left + 30.0f, L.recordBtnRc.bottom - 14.0f),
                    theme::kText);
@@ -2318,10 +2534,10 @@ void PaintMainWindowD2d(UiState& st) {
         std::swprintf(volBuf, 16, L"%d%%", st.settings.systemVolumePct);
         R.DrawLabel(volBuf, L.sysVolValRc, TextStyle::Caption, sysAudioOn ? theme::kTextSec : theme::kDisabledText,
                     DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true, false, false);
-        R.DrawSegmentedVuMeter(L.sysVuRc, sysAudioOn ? st.sysPeak : 0.0f, 28);
+        R.DrawSegmentedVuMeter(L.sysVuRc, sysAudioOn ? st.sysPeak : 0.0f, 28, sysAudioOn ? st.sysPeakHold : -1.0f);
 
         R.DrawLabel(L"Mic", D2D1::RectF(aL, L.micToggleRc.top, L.micToggleRc.left - 2.0f, L.micToggleRc.bottom), TextStyle::Small, theme::kTextSec);
-        R.DrawToggleSwitch(L.micToggleRc, micOn, isHov(HitId::MicToggle), rec);
+        R.DrawToggleSwitchAnimated(L.micToggleRc, st.animTogMic, isHov(HitId::MicToggle), rec);
         const bool cleanActive = micOn && st.settings.cleanMicMode > 0;
         R.DrawButton(L.cleanMicModeRc, 6.0f, CleanMicModeLabel(st.settings.cleanMicMode),
                      cleanActive ? theme::Rgba(24, 62, 56) : (isHov(HitId::CleanMicModeBtn) ? theme::kSurfaceHover : theme::kSurface),
@@ -2339,7 +2555,7 @@ void PaintMainWindowD2d(UiState& st) {
         std::swprintf(volBuf, 16, L"%d%%", st.settings.micVolumePct);
         R.DrawLabel(volBuf, L.micVolValRc, TextStyle::Caption, micOn ? theme::kTextSec : theme::kDisabledText,
                     DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true, false, false);
-        R.DrawSegmentedVuMeter(L.micVuRc, micOn ? st.micPeak : 0.0f, 28);
+        R.DrawSegmentedVuMeter(L.micVuRc, micOn ? st.micPeak : 0.0f, 28, micOn ? st.micPeakHold : -1.0f);
 
         // Automations card
         R.DrawCard(L.autoCardRc, 11.0f, theme::kCard, theme::kCardBorder);
@@ -2348,16 +2564,19 @@ void PaintMainWindowD2d(UiState& st) {
         R.DrawLabel(L"Auto-Stop", D2D1::RectF(uL, L.autoStopDropRc.top, uL + 66.0f, L.autoStopDropRc.bottom), TextStyle::Small, theme::kTextSec);
         R.DrawDropdownField(L.autoStopDropRc, AutoStopLabel(st.settings.autoStopMode), isHov(HitId::AutoStopDrop), st.openDropdownId == HitId::AutoStopDrop, rec);
         R.DrawLabel(L"Capture Cursor", D2D1::RectF(uL, L.cursorToggleRc.top, L.cursorToggleRc.left - 8.0f, L.cursorToggleRc.bottom), TextStyle::Small, theme::kTextSec);
-        R.DrawToggleSwitch(L.cursorToggleRc, st.settings.captureCursor, isHov(HitId::CursorToggle), rec);
-        R.DrawLabel(L"In-Game Status Overlay", D2D1::RectF(uL, L.overlayToggleRc.top, L.overlayToggleRc.left - 8.0f, L.overlayToggleRc.bottom), TextStyle::Small, theme::kTextSec);
-        R.DrawToggleSwitch(L.overlayToggleRc, st.settings.showOverlay, isHov(HitId::OverlayToggle), rec);
+        R.DrawToggleSwitchAnimated(L.cursorToggleRc, st.animTogCursor, isHov(HitId::CursorToggle), rec);
+        R.DrawLabel(L"In-Game Status Overlay", D2D1::RectF(uL, L.overlayToggleRc.top, L.overlayCornerRc.left - 6.0f, L.overlayToggleRc.bottom), TextStyle::Small, theme::kTextSec);
+        R.DrawButton(L.overlayCornerRc, 5.0f, OverlayCornerShortLabel(st.settings.overlayCorner),
+                     isHov(HitId::OverlayCornerBtn) ? theme::kSurfaceHover : theme::kSurface,
+                     theme::kCardBorder, theme::kTextSec, TextStyle::Caption, rec || !st.settings.showOverlay);
+        R.DrawToggleSwitchAnimated(L.overlayToggleRc, st.animTogOverlay, isHov(HitId::OverlayToggle), rec);
         R.DrawLabel(L"Review & Trim Popup", D2D1::RectF(uL, L.postPopupToggleRc.top, L.postPopupToggleRc.left - 8.0f, L.postPopupToggleRc.bottom), TextStyle::Small, theme::kTextSec);
-        R.DrawToggleSwitch(L.postPopupToggleRc, st.settings.postRecordPopup, isHov(HitId::PostPopupToggle), rec);
+        R.DrawToggleSwitchAnimated(L.postPopupToggleRc, st.animTogPostPopup, isHov(HitId::PostPopupToggle), rec);
     } else if (st.activeTab == 1) {
         // Clips Library tab with thumbnails, duration badges, and search filter
         R.DrawCard(L.clipsCardRc, 11.0f, theme::kCard, theme::kCardBorder);
         wchar_t hdr[96]{};
-        std::swprintf(hdr, 96, L"CLIPS LIBRARY  (%zu)", L.filteredClipIndices.size());
+        std::swprintf(hdr, 96, L"CLIPS (%zu)", L.filteredClipIndices.size());
         R.DrawLabel(hdr, D2D1::RectF(L.clipsCardRc.left + 16.0f, L.clipsCardRc.top + 14.0f, L.clipsSearchRc.left - 10.0f, L.clipsCardRc.top + 36.0f), TextStyle::Title, theme::kText);
 
         // Search input box
@@ -2369,8 +2588,25 @@ void PaintMainWindowD2d(UiState& st) {
         R.DrawLabel(searchDisp, D2D1::RectF(L.clipsSearchRc.left + 26.0f, L.clipsSearchRc.top, L.clipsSearchRc.right - 8.0f, L.clipsSearchRc.bottom),
                     TextStyle::Small, st.clipsSearchQuery.empty() ? theme::kTextMuted : theme::kText);
 
-        R.DrawButton(L.clipsRefreshRc, 7.0f, L"Refresh", isHov(HitId::ClipsRefreshBtn) ? theme::kSurfaceHover : theme::kSurface, theme::kCardBorder, theme::kText, TextStyle::Small, false);
-        R.DrawButton(L.clipsOpenDirRc, 7.0f, L"Open Folder", isHov(HitId::ClipsOpenDirBtn) ? theme::kSurfaceHover : theme::kSurface, theme::kCardBorder, theme::kText, TextStyle::Small, false);
+        const bool allSel = !L.filteredClipIndices.empty() &&
+                            std::all_of(L.filteredClipIndices.begin(), L.filteredClipIndices.end(), [&](int idx) {
+                                return st.selectedClips.find(st.clips[static_cast<size_t>(idx)].fullPath) != st.selectedClips.end();
+                            });
+        R.DrawButton(L.clipsSelectAllRc, 7.0f, allSel ? L"Clear" : L"Select",
+                     isHov(HitId::ClipsSelectAllBtn) ? theme::kSurfaceHover : theme::kSurface,
+                     theme::kCardBorder, theme::kText, TextStyle::Caption, L.filteredClipIndices.empty());
+        if (!st.selectedClips.empty()) {
+            wchar_t delLbl[32]{};
+            std::swprintf(delLbl, 32, L"Delete (%zu)", st.selectedClips.size());
+            R.DrawButton(L.clipsBulkDelRc, 7.0f, delLbl,
+                         isHov(HitId::ClipsBulkDeleteBtn) ? theme::kAccentRedHi : theme::kAccentRed,
+                         theme::kAccentRed, theme::kText, TextStyle::SmallBold, rec);
+        }
+        R.DrawButton(L.clipsSortRc, 7.0f, ClipsSortLabel(st.settings.clipsSortMode),
+                     isHov(HitId::ClipsSortBtn) ? theme::kSurfaceHover : theme::kSurface,
+                     theme::kCardBorder, theme::kText, TextStyle::Caption, false);
+        R.DrawButton(L.clipsRefreshRc, 7.0f, L"Refresh", isHov(HitId::ClipsRefreshBtn) ? theme::kSurfaceHover : theme::kSurface, theme::kCardBorder, theme::kText, TextStyle::Caption, false);
+        R.DrawButton(L.clipsOpenDirRc, 7.0f, L"Folder", isHov(HitId::ClipsOpenDirBtn) ? theme::kSurfaceHover : theme::kSurface, theme::kCardBorder, theme::kText, TextStyle::Caption, false);
 
         if (L.filteredClipIndices.empty()) {
             const std::wstring emptyMsg = st.clips.empty()
@@ -2380,10 +2616,15 @@ void PaintMainWindowD2d(UiState& st) {
             R.DrawLabel(emptyMsg, L.clipsListRc, TextStyle::Body, theme::kTextMuted,
                         DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true);
         } else {
+            R.PushClip(L.clipsListRc);
             for (const auto& row : L.clipRows) {
                 const auto& clip = st.clips[static_cast<size_t>(row.clipIndex)];
                 const bool rowHov = (st.hoveredClipRow == row.clipIndex);
-                R.DrawCard(row.rowRc, 8.0f, rowHov ? theme::kSurfaceHover : theme::kSurface, theme::kCardBorder);
+                const bool rowSel = (st.selectedClips.find(clip.fullPath) != st.selectedClips.end());
+                R.DrawCard(row.rowRc, 8.0f,
+                           rowSel ? theme::Rgba(26, 44, 78) : (rowHov ? theme::kSurfaceHover : theme::kSurface),
+                           rowSel ? theme::kAccentBlue : theme::kCardBorder);
+                R.DrawCheckbox(row.checkRc, rowSel, rowHov && st.hoveredClipAction == 4);
 
                 // 16:9 Thumbnail box + duration badge
                 R.DrawCard(row.thumbRc, 5.0f, theme::kWell, theme::kCardBorder);
@@ -2414,13 +2655,15 @@ void PaintMainWindowD2d(UiState& st) {
                 R.DrawButton(row.trimRc, 6.0f, L"Trim", (rowHov && st.hoveredClipAction == 2) ? theme::kAccentBlue : theme::kCard, theme::kCardBorder, theme::kText, TextStyle::Caption, rec);
                 R.DrawButton(row.delRc, 6.0f, L"Delete", (rowHov && st.hoveredClipAction == 3) ? theme::kAccentRed : theme::kCard, theme::kCardBorder, theme::kText, TextStyle::Caption, rec);
             }
+            R.PopClip();
             if (static_cast<int>(L.filteredClipIndices.size()) > L.clipsVisibleRows) {
                 const float trackTop = L.clipsListRc.top + 2.0f;
                 const float trackBot = L.clipsListRc.bottom - 2.0f;
                 const float trackH = std::max(12.0f, trackBot - trackTop);
                 const float thumbH = std::max(24.0f, trackH * (static_cast<float>(L.clipsVisibleRows) / static_cast<float>(L.filteredClipIndices.size())));
                 const int maxScroll = std::max(1, static_cast<int>(L.filteredClipIndices.size()) - L.clipsVisibleRows);
-                const float thumbY = trackTop + (trackH - thumbH) * (static_cast<float>(st.clipsScrollOffset) / static_cast<float>(maxScroll));
+                const float scrollNorm = std::clamp(st.animClipsScroll / static_cast<float>(maxScroll), 0.0f, 1.0f);
+                const float thumbY = trackTop + (trackH - thumbH) * scrollNorm;
                 R.FillRoundRect(D2D1::RectF(L.clipsListRc.right - 5.0f, trackTop, L.clipsListRc.right - 1.0f, trackBot), 2.0f, theme::kWell);
                 R.FillRoundRect(D2D1::RectF(L.clipsListRc.right - 5.0f, thumbY, L.clipsListRc.right - 1.0f, thumbY + thumbH), 2.0f, theme::kCardBorder);
             }
@@ -2464,17 +2707,21 @@ void PaintMainWindowD2d(UiState& st) {
         const float pL = L.setPrefsCardRc.left + 16.0f;
         R.DrawLabel(L"RECORDING PREFERENCES", D2D1::RectF(pL, L.setPrefsCardRc.top + 12.0f, L.setPrefsCardRc.right - 16.0f, L.setPrefsCardRc.top + 28.0f), TextStyle::Section, theme::kTextMuted);
 
-        auto drawPrefRow = [&](const D2D1_RECT_F& togRc, HitId id, const wchar_t* title, const wchar_t* sub, bool val) {
-            R.DrawLabel(title, D2D1::RectF(pL, togRc.top - 5.0f, togRc.left - 12.0f, togRc.top + 13.0f), TextStyle::Body, theme::kText);
-            R.DrawLabel(sub, D2D1::RectF(pL, togRc.top + 13.0f, togRc.left - 12.0f, togRc.top + 28.0f), TextStyle::Caption, theme::kTextMuted);
-            R.DrawToggleSwitch(togRc, val, isHov(id), rec);
+        auto drawPrefRow = [&](const D2D1_RECT_F& togRc, HitId id, const wchar_t* title, const wchar_t* sub, float animVal, float textRightOverride = 0.0f) {
+            const float txtR = (textRightOverride > 0.0f) ? textRightOverride : (togRc.left - 12.0f);
+            R.DrawLabel(title, D2D1::RectF(pL, togRc.top - 5.0f, txtR, togRc.top + 13.0f), TextStyle::Body, theme::kText);
+            R.DrawLabel(sub, D2D1::RectF(pL, togRc.top + 13.0f, txtR, togRc.top + 28.0f), TextStyle::Caption, theme::kTextMuted);
+            R.DrawToggleSwitchAnimated(togRc, animVal, isHov(id), rec);
         };
-        drawPrefRow(L.setCursorTogRc, HitId::SetCursorToggle, L"Capture Mouse Cursor", L"Hardware-blended cursor with zero extra CPU overhead", st.settings.captureCursor);
-        drawPrefRow(L.setBeepTogRc, HitId::SetBeepToggle, L"Audio Cue Chime", L"Subtle sine chime on Start, Pause, Resume, and Stop", st.settings.audioCue);
-        drawPrefRow(L.setHideTogRc, HitId::SetHideToggle, L"Hide Window on Record", L"Hide main window to system tray automatically on start", st.settings.minimizeOnRecord);
-        drawPrefRow(L.setOverlayTogRc, HitId::SetOverlayToggle, L"In-Game Status Overlay", L"Click-through top-right REC badge hidden from recordings", st.settings.showOverlay);
-        drawPrefRow(L.setPostPopupTogRc, HitId::SetPostPopupToggle, L"Review & Trim After Recording", L"Open Direct2D Trim Studio when you switch back after stopping", st.settings.postRecordPopup);
-        drawPrefRow(L.setPreviewTogRc, HitId::SetPreviewToggle, L"Live Confidence Preview", L"15 FPS multi-monitor / cross-GPU preview (auto-pauses on record)", st.settings.livePreview);
+        drawPrefRow(L.setCursorTogRc, HitId::SetCursorToggle, L"Capture Mouse Cursor", L"Hardware-blended cursor with zero extra CPU overhead", st.animTogCursor);
+        drawPrefRow(L.setBeepTogRc, HitId::SetBeepToggle, L"Audio Cue Chime", L"Subtle sine chime on Start, Pause, Resume, and Stop", st.animTogBeep);
+        drawPrefRow(L.setHideTogRc, HitId::SetHideToggle, L"Hide Window on Record", L"Hide main window to system tray automatically on start", st.animTogHide);
+        drawPrefRow(L.setOverlayTogRc, HitId::SetOverlayToggle, L"In-Game Status Overlay", L"Click-through Direct2D REC badge hidden from recordings", st.animTogOverlay, L.setOverlayCornerRc.left - 8.0f);
+        R.DrawButton(L.setOverlayCornerRc, 6.0f, OverlayCornerFullLabel(st.settings.overlayCorner),
+                     isHov(HitId::SetOverlayCornerBtn) ? theme::kSurfaceHover : theme::kSurface,
+                     theme::kCardBorder, theme::kText, TextStyle::Caption, rec || !st.settings.showOverlay);
+        drawPrefRow(L.setPostPopupTogRc, HitId::SetPostPopupToggle, L"Review & Trim After Recording", L"Open Direct2D Trim Studio when you switch back after stopping", st.animTogPostPopup);
+        drawPrefRow(L.setPreviewTogRc, HitId::SetPreviewToggle, L"Live Confidence Preview", L"15 FPS multi-monitor / cross-GPU preview (auto-pauses on record)", st.animTogPreview);
     }
 
     // Keyboard focus ring
@@ -2680,17 +2927,14 @@ void SwitchActiveTab(UiState& st, int newTab) {
     st.activeTab = newTab;
     st.focusedHit = HitId::None;
     if (newTab == 0) {
-        ClearClipThumbnails(st);
-        st.clips.clear();
         RestartLivePreviewIfEnabled(st);
     } else if (newTab == 1) {
         StopLivePreview(st);
         RefreshClipsList(st);
     } else {
         StopLivePreview(st);
-        ClearClipThumbnails(st);
-        st.clips.clear();
     }
+    StartUiAnimation(st);
     RequestRepaint(st);
 }
 
@@ -2703,7 +2947,14 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
 
     if (st.activeTab == 1 && clipRow >= 0 && static_cast<size_t>(clipRow) < st.clips.size()) {
         const std::wstring clipPath = st.clips[static_cast<size_t>(clipRow)].fullPath;
-        if (clipAct == 1) {
+        if (clipAct == 4) {
+            if (st.selectedClips.find(clipPath) != st.selectedClips.end()) {
+                st.selectedClips.erase(clipPath);
+            } else {
+                st.selectedClips.insert(clipPath);
+            }
+            RequestRepaint(st);
+        } else if (clipAct == 1) {
             ShellExecuteW(nullptr, L"open", clipPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         } else if (clipAct == 2 && !rec) {
             st.lastSavedPath = clipPath;
@@ -2711,6 +2962,8 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
         } else if (clipAct == 3 && !rec) {
             if (DeleteFileW(clipPath.c_str())) {
                 if (st.lastSavedPath == clipPath) st.lastSavedPath.clear();
+                st.selectedClips.erase(clipPath);
+                st.clipThumbCache.erase(clipPath);
                 RefreshClipsList(st);
                 UpdateStorageFreeText(st);
                 SetUiStatus(st, L"Clip deleted.");
@@ -2754,6 +3007,8 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
         case HitId::MinBtn:
             st.wasMinimized = true;
             StopLivePreview(st);
+            StopUiAnimation(st);
+            ClearClipThumbnails(st);
             st.renderer.SuspendForHidden();
             ShowWindow(st.hwnd, SW_HIDE);
             return;
@@ -2796,6 +3051,7 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             if (rec) return;
             st.settings.livePreview = !st.settings.livePreview;
             SaveAppSettings(st.settings);
+            StartUiAnimation(st);
             RestartLivePreviewIfEnabled(st);
             return;
         case HitId::RecordBtn:
@@ -2844,6 +3100,7 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             if (rec) return;
             st.settings.enableMic = !st.settings.enableMic;
             SaveAppSettings(st.settings);
+            StartUiAnimation(st);
             RequestRepaint(st);
             return;
         case HitId::CleanMicModeBtn:
@@ -2863,18 +3120,21 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             if (rec) return;
             st.settings.captureCursor = !st.settings.captureCursor;
             SaveAppSettings(st.settings);
+            StartUiAnimation(st);
             RestartLivePreviewIfEnabled(st);
             return;
         case HitId::SetBeepToggle:
             if (rec) return;
             st.settings.audioCue = !st.settings.audioCue;
             SaveAppSettings(st.settings);
+            StartUiAnimation(st);
             RequestRepaint(st);
             return;
         case HitId::SetHideToggle:
             if (rec) return;
             st.settings.minimizeOnRecord = !st.settings.minimizeOnRecord;
             SaveAppSettings(st.settings);
+            StartUiAnimation(st);
             RequestRepaint(st);
             return;
         case HitId::OverlayToggle:
@@ -2882,13 +3142,22 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             if (rec) return;
             st.settings.showOverlay = !st.settings.showOverlay;
             SaveAppSettings(st.settings);
+            StartUiAnimation(st);
             RequestRepaint(st);
+            return;
+        case HitId::OverlayCornerBtn:
+        case HitId::SetOverlayCornerBtn:
+            if (rec || !st.settings.showOverlay) return;
+            st.settings.overlayCorner = (st.settings.overlayCorner + 1) % 4;
+            SaveAppSettings(st.settings);
+            SetUiStatus(st, L"Overlay corner set to " + std::wstring(OverlayCornerFullLabel(st.settings.overlayCorner)) + L".");
             return;
         case HitId::PostPopupToggle:
         case HitId::SetPostPopupToggle:
             if (rec) return;
             st.settings.postRecordPopup = !st.settings.postRecordPopup;
             SaveAppSettings(st.settings);
+            StartUiAnimation(st);
             RequestRepaint(st);
             return;
         case HitId::SetHkRecBtn:
@@ -2906,6 +3175,50 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             st.clipsSearchFocused = true;
             RequestRepaint(st);
             return;
+        case HitId::ClipsSortBtn:
+            st.settings.clipsSortMode = (st.settings.clipsSortMode + 1) % 3;
+            SaveAppSettings(st.settings);
+            SortClipsList(st);
+            st.clipsScrollOffset = 0;
+            st.animClipsScroll = 0.0f;
+            SetUiStatus(st, std::wstring(ClipsSortLabel(st.settings.clipsSortMode)) + L".");
+            return;
+        case HitId::ClipsSelectAllBtn: {
+            if (st.layout.filteredClipIndices.empty()) return;
+            const bool allSel = std::all_of(st.layout.filteredClipIndices.begin(), st.layout.filteredClipIndices.end(), [&](int idx) {
+                return st.selectedClips.find(st.clips[static_cast<size_t>(idx)].fullPath) != st.selectedClips.end();
+            });
+            if (allSel) {
+                for (int idx : st.layout.filteredClipIndices) st.selectedClips.erase(st.clips[static_cast<size_t>(idx)].fullPath);
+            } else {
+                for (int idx : st.layout.filteredClipIndices) st.selectedClips.insert(st.clips[static_cast<size_t>(idx)].fullPath);
+            }
+            RequestRepaint(st);
+            return;
+        }
+        case HitId::ClipsBulkDeleteBtn: {
+            if (rec || st.selectedClips.empty()) return;
+            int deleted = 0;
+            int failed = 0;
+            std::vector<std::wstring> toDelete(st.selectedClips.begin(), st.selectedClips.end());
+            for (const auto& p : toDelete) {
+                if (DeleteFileW(p.c_str())) {
+                    if (st.lastSavedPath == p) st.lastSavedPath.clear();
+                    st.selectedClips.erase(p);
+                    st.clipThumbCache.erase(p);
+                    ++deleted;
+                } else {
+                    ++failed;
+                }
+            }
+            RefreshClipsList(st);
+            UpdateStorageFreeText(st);
+            wchar_t msg[128]{};
+            if (failed == 0) std::swprintf(msg, 128, L"Deleted %d clip%ls.", deleted, deleted == 1 ? L"" : L"s");
+            else std::swprintf(msg, 128, L"Deleted %d clip%ls (%d in use).", deleted, deleted == 1 ? L"" : L"s", failed);
+            SetUiStatus(st, msg);
+            return;
+        }
         case HitId::ClipsRefreshBtn:
             RefreshClipsList(st);
             UpdateStorageFreeText(st);
@@ -2969,6 +3282,7 @@ void InitializeUiState(UiState& st) {
     PopulateSourcesAndDevices(st, true);
     UpdateStorageFreeText(st);
     RefreshIdleTelemetry(st);
+    SyncAnimationTargetsImmediate(st);
     RegisterConfiguredHotkeys(st);
     ComputeLayout(st);
 }
@@ -3098,7 +3412,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
                     return TRUE;
                 }
-                const bool clipInteractive = (st->hoveredClipAction == 1) ||
+                const bool clipInteractive = (st->hoveredClipAction == 1 || st->hoveredClipAction == 4) ||
                                              ((st->hoveredClipAction == 2 || st->hoveredClipAction == 3) && !st->engine.IsRecording());
                 const bool interactive = IsHitInteractive(*st, st->hoveredHit) || clipInteractive || (st->draggingSlider != HitId::None);
                 SetCursor(LoadCursorW(nullptr, interactive ? IDC_HAND : IDC_ARROW));
@@ -3147,7 +3461,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case WM_MOUSEWHEEL: {
             if (st && st->activeTab == 1 && !st->clips.empty()) {
                 const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-                st->clipsScrollOffset += (delta > 0) ? -2 : 2;
+                const int maxScroll = std::max(0, static_cast<int>(st->layout.filteredClipIndices.size()) - st->layout.clipsVisibleRows);
+                st->clipsScrollOffset = std::clamp(st->clipsScrollOffset + ((delta > 0) ? -2 : 2), 0, maxScroll);
+                StartUiAnimation(*st);
                 RequestRepaint(*st);
             }
             return 0;
@@ -3351,6 +3667,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             return 0;
         case WM_TIMER: {
             if (!st) break;
+            if (wParam == kAnimTimerId) {
+                TickUiAnimation(*st);
+                return 0;
+            }
             if (wParam == kPreviewTimerId) {
                 TickLivePreview(*st);
                 return 0;
@@ -3366,12 +3686,14 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     wchar_t ovBuf[32]{};
                     if (stats.paused) {
                         st->statusOverlay.ShowOrUpdate(st->settings.showOverlay, st->activeMonitorRect, st->dpi,
-                                                       st->overlayFont, L"PAUSED", ui::kColPausedAmber);
+                                                       st->renderer.Factory(), st->renderer.DWrite(),
+                                                       st->settings.overlayCorner, L"PAUSED", theme::kAccentAmber, false);
                     } else {
                         if (hrs > 0) std::swprintf(ovBuf, 32, L"REC %d:%02d:%02d", hrs, mins, secs);
                         else std::swprintf(ovBuf, 32, L"REC %02d:%02d", mins, secs);
                         st->statusOverlay.ShowOrUpdate(st->settings.showOverlay, st->activeMonitorRect, st->dpi,
-                                                       st->overlayFont, ovBuf, ui::kColAccentRed);
+                                                       st->renderer.Factory(), st->renderer.DWrite(),
+                                                       st->settings.overlayCorner, ovBuf, theme::kAccentRedHi, true);
                     }
 
                     if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
@@ -3389,6 +3711,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 
                         st->sysPeak = std::max(stats.sysAudioLevel, st->sysPeak * 0.72f);
                         st->micPeak = std::max(stats.micAudioLevel, st->micPeak * 0.72f);
+                        st->sysPeakHold = std::max(st->sysPeakHold, st->sysPeak);
+                        st->micPeakHold = std::max(st->micPeakHold, st->micPeak);
                         RequestRepaint(*st);
                     }
                 } else if (st->wasRecording) {
@@ -3403,6 +3727,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 if (wParam == SIZE_MINIMIZED) {
                     st->wasMinimized = true;
                     StopLivePreview(*st);
+                    StopUiAnimation(*st);
+                    ClearClipThumbnails(*st);
                     st->renderer.SuspendForHidden();
                     ShowWindow(hwnd, SW_HIDE);
                     return 0;
@@ -3460,7 +3786,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 if (st) st->wasMinimized = false;
                 ShowWindow(hwnd, SW_RESTORE);
                 SetForegroundWindow(hwnd);
-                if (st) RestartLivePreviewIfEnabled(*st);
+                if (st) {
+                    if (st->activeTab == 1) RefreshClipsList(*st);
+                    RestartLivePreviewIfEnabled(*st);
+                    if (st->engine.IsRecording() && !st->engine.IsPaused()) StartUiAnimation(*st);
+                }
             }
             return 0;
         case WM_CLOSE:
@@ -3478,6 +3808,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 st->shuttingDown.store(true, std::memory_order_release);
                 KillTimer(hwnd, kStatsTimerId);
                 KillTimer(hwnd, kPreviewTimerId);
+                StopUiAnimation(*st);
                 StopLivePreview(*st);
                 StopClipThumbWorker(*st);
                 ClearClipThumbnails(*st);
@@ -3491,7 +3822,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 RemoveTrayIcon(*st);
                 st->engine.Stop();
                 st->renderer.Shutdown();
-                if (st->overlayFont) DeleteObject(st->overlayFont);
                 if (st->logoIconLarge) DestroyIcon(st->logoIconLarge);
                 if (st->trayIconRec) DestroyIcon(st->trayIconRec);
                 if (st->trayIconPause) DestroyIcon(st->trayIconPause);

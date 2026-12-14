@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <cwchar>
 #include <string>
@@ -18,9 +19,6 @@ namespace fr::ui {
 
 constexpr int kWindowRadiusDip = 14;
 constexpr COLORREF kColCardBorder = RGB(42, 50, 68);
-constexpr COLORREF kColAccentRed = RGB(225, 29, 72);
-constexpr COLORREF kColPausedAmber = RGB(251, 191, 36);
-constexpr COLORREF kColText = RGB(241, 245, 249);
 
 inline int S(int px, UINT dpi) noexcept {
     return MulDiv(px, static_cast<int>(dpi > 0 ? dpi : 96u), 96);

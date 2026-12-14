@@ -1,11 +1,16 @@
 #pragma once
 
 #include <Windows.h>
+#include <d2d1_1.h>
+#include <dwrite.h>
+#include <wrl/client.h>
+
 #include <string>
 
 namespace fr {
 
-// Click-through top-right in-game status pill using WDA_EXCLUDEFROMCAPTURE.
+// Click-through Direct2D in-game status pill using WDA_EXCLUDEFROMCAPTURE.
+// Supports 4 monitor corners: 0 = Top-Left, 1 = Top-Right, 2 = Bottom-Left, 3 = Bottom-Right.
 class StatusOverlay {
 public:
     ~StatusOverlay();
@@ -13,21 +18,33 @@ public:
     void ShowOrUpdate(bool enabled,
                       const RECT& monitorRect,
                       UINT dpi,
-                      HFONT font,
+                      ID2D1Factory1* d2dFactory,
+                      IDWriteFactory* dwriteFactory,
+                      int corner,
                       const std::wstring& text,
-                      COLORREF dotCol);
+                      const D2D1_COLOR_F& dotCol,
+                      bool pulseDot);
     void Hide();
     void Destroy();
 
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    void EnsureResources();
+    void Paint();
 
     HWND hwnd_ = nullptr;
+    ID2D1Factory1* d2dFactory_ = nullptr;
+    IDWriteFactory* dwriteFactory_ = nullptr;
     UINT dpi_ = 96;
-    HFONT font_ = nullptr;
+    int corner_ = 1;
     bool usesDwmCorners_ = false;
+    bool pulseDot_ = false;
     std::wstring text_ = L"REC 00:00";
-    COLORREF dotCol_ = RGB(225, 29, 72);
+    D2D1_COLOR_F dotCol_{0.97f, 0.44f, 0.44f, 1.0f};
+
+    Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> rt_;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> textFmt_;
 };
 
 }  // namespace fr

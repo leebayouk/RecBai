@@ -28,6 +28,8 @@ struct AppSettings {
     bool captureCursor = true;
     bool audioCue = true;
     bool showOverlay = true;      // Click-through WDA_EXCLUDEFROMCAPTURE status badge
+    int overlayCorner = 1;        // 0 = Top-Left, 1 = Top-Right, 2 = Bottom-Left, 3 = Bottom-Right
+    int clipsSortMode = 0;        // 0 = Newest, 1 = Largest, 2 = Longest
     bool minimizeOnRecord = false;
     bool postRecordPopup = false; // Auto-open Review & Trim popup when returning to RecBai
     bool livePreview = false;     // On-demand zero-copy D3D11 Live Confidence Preview (off by default)

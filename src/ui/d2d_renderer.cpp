@@ -20,6 +20,10 @@ void D2dRenderer::Shutdown() {
     previewClipGeom_.Reset();
     previewClipRect_ = {};
     previewClipRad_ = 0.0f;
+    thumbClipGeom_.Reset();
+    thumbClipW_ = 0.0f;
+    thumbClipH_ = 0.0f;
+    thumbClipRad_ = 0.0f;
     layoutCache_.clear();
     logoBitmap_.Reset();
     brush_.Reset();
@@ -558,16 +562,36 @@ void D2dRenderer::DrawClipThumbnail(ID2D1Bitmap1* bmp, const D2D1_RECT_F& destRe
     const float y = destRect.top + (boxH - drawH) * 0.5f;
     const D2D1_RECT_F dstRc = D2D1::RectF(x, y, x + drawW, y + drawH);
 
-    Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> geom;
-    if (d2dFactory_ && radius > 0.0f &&
-        SUCCEEDED(d2dFactory_->CreateRoundedRectangleGeometry(D2D1::RoundedRect(destRect, radius, radius), &geom)) &&
-        geom) {
-        d2dCtx_->PushLayer(D2D1::LayerParameters1(destRect, geom.Get()), nullptr);
-        d2dCtx_->DrawBitmap(bmp, &dstRc, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
-        d2dCtx_->PopLayer();
-    } else {
-        d2dCtx_->DrawBitmap(bmp, &dstRc, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
+    if (d2dFactory_ && radius > 0.0f) {
+        if (!thumbClipGeom_ ||
+            std::fabs(thumbClipW_ - boxW) > 0.25f ||
+            std::fabs(thumbClipH_ - boxH) > 0.25f ||
+            std::fabs(thumbClipRad_ - radius) > 0.1f) {
+            thumbClipGeom_.Reset();
+            const D2D1_RECT_F localRc = D2D1::RectF(0.0f, 0.0f, boxW, boxH);
+            if (SUCCEEDED(d2dFactory_->CreateRoundedRectangleGeometry(
+                    D2D1::RoundedRect(localRc, radius, radius), &thumbClipGeom_))) {
+                thumbClipW_ = boxW;
+                thumbClipH_ = boxH;
+                thumbClipRad_ = radius;
+            }
+        }
+        if (thumbClipGeom_) {
+            D2D1_MATRIX_3X2_F prevXf{};
+            d2dCtx_->GetTransform(&prevXf);
+            d2dCtx_->SetTransform(D2D1::Matrix3x2F::Translation(destRect.left, destRect.top) * prevXf);
+            const D2D1_RECT_F localBounds = D2D1::RectF(0.0f, 0.0f, boxW, boxH);
+            const D2D1_RECT_F localDst = D2D1::RectF(
+                dstRc.left - destRect.left, dstRc.top - destRect.top,
+                dstRc.right - destRect.left, dstRc.bottom - destRect.top);
+            d2dCtx_->PushLayer(D2D1::LayerParameters1(localBounds, thumbClipGeom_.Get()), nullptr);
+            d2dCtx_->DrawBitmap(bmp, &localDst, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
+            d2dCtx_->PopLayer();
+            d2dCtx_->SetTransform(prevXf);
+            return;
+        }
     }
+    d2dCtx_->DrawBitmap(bmp, &dstRc, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
 }
 
 void D2dRenderer::DrawPreviewFrame(const D2D1_RECT_F& destRect, float cornerRadius) {
@@ -618,6 +642,14 @@ void D2dRenderer::Clear(const D2D1_COLOR_F& col) {
     if (d2dCtx_) d2dCtx_->Clear(col);
 }
 
+void D2dRenderer::PushClip(const D2D1_RECT_F& rc) {
+    if (d2dCtx_) d2dCtx_->PushAxisAlignedClip(rc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+}
+
+void D2dRenderer::PopClip() {
+    if (d2dCtx_) d2dCtx_->PopAxisAlignedClip();
+}
+
 void D2dRenderer::FillRoundRect(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& fill) {
     if (!d2dCtx_ || !brush_) return;
     brush_->SetColor(fill);
@@ -665,25 +697,47 @@ void D2dRenderer::DrawButton(const D2D1_RECT_F& rc,
     }
 }
 
-void D2dRenderer::DrawToggleSwitch(const D2D1_RECT_F& rc, bool checked, bool hovered, bool disabled) {
+void D2dRenderer::DrawToggleSwitchAnimated(const D2D1_RECT_F& rc, float animT, bool hovered, bool disabled) {
     if (!d2dCtx_ || !brush_) return;
+    const float t = std::clamp(animT, 0.0f, 1.0f);
     const float h = rc.bottom - rc.top;
     const float rad = h * 0.5f;
 
-    D2D1_COLOR_F trackFill = checked ? (hovered ? theme::kAccentBlueHi : theme::kAccentBlue)
-                                     : (hovered ? theme::kSurfaceHover : theme::kSurface);
-    D2D1_COLOR_F trackBorder = checked ? trackFill : theme::kCardBorder;
+    const D2D1_COLOR_F offFill = hovered ? theme::kSurfaceHover : theme::kSurface;
+    const D2D1_COLOR_F onFill = hovered ? theme::kAccentBlueHi : theme::kAccentBlue;
+    D2D1_COLOR_F trackFill = theme::LerpColor(offFill, onFill, t);
+    D2D1_COLOR_F trackBorder = theme::LerpColor(theme::kCardBorder, onFill, t);
     if (disabled) {
         trackFill = theme::kDisabledBg;
         trackBorder = theme::kCardBorder;
     }
     DrawCard(rc, rad, trackFill, trackBorder);
 
-    const float thumbR = (h - 6.0f) * 0.5f;
-    const float cx = checked ? (rc.right - 3.0f - thumbR) : (rc.left + 3.0f + thumbR);
+    const float baseR = (h - 6.0f) * 0.5f;
+    const float thumbR = (hovered && !disabled) ? (baseR + 0.5f) : baseR;
+    const float leftCx = rc.left + 3.0f + baseR;
+    const float rightCx = rc.right - 3.0f - baseR;
+    const float cx = leftCx + (rightCx - leftCx) * t;
     const float cy = (rc.top + rc.bottom) * 0.5f;
     brush_->SetColor(disabled ? theme::kDisabledText : theme::kText);
     d2dCtx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), thumbR, thumbR), brush_.Get());
+}
+
+void D2dRenderer::DrawCheckbox(const D2D1_RECT_F& rc, bool checked, bool hovered) {
+    if (!d2dCtx_ || !brush_) return;
+    const D2D1_COLOR_F fill = checked ? (hovered ? theme::kAccentBlueHi : theme::kAccentBlue)
+                                      : (hovered ? theme::kSurfaceHover : theme::kWell);
+    const D2D1_COLOR_F border = checked ? fill : (hovered ? theme::kAccentBlue : theme::kCardBorder);
+    DrawCard(rc, 4.0f, fill, border);
+    if (checked) {
+        brush_->SetColor(theme::kText);
+        const float w = rc.right - rc.left;
+        const float h = rc.bottom - rc.top;
+        d2dCtx_->DrawLine(D2D1::Point2F(rc.left + w * 0.24f, rc.top + h * 0.52f),
+                          D2D1::Point2F(rc.left + w * 0.44f, rc.top + h * 0.72f), brush_.Get(), 1.7f);
+        d2dCtx_->DrawLine(D2D1::Point2F(rc.left + w * 0.44f, rc.top + h * 0.72f),
+                          D2D1::Point2F(rc.left + w * 0.78f, rc.top + h * 0.30f), brush_.Get(), 1.7f);
+    }
 }
 
 void D2dRenderer::DrawSlider(const D2D1_RECT_F& rc,
@@ -717,20 +771,24 @@ void D2dRenderer::DrawSlider(const D2D1_RECT_F& rc,
     }
 }
 
-void D2dRenderer::DrawSegmentedVuMeter(const D2D1_RECT_F& rc, float peakLevel, int segments) {
+void D2dRenderer::DrawSegmentedVuMeter(const D2D1_RECT_F& rc, float peakLevel, int segments, float peakHold) {
     if (!d2dCtx_ || !brush_ || segments <= 0) return;
     const float clamped = std::clamp(peakLevel, 0.0f, 1.0f);
     const float totalW = rc.right - rc.left;
     const float gap = 2.0f;
     const float segW = std::max(2.0f, (totalW - gap * static_cast<float>(segments - 1)) / static_cast<float>(segments));
     const int litCount = static_cast<int>(std::lround(clamped * static_cast<float>(segments)));
+    const int holdIdx = (peakHold > 0.03f)
+                            ? std::clamp(static_cast<int>(std::lround(std::clamp(peakHold, 0.0f, 1.0f) * static_cast<float>(segments))) - 1,
+                                         0, segments - 1)
+                            : -1;
 
     for (int i = 0; i < segments; ++i) {
         const float x0 = rc.left + static_cast<float>(i) * (segW + gap);
         const D2D1_RECT_F segRc{x0, rc.top, std::min(rc.right, x0 + segW), rc.bottom};
         const float ratio = static_cast<float>(i + 1) / static_cast<float>(segments);
         D2D1_COLOR_F col = theme::Rgba(24, 30, 42);
-        if (i < litCount) {
+        if (i < litCount || i == holdIdx) {
             if (ratio > 0.88f) col = theme::kAccentRedHi;
             else if (ratio > 0.68f) col = theme::kAccentAmber;
             else col = theme::kAccentGreen;

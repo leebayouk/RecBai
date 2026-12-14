@@ -1,8 +1,10 @@
 #pragma once
 
 #include <atomic>
+#include <mutex>
 #include <cstdint>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace fr {
@@ -41,12 +43,52 @@ public:
                        int& outW,
                        int& outH);
 
+    // Seeks to `targetSec`, decodes the nearest video frame, and outputs its timestamp in `outFrameSec`.
+    bool SeekAndDecode(double targetSec,
+                       int maxW,
+                       int maxH,
+                       std::vector<uint8_t>& outBgra,
+                       int& outW,
+                       int& outH,
+                       double& outFrameSec);
+
+    // Decodes sequentially from the current decoder position without seeking.
+    // Advances until a frame at or after `minTargetSec` is reached (skipping intermediate high-FPS frames).
+    bool DecodeNextFrame(double minTargetSec,
+                         int maxW,
+                         int maxH,
+                         std::vector<uint8_t>& outBgra,
+                         int& outW,
+                         int& outH,
+                         double& outFrameSec);
+
 private:
     void* fmtCtx_ = nullptr;
     void* decCtx_ = nullptr;
     void* frame_ = nullptr;
     void* pkt_ = nullptr;
     int videoStreamIdx_ = -1;
+};
+
+// Lightweight WASAPI + FFmpeg audio playback engine for Trim Studio preview.
+class ClipAudioPlayer {
+public:
+    ClipAudioPlayer() = default;
+    ~ClipAudioPlayer();
+
+    ClipAudioPlayer(const ClipAudioPlayer&) = delete;
+    ClipAudioPlayer& operator=(const ClipAudioPlayer&) = delete;
+
+    void Start(const std::string& inputPath, double startSec, double endSec, bool muted);
+    void Stop();
+    void SetMuted(bool muted) noexcept { muted_.store(muted, std::memory_order_relaxed); }
+    bool IsMuted() const noexcept { return muted_.load(std::memory_order_relaxed); }
+
+private:
+    std::mutex lifecycleMutex_;
+    std::thread worker_;
+    std::atomic<bool> stopFlag_{false};
+    std::atomic<bool> muted_{false};
 };
 
 

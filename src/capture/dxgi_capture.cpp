@@ -4,6 +4,7 @@
 
 #include <d3dcompiler.h>
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 

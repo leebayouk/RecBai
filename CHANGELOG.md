@@ -1,5 +1,30 @@
 # Changelog
 
+## v2.2.1
+- **Build & MSVC Compile Fixes (`src/ui/d2d_renderer.h`, `src/mux/quick_trim.cpp`, `src/capture/dxgi_capture.cpp`, `src/gpu/d3d_context.cpp`, `src/ui/trim_studio.cpp`, `src/ui/ui_utils.h`):**
+  - Added missing `theme::LerpColor` helper in `d2d_renderer.h`.
+  - Added `<mmreg.h>` and inline `kSubFormatIeeeFloat` GUID in `quick_trim.cpp` to prevent MSVC compile/linker errors on `WAVEFORMATEXTENSIBLE` / `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT`.
+  - Added missing `<algorithm>` and `<cstdio>` standard headers across capture, GPU, and UI files.
+- **Trim Studio Concurrency, Audio & Dead-Code Fixes (`src/mux/quick_trim.h/.cpp`, `src/ui/trim_studio.h/.cpp`):**
+  - Serialized `ClipAudioPlayer::Start()` / `Stop()` with `lifecycleMutex_`, stopped demuxing immediately past `endSec`, used `extended_data`, and mapped mono/stereo cleanly to front L/R without blasting LFE/surround channels.
+  - Made `playheadSec_` and `audioMuted_` atomic, guarded loop restarts with `playGen_` to eliminate stop/loop races, prevented waveform starvation when pressing Play immediately, and removed dead `kPlaybackTimerId` / `WM_TIMER` code.
+- **Clips Library Clipping, Performance & Animation Polish (`src/ui/d2d_renderer.h/.cpp`, `src/ui/status_overlay.cpp`, `src/app/win32_ui.cpp`, `src/ui/ui_utils.h`):**
+  - Added `D2dRenderer::PushClip`/`PopClip` to stop smooth-scrolling clip rows from bleeding outside `clipsListRc`, gated clip hit-testing to `clipsListRc`, synced scrollbar thumb movement to `animClipsScroll`, and cached `thumbClipGeom_` to eliminate per-frame COM allocations.
+  - Tightened the Clips toolbar layout so nothing truncates at the 840 DIP minimum width, completed `GetFocusableOrder` for all new buttons, added `WM_SIZE` handling to `StatusOverlay`, stopped animations and trimmed GPU thumbnail bitmaps on hide/minimize, and removed dead GDI color constants and unused renderer methods.
+
+## v2.2.0
+- **Direct2D Status Overlay & Corner Picker (`src/ui/status_overlay.h/.cpp`, `src/app/settings.h/.cpp`, `src/app/win32_ui.cpp`):**
+  - Rebuilt `StatusOverlay` in Direct2D 1.1 + DirectWrite (removing the last GDI window and `overlayFont`) with a subtle pulsing glow around the REC dot.
+  - Added a 4-corner selector (`Top-Left`, `Top-Right`, `Bottom-Left`, `Bottom-Right`) persisted in `recbai.ini` and accessible in both the Record Automations card and Settings tab.
+- **Trim Studio Audio Playback & Sequential Decoding (`src/mux/quick_trim.h/.cpp`, `src/ui/trim_studio.h/.cpp`):**
+  - Added `VideoFramePreviewer::SeekAndDecode` and `DecodeNextFrame` so Trim Studio plays sequentially at ~30 FPS without re-seeking to a keyframe on every tick.
+  - Added `ClipAudioPlayer` (FFmpeg + WASAPI shared-mode audio renderer) synced to Trim Studio playback with a Mute toggle button (`M` shortcut).
+- **Persistent Clips Thumbnail Cache, Sorting & Bulk Delete (`src/app/win32_ui.cpp`, `src/ui/d2d_renderer.h/.cpp`):**
+  - Added an in-memory thumbnail and duration cache keyed by file path and `FILETIME` so switching tabs never re-decodes unchanged clips.
+  - Added `Sort: Newest / Largest / Longest` sorting, per-row Fluent checkboxes, `Select` / `Clear`, and `Delete (N)` bulk delete.
+- **60 FPS Animations & Polish (`src/ui/d2d_renderer.h/.cpp`, `src/app/win32_ui.cpp`):**
+  - Added an auto-stopping 60 FPS animation timer for sliding toggle switches, gliding sidebar indicator pill, smooth Clips list scrolling, breathing REC button pulse, and VU meter peak-hold pips.
+
 ## v2.1.9
 - **Hardware AV1 Capability Probe (`src/encode/encoder_factory.h/.cpp`, `src/encode/amf_encoder.cpp`, `src/app/win32_ui.cpp`):**
   - Added `IsHardwareCodecSupported` to probe the active encoder GPU at startup and whenever switching GPUs via the header GPU pill.

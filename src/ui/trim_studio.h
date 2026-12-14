@@ -24,7 +24,7 @@ struct TrimStudioCallbacks {
 };
 
 // Native Direct2D Review & Trim Studio:
-// - Zero-flicker Direct2D frame preview with in-window 15 FPS playback
+// - Zero-flicker Direct2D frame preview with sequential ~30 FPS video + WASAPI audio playback
 // - Dual-thumb Start/End range timeline with async audio amplitude waveform
 // - Pure Direct2D inline Name, Start, and End fields + lossless FFmpeg stream-copy trim
 class TrimStudio {
@@ -68,6 +68,7 @@ private:
     void SyncTimestampStrings();
     void TogglePlayback();
     void StopPlayback();
+    void ToggleMute();
     void TriggerDelete();
     void TriggerSave();
     double DipXToSec(float dipX) const noexcept;
@@ -96,12 +97,13 @@ private:
     double durationSec_ = 0.0;
     double startSec_ = 0.0;
     double endSec_ = 0.0;
-    double playheadSec_ = 0.0;
+    std::atomic<double> playheadSec_{0.0};
     bool playing_ = false;
+    std::atomic<bool> audioMuted_{false};
 
     int activeField_ = 0;   // 0=none, 1=name, 2=start, 3=end
     int dragMode_ = 0;      // 0=none, 1=start handle, 2=end handle, 3=playhead
-    int hoveredBtn_ = 0;    // 0=none, 1=play, 2=delete, 3=save, 4=cancel, 5=closeX
+    int hoveredBtn_ = 0;    // 0=none, 1=play, 2=delete, 3=save, 4=cancel, 5=closeX, 6=mute
     int pressedBtn_ = 0;
 
     // Layout rects (DIPs)
@@ -110,6 +112,7 @@ private:
     D2D1_RECT_F timelineCardRc_{};
     D2D1_RECT_F timelineTrackRc_{};
     D2D1_RECT_F playBtnRc_{};
+    D2D1_RECT_F muteBtnRc_{};
     D2D1_RECT_F fieldsCardRc_{};
     D2D1_RECT_F nameFieldRc_{};
     D2D1_RECT_F startFieldRc_{};
@@ -133,10 +136,18 @@ private:
 
     // Background preview & waveform worker
     VideoFramePreviewer previewer_;
+    ClipAudioPlayer audioPlayer_;
     std::thread previewThread_;
     std::mutex previewMutex_;
     std::condition_variable previewCv_;
     std::atomic<bool> previewStop_{false};
+    std::atomic<bool> playActive_{false};
+    std::atomic<uint64_t> playGen_{0};
+    double playRangeStart_ = 0.0;
+    double playRangeEnd_ = 0.0;
+    double playAnchorSec_ = 0.0;
+    int64_t playAnchorUs_ = 0;
+    bool playNeedsSeek_ = false;
     bool previewHasReq_ = false;
     bool previewFailed_ = false;
     double previewReqSec_ = 0.0;

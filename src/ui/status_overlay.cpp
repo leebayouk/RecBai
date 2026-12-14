@@ -1,10 +1,20 @@
 #include "ui/status_overlay.h"
+#include "ui/d2d_renderer.h"
 #include "ui/ui_utils.h"
 #include "util/logger.h"
 
 #include <dwmapi.h>
 
+#include <algorithm>
+#include <cmath>
+
 namespace fr {
+namespace {
+
+constexpr float kOverlayDipW = 104.0f;
+constexpr float kOverlayDipH = 24.0f;
+
+}  // namespace
 
 StatusOverlay::~StatusOverlay() {
     Destroy();
@@ -22,6 +32,83 @@ void StatusOverlay::Destroy() {
         hwnd_ = nullptr;
         DestroyWindow(h);
     }
+    textFmt_.Reset();
+    brush_.Reset();
+    rt_.Reset();
+}
+
+void StatusOverlay::EnsureResources() {
+    if (!hwnd_ || !d2dFactory_ || !dwriteFactory_) return;
+    if (!rt_) {
+        RECT cr{};
+        GetClientRect(hwnd_, &cr);
+        const UINT w = static_cast<UINT>(std::max<LONG>(1, cr.right - cr.left));
+        const UINT h = static_cast<UINT>(std::max<LONG>(1, cr.bottom - cr.top));
+        D2D1_RENDER_TARGET_PROPERTIES rtProps = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
+            static_cast<float>(dpi_), static_cast<float>(dpi_));
+        D2D1_HWND_RENDER_TARGET_PROPERTIES hwProps = D2D1::HwndRenderTargetProperties(
+            hwnd_, D2D1::SizeU(w, h), D2D1_PRESENT_OPTIONS_NONE);
+        if (SUCCEEDED(d2dFactory_->CreateHwndRenderTarget(rtProps, hwProps, &rt_)) && rt_) {
+            rt_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            rt_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            rt_->CreateSolidColorBrush(theme::kText, &brush_);
+        }
+    }
+    if (!textFmt_) {
+        if (SUCCEEDED(dwriteFactory_->CreateTextFormat(
+                L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                11.0f, L"en-us", &textFmt_)) && textFmt_) {
+            textFmt_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            textFmt_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            textFmt_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        }
+    }
+}
+
+void StatusOverlay::Paint() {
+    EnsureResources();
+    if (!rt_ || !brush_ || !textFmt_) return;
+
+    rt_->BeginDraw();
+    rt_->Clear(theme::Rgba(12, 15, 22));
+
+    if (!usesDwmCorners_) {
+        brush_->SetColor(theme::kCardBorder);
+        rt_->DrawRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, kOverlayDipW - 0.5f, kOverlayDipH - 0.5f), 8.0f, 8.0f),
+            brush_.Get(), 1.0f);
+    }
+
+    const float cy = kOverlayDipH * 0.5f;
+    const float dotCx = 12.5f;
+    if (pulseDot_) {
+        const double t = static_cast<double>(GetTickCount64() % 1400ULL) / 1400.0;
+        const float wave = 0.5f - 0.5f * static_cast<float>(std::cos(t * 6.2831853));
+        D2D1_COLOR_F glow = dotCol_;
+        glow.a = 0.16f + 0.24f * wave;
+        brush_->SetColor(glow);
+        const float glowR = 4.2f + 2.2f * wave;
+        rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, cy), glowR, glowR), brush_.Get());
+    }
+    brush_->SetColor(dotCol_);
+    rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, cy), 3.6f, 3.6f), brush_.Get());
+
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+    if (dwriteFactory_ && !text_.empty() &&
+        SUCCEEDED(dwriteFactory_->CreateTextLayout(
+            text_.c_str(), static_cast<UINT32>(text_.size()), textFmt_.Get(),
+            kOverlayDipW - 28.0f, kOverlayDipH, &layout)) && layout) {
+        brush_->SetColor(theme::kText);
+        rt_->DrawTextLayout(D2D1::Point2F(22.0f, 0.0f), layout.Get(), brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+
+    if (rt_->EndDraw() == D2DERR_RECREATE_TARGET) {
+        brush_.Reset();
+        rt_.Reset();
+    }
 }
 
 LRESULT CALLBACK StatusOverlay::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -31,7 +118,7 @@ LRESULT CALLBACK StatusOverlay::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
             self = static_cast<StatusOverlay*>(cs->lpCreateParams);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
-            SetLayeredWindowAttributes(hwnd, 0, 228, LWA_ALPHA);
+            SetLayeredWindowAttributes(hwnd, 0, 232, LWA_ALPHA);
             const UINT dpi = self ? self->dpi_ : 96u;
             constexpr DWORD kDwmwaCorner = 33;
             constexpr DWORD kDwmwaBorder = 34;
@@ -53,63 +140,36 @@ LRESULT CALLBACK StatusOverlay::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             return HTTRANSPARENT;
         case WM_ERASEBKGND:
             return 1;
-        case WM_PAINT: {
-            if (!self) break;
-            PAINTSTRUCT ps{};
-            HDC hdcScreen = BeginPaint(hwnd, &ps);
-            RECT cr{};
-            GetClientRect(hwnd, &cr);
-            const int cw = cr.right - cr.left;
-            const int ch = cr.bottom - cr.top;
-            const UINT dpi = self->dpi_;
-            auto d = [dpi](int v) noexcept { return ui::S(v, dpi); };
-
-            HDC hdc = CreateCompatibleDC(hdcScreen);
-            HBITMAP bmp = CreateCompatibleBitmap(hdcScreen, cw, ch);
-            HGDIOBJ oldBmp = SelectObject(hdc, bmp);
-
-            HBRUSH ovBg = CreateSolidBrush(RGB(13, 16, 23));
-            FillRect(hdc, &cr, ovBg);
-            DeleteObject(ovBg);
-            if (!self->usesDwmCorners_) {
-                HPEN pen = CreatePen(PS_SOLID, 1, ui::kColCardBorder);
-                HGDIOBJ oldBr = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-                HGDIOBJ oldPn = SelectObject(hdc, pen);
-                RoundRect(hdc, 0, 0, cw, ch, d(10), d(10));
-                SelectObject(hdc, oldBr);
-                SelectObject(hdc, oldPn);
-                DeleteObject(pen);
+        case WM_SIZE: {
+            if (self) {
+                const int cw = LOWORD(lParam);
+                const int ch = HIWORD(lParam);
+                if (cw > 0 && ch > 0) {
+                    if (self->rt_) {
+                        self->rt_->Resize(D2D1::SizeU(static_cast<UINT32>(cw), static_cast<UINT32>(ch)));
+                    }
+                    if (!self->usesDwmCorners_) {
+                        const int rad = ui::S(10, self->dpi_);
+                        HRGN rgn = CreateRoundRectRgn(0, 0, cw + 1, ch + 1, rad, rad);
+                        if (rgn) SetWindowRgn(hwnd, rgn, TRUE);
+                    }
+                }
             }
-
-            const int dotSz = d(7);
-            const int dotX = d(8);
-            const int dotY = (ch - dotSz) / 2;
-            HBRUSH dotBr = CreateSolidBrush(self->dotCol_);
-            HPEN dotPen = CreatePen(PS_SOLID, 1, self->dotCol_);
-            HGDIOBJ oldBr = SelectObject(hdc, dotBr);
-            HGDIOBJ oldPn = SelectObject(hdc, dotPen);
-            Ellipse(hdc, dotX, dotY, dotX + dotSz, dotY + dotSz);
-            SelectObject(hdc, oldBr);
-            SelectObject(hdc, oldPn);
-            DeleteObject(dotBr);
-            DeleteObject(dotPen);
-
-            SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, ui::kColText);
-            HGDIOBJ oldF = self->font_ ? SelectObject(hdc, self->font_) : nullptr;
-            RECT txtRc{d(20), 0, cw - d(6), ch};
-            DrawTextW(hdc, self->text_.c_str(), -1, &txtRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-            if (oldF) SelectObject(hdc, oldF);
-
-            BitBlt(hdcScreen, 0, 0, cw, ch, hdc, 0, 0, SRCCOPY);
-            SelectObject(hdc, oldBmp);
-            DeleteObject(bmp);
-            DeleteDC(hdc);
+            return 0;
+        }
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            BeginPaint(hwnd, &ps);
+            if (self) self->Paint();
             EndPaint(hwnd, &ps);
             return 0;
         }
         case WM_DESTROY: {
-            if (self && self->hwnd_ == hwnd) self->hwnd_ = nullptr;
+            if (self && self->hwnd_ == hwnd) {
+                self->hwnd_ = nullptr;
+                self->brush_.Reset();
+                self->rt_.Reset();
+            }
             return 0;
         }
     }
@@ -119,20 +179,30 @@ LRESULT CALLBACK StatusOverlay::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
 void StatusOverlay::ShowOrUpdate(bool enabled,
                                  const RECT& monitorRect,
                                  UINT dpi,
-                                 HFONT font,
+                                 ID2D1Factory1* d2dFactory,
+                                 IDWriteFactory* dwriteFactory,
+                                 int corner,
                                  const std::wstring& text,
-                                 COLORREF dotCol) {
+                                 const D2D1_COLOR_F& dotCol,
+                                 bool pulseDot) {
     if (!enabled) {
         Hide();
         return;
     }
-    dpi_ = (dpi > 0) ? dpi : 96u;
-    font_ = font;
+    const UINT nextDpi = (dpi > 0) ? dpi : 96u;
+    if (nextDpi != dpi_ && rt_) {
+        rt_->SetDpi(static_cast<float>(nextDpi), static_cast<float>(nextDpi));
+    }
+    dpi_ = nextDpi;
+    d2dFactory_ = d2dFactory;
+    dwriteFactory_ = dwriteFactory;
+    corner_ = std::clamp(corner, 0, 3);
     text_ = text;
     dotCol_ = dotCol;
+    pulseDot_ = pulseDot;
 
     static bool classRegistered = false;
-    constexpr wchar_t kClass[] = L"RecBaiStatusOverlay";
+    constexpr wchar_t kClass[] = L"RecBaiStatusOverlayD2d";
     HINSTANCE hInst = GetModuleHandleW(nullptr);
     if (!classRegistered) {
         WNDCLASSEXW wc{};
@@ -144,11 +214,13 @@ void StatusOverlay::ShowOrUpdate(bool enabled,
         if (RegisterClassExW(&wc)) classRegistered = true;
     }
 
-    const int ow = ui::S(98, dpi_);
-    const int oh = ui::S(22, dpi_);
-    const int margin = ui::S(12, dpi_);
-    const int x = monitorRect.right - ow - margin;
-    const int y = monitorRect.top + margin;
+    const int ow = ui::DipToPx(kOverlayDipW, dpi_);
+    const int oh = ui::DipToPx(kOverlayDipH, dpi_);
+    const int margin = ui::S(14, dpi_);
+    const bool isRight = (corner_ == 1 || corner_ == 3);
+    const bool isBottom = (corner_ == 2 || corner_ == 3);
+    const int x = isRight ? (monitorRect.right - ow - margin) : (monitorRect.left + margin);
+    const int y = isBottom ? (monitorRect.bottom - oh - margin) : (monitorRect.top + margin);
 
     if (!hwnd_ || !IsWindow(hwnd_)) {
         hwnd_ = CreateWindowExW(
@@ -159,22 +231,16 @@ void StatusOverlay::ShowOrUpdate(bool enabled,
             nullptr, nullptr, hInst, this);
     } else {
         SetWindowPos(hwnd_, HWND_TOPMOST, x, y, ow, oh, SWP_NOACTIVATE);
+        if (rt_) {
+            rt_->Resize(D2D1::SizeU(static_cast<UINT32>(std::max(1, ow)), static_cast<UINT32>(std::max(1, oh))));
+        }
     }
 
     if (hwnd_) {
-        constexpr DWORD kWdaExcludeFromCapture = 0x00000011u;
-        DWORD curAffinity = 0;
-        const bool alreadyExcluded =
-            GetWindowDisplayAffinity(hwnd_, &curAffinity) && (curAffinity == kWdaExcludeFromCapture);
-        if (!alreadyExcluded) {
-            if (!SetWindowDisplayAffinity(hwnd_, kWdaExcludeFromCapture)) {
-                LogLine("WARN", "StatusOverlay: SetWindowDisplayAffinity failed (err=%lu).",
-                        static_cast<unsigned long>(GetLastError()));
-            }
-        }
+        ui::SetWindowCaptureExcluded(hwnd_, true);
         if (!IsWindowVisible(hwnd_)) {
             ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
-            SetWindowDisplayAffinity(hwnd_, kWdaExcludeFromCapture);
+            ui::SetWindowCaptureExcluded(hwnd_, true);
         }
         InvalidateRect(hwnd_, nullptr, FALSE);
     }

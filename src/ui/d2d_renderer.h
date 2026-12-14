@@ -47,6 +47,12 @@ inline const D2D1_COLOR_F kTextMuted    = Rgba(110, 125, 148);
 inline const D2D1_COLOR_F kDisabledBg   = Rgba(24, 29, 40);
 inline const D2D1_COLOR_F kDisabledText = Rgba(84, 96, 116);
 
+inline D2D1_COLOR_F LerpColor(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b, float t) noexcept {
+    const float u = (t < 0.0f) ? 0.0f : (t > 1.0f ? 1.0f : t);
+    return D2D1::ColorF(a.r + (b.r - a.r) * u, a.g + (b.g - a.g) * u,
+                        a.b + (b.b - a.b) * u, a.a + (b.a - a.a) * u);
+}
+
 }  // namespace theme
 
 enum class TextStyle : uint8_t {
@@ -91,7 +97,6 @@ public:
     bool Resize(uint32_t physWidth, uint32_t physHeight, UINT dpi);
     // Releases swap-chain backbuffers and trims DXGI VRAM while hidden in system tray.
     void SuspendForHidden() noexcept;
-    bool IsSuspended() const noexcept { return suspended_; }
     bool BeginDraw();
     // Returns false if the device was lost and recreated (caller should schedule a repaint).
     bool EndDraw();
@@ -125,6 +130,8 @@ public:
 
     // Core Fluent drawing primitives (all coordinates in DIPs)
     void Clear(const D2D1_COLOR_F& col);
+    void PushClip(const D2D1_RECT_F& rc);
+    void PopClip();
     void FillRoundRect(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& fill);
     void StrokeRoundRect(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& border, float strokeWidth = 1.0f);
     void DrawCard(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& fill, const D2D1_COLOR_F& border);
@@ -137,9 +144,10 @@ public:
                     const D2D1_COLOR_F& textCol,
                     TextStyle style = TextStyle::Body,
                     bool disabled = false);
-    void DrawToggleSwitch(const D2D1_RECT_F& rc, bool checked, bool hovered, bool disabled);
+    void DrawToggleSwitchAnimated(const D2D1_RECT_F& rc, float animT, bool hovered, bool disabled);
+    void DrawCheckbox(const D2D1_RECT_F& rc, bool checked, bool hovered);
     void DrawSlider(const D2D1_RECT_F& rc, float normValue, const D2D1_COLOR_F& accent, bool hovered, bool disabled);
-    void DrawSegmentedVuMeter(const D2D1_RECT_F& rc, float peakLevel, int segments = 24);
+    void DrawSegmentedVuMeter(const D2D1_RECT_F& rc, float peakLevel, int segments = 24, float peakHold = -1.0f);
     void DrawDropdownField(const D2D1_RECT_F& rc, const std::wstring& text, bool hovered, bool open, bool disabled);
     void DrawLabel(const std::wstring& text,
                    const D2D1_RECT_F& rc,
@@ -220,6 +228,10 @@ private:
     Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> previewClipGeom_;
     D2D1_RECT_F previewClipRect_{};
     float previewClipRad_ = 0.0f;
+    Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> thumbClipGeom_;
+    float thumbClipW_ = 0.0f;
+    float thumbClipH_ = 0.0f;
+    float thumbClipRad_ = 0.0f;
     uint32_t previewTexW_ = 0;
     uint32_t previewTexH_ = 0;
     uint32_t previewCropW_ = 0;

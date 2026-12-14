@@ -1,16 +1,17 @@
 #include "ui/trim_studio.h"
 #include "ui/d2d_renderer.h"
 #include "ui/ui_utils.h"
+#include "util/clock.h"
 #include "util/logger.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace fr {
 namespace {
 
 constexpr UINT kWmFrameReady = WM_APP + 60;
-constexpr UINT_PTR kPlaybackTimerId = 10;
 
 inline bool PtInRc(float x, float y, const D2D1_RECT_F& r) noexcept {
     return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
@@ -49,9 +50,17 @@ void TrimStudio::JoinTrimThread() {
 
 void TrimStudio::StopPlayback() {
     playing_ = false;
-    if (hwnd_ && IsWindow(hwnd_)) {
-        KillTimer(hwnd_, kPlaybackTimerId);
-    }
+    playGen_.fetch_add(1, std::memory_order_acq_rel);
+    playActive_.store(false, std::memory_order_release);
+    audioPlayer_.Stop();
+    previewCv_.notify_all();
+}
+
+void TrimStudio::ToggleMute() {
+    const bool next = !audioMuted_.load(std::memory_order_relaxed);
+    audioMuted_.store(next, std::memory_order_relaxed);
+    audioPlayer_.SetMuted(next);
+    if (hwnd_ && IsWindow(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void TrimStudio::TogglePlayback() {
@@ -59,12 +68,25 @@ void TrimStudio::TogglePlayback() {
     if (playing_) {
         StopPlayback();
     } else {
-        if (playheadSec_ < startSec_ || playheadSec_ >= endSec_ - 0.06) {
-            playheadSec_ = startSec_;
+        double curPh = playheadSec_.load(std::memory_order_relaxed);
+        if (curPh < startSec_ || curPh >= endSec_ - 0.08) {
+            curPh = startSec_;
+            playheadSec_.store(curPh, std::memory_order_relaxed);
         }
         playing_ = true;
-        SetTimer(hwnd_, kPlaybackTimerId, 66, nullptr);
-        RequestPreviewFrame(playheadSec_);
+        playGen_.fetch_add(1, std::memory_order_acq_rel);
+        {
+            std::lock_guard<std::mutex> lock(previewMutex_);
+            playRangeStart_ = startSec_;
+            playRangeEnd_ = endSec_;
+            playAnchorSec_ = curPh;
+            playAnchorUs_ = NowMicroseconds();
+            playNeedsSeek_ = true;
+            previewHasReq_ = false;
+        }
+        playActive_.store(true, std::memory_order_release);
+        audioPlayer_.Start(ui::WideToUtf8(sourcePath_), curPh, endSec_, audioMuted_.load(std::memory_order_relaxed));
+        previewCv_.notify_one();
     }
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -121,19 +143,102 @@ void TrimStudio::StartPreviewWorker(const std::wstring& srcPathW, HWND targetHwn
         bool waveformLoaded = false;
 
         while (true) {
+            bool doPlay = false;
+            bool doPlaySeek = false;
             double reqSec = 0.0;
+            double rangeStart = 0.0;
+            double rangeEnd = 0.0;
+            double anchorSec = 0.0;
+            int64_t anchorUs = 0;
             int maxW = 528;
             int maxH = 280;
             {
                 std::unique_lock<std::mutex> lock(previewMutex_);
                 previewCv_.wait(lock, [&]() {
-                    return previewStop_.load(std::memory_order_acquire) || previewHasReq_;
+                    return previewStop_.load(std::memory_order_acquire) ||
+                           previewHasReq_ ||
+                           playActive_.load(std::memory_order_acquire);
                 });
                 if (previewStop_.load(std::memory_order_acquire)) break;
-                reqSec = previewReqSec_;
                 maxW = previewMaxW_;
                 maxH = previewMaxH_;
-                previewHasReq_ = false;
+                if (playActive_.load(std::memory_order_acquire)) {
+                    doPlay = true;
+                    doPlaySeek = playNeedsSeek_;
+                    playNeedsSeek_ = false;
+                    rangeStart = playRangeStart_;
+                    rangeEnd = playRangeEnd_;
+                    anchorSec = playAnchorSec_;
+                    anchorUs = playAnchorUs_;
+                } else {
+                    reqSec = previewReqSec_;
+                    previewHasReq_ = false;
+                }
+            }
+
+            if (doPlay) {
+                const uint64_t gen = playGen_.load(std::memory_order_acquire);
+                const double elapsed = static_cast<double>(std::max<int64_t>(0, NowMicroseconds() - anchorUs)) / 1'000'000.0;
+                double targetSec = anchorSec + elapsed;
+                if (targetSec >= rangeEnd - 0.02) {
+                    targetSec = rangeStart;
+                    doPlaySeek = true;
+                    {
+                        std::lock_guard<std::mutex> lock(previewMutex_);
+                        playAnchorSec_ = rangeStart;
+                        playAnchorUs_ = NowMicroseconds();
+                    }
+                    if (playActive_.load(std::memory_order_acquire) && playGen_.load(std::memory_order_acquire) == gen) {
+                        audioPlayer_.Start(srcUtf8, rangeStart, rangeEnd, audioMuted_.load(std::memory_order_relaxed));
+                    }
+                }
+
+                int fw = 0, fh = 0;
+                double decodedSec = targetSec;
+                const bool ok = doPlaySeek
+                                    ? previewer_.SeekAndDecode(targetSec, maxW, maxH, localBgra, fw, fh, decodedSec)
+                                    : previewer_.DecodeNextFrame(targetSec, maxW, maxH, localBgra, fw, fh, decodedSec);
+                if (ok) {
+                    {
+                        std::lock_guard<std::mutex> lock(previewMutex_);
+                        if (previewStop_.load(std::memory_order_acquire)) break;
+                        previewFailed_ = false;
+                        previewBgra_.swap(localBgra);
+                        previewW_ = fw;
+                        previewH_ = fh;
+                        previewDirty_ = true;
+                    }
+                    if (playActive_.load(std::memory_order_acquire) && playGen_.load(std::memory_order_acquire) == gen) {
+                        playheadSec_.store(std::clamp(decodedSec, 0.0, durationSec_), std::memory_order_relaxed);
+                    }
+                    if (targetHwnd && IsWindow(targetHwnd) && !shuttingDown_.load(std::memory_order_acquire)) {
+                        PostMessageW(targetHwnd, kWmFrameReady, 0, 0);
+                    }
+                    if (!waveformLoaded && !previewStop_.load(std::memory_order_acquire)) {
+                        waveformLoaded = true;
+                        std::vector<float> peaks;
+                        if (ExtractAudioWaveformPeaks(srcUtf8, 96, peaks, &previewStop_)) {
+                            std::lock_guard<std::mutex> lock(previewMutex_);
+                            if (!previewStop_.load(std::memory_order_acquire)) waveformPeaks_.swap(peaks);
+                        }
+                    }
+                    const double nowElapsed = static_cast<double>(std::max<int64_t>(0, NowMicroseconds() - anchorUs)) / 1'000'000.0;
+                    const double aheadMs = (decodedSec - (anchorSec + nowElapsed)) * 1000.0;
+                    const DWORD sleepMs = static_cast<DWORD>(std::clamp(aheadMs, 8.0, 33.0));
+                    Sleep(sleepMs);
+                } else {
+                    {
+                        std::lock_guard<std::mutex> lock(previewMutex_);
+                        playAnchorSec_ = rangeStart;
+                        playAnchorUs_ = NowMicroseconds();
+                        playNeedsSeek_ = true;
+                    }
+                    if (playActive_.load(std::memory_order_acquire) && playGen_.load(std::memory_order_acquire) == gen) {
+                        audioPlayer_.Start(srcUtf8, rangeStart, rangeEnd, audioMuted_.load(std::memory_order_relaxed));
+                    }
+                    Sleep(16);
+                }
+                continue;
             }
 
             int fw = 0, fh = 0;
@@ -208,8 +313,9 @@ void TrimStudio::ComputeLayout() {
     previewCardRc_ = D2D1::RectF(18.0f, 54.0f, dipW_ - 18.0f, 324.0f);
 
     timelineCardRc_ = D2D1::RectF(18.0f, 332.0f, dipW_ - 18.0f, 402.0f);
-    playBtnRc_ = D2D1::RectF(28.0f, 344.0f, 62.0f, 390.0f);
-    timelineTrackRc_ = D2D1::RectF(74.0f, 344.0f, dipW_ - 30.0f, 390.0f);
+    playBtnRc_ = D2D1::RectF(28.0f, 344.0f, 60.0f, 390.0f);
+    muteBtnRc_ = D2D1::RectF(66.0f, 344.0f, 96.0f, 390.0f);
+    timelineTrackRc_ = D2D1::RectF(108.0f, 344.0f, dipW_ - 30.0f, 390.0f);
 
     fieldsCardRc_ = D2D1::RectF(18.0f, 410.0f, dipW_ - 18.0f, 504.0f);
     nameFieldRc_ = D2D1::RectF(78.0f, 422.0f, dipW_ - 76.0f, 448.0f);
@@ -246,16 +352,16 @@ void TrimStudio::CommitActiveField() {
         double parsed = 0.0;
         if (ui::ParseTimestampSec(startText_, parsed)) {
             startSec_ = std::clamp(parsed, 0.0, std::max(0.0, endSec_ - 0.1));
-            playheadSec_ = startSec_;
-            RequestPreviewFrame(playheadSec_);
+            playheadSec_.store(startSec_, std::memory_order_relaxed);
+            RequestPreviewFrame(startSec_);
         }
         SyncTimestampStrings();
     } else if (activeField_ == 3) {
         double parsed = 0.0;
         if (ui::ParseTimestampSec(endText_, parsed)) {
             endSec_ = std::clamp(parsed, std::min(durationSec_, startSec_ + 0.1), durationSec_);
-            playheadSec_ = endSec_;
-            RequestPreviewFrame(playheadSec_);
+            playheadSec_.store(endSec_, std::memory_order_relaxed);
+            RequestPreviewFrame(endSec_);
         }
         SyncTimestampStrings();
     }
@@ -362,7 +468,7 @@ void TrimStudio::Paint() {
 
     // Header
     DrawLabel(L"Review & Trim Studio", D2D1::RectF(20.0f, 10.0f, dipW_ - 56.0f, 32.0f), fmtTitle_.Get(), theme::kText);
-    const std::wstring subStr = origStem_ + origExt_ + L"  (" + ui::FormatSecondsTenth(durationSec_) + L")  •  Space: Play  •  Drag handles to trim";
+    const std::wstring subStr = origStem_ + origExt_ + L"  (" + ui::FormatSecondsTenth(durationSec_) + L")  •  Space: Play  •  M: Mute  •  Drag handles to trim";
     DrawLabel(subStr, D2D1::RectF(20.0f, 32.0f, dipW_ - 56.0f, 48.0f), fmtCaption_.Get(), theme::kTextMuted);
 
     drawCard(closeBtnRc_, 7.0f, (hoveredBtn_ == 5) ? theme::kAccentRed : theme::kCard, theme::kCardBorder);
@@ -386,7 +492,7 @@ void TrimStudio::Paint() {
                                previewCardRc_.right - 10.0f, previewCardRc_.bottom - 8.0f};
         brush_->SetColor(theme::Rgba(10, 14, 22, 0.82f));
         rt_->FillRoundedRectangle(D2D1::RoundedRect(pill, 5.0f, 5.0f), brush_.Get());
-        DrawLabel(ui::FormatSecondsTenth(playheadSec_), pill, fmtCaption_.Get(), theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
+        DrawLabel(ui::FormatSecondsTenth(playheadSec_.load(std::memory_order_relaxed)), pill, fmtCaption_.Get(), theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
     } else {
         bool failed = false;
         {
@@ -401,11 +507,15 @@ void TrimStudio::Paint() {
     drawCard(timelineCardRc_, 11.0f, theme::kCard, theme::kCardBorder);
     drawCard(playBtnRc_, 8.0f, (hoveredBtn_ == 1) ? theme::kAccentBlue : theme::kSurface, theme::kCardBorder);
     DrawLabel(playing_ ? L"\u275A\u275A" : L"\u25B6", playBtnRc_, fmtBold_.Get(), theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
+    const bool muted = audioMuted_.load(std::memory_order_relaxed);
+    drawCard(muteBtnRc_, 8.0f, muted ? theme::Rgba(80, 28, 36) : ((hoveredBtn_ == 6) ? theme::kSurfaceHover : theme::kSurface),
+             muted ? theme::kAccentRed : theme::kCardBorder);
+    DrawLabel(muted ? L"M" : L"\u266A", muteBtnRc_, fmtBold_.Get(), muted ? theme::kAccentRedHi : theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
 
     drawCard(timelineTrackRc_, 7.0f, theme::kWell, theme::kCardBorder);
     const float sx = SecToDipX(startSec_);
     const float ex = SecToDipX(endSec_);
-    const float px = SecToDipX(playheadSec_);
+    const float px = SecToDipX(playheadSec_.load(std::memory_order_relaxed));
 
     // Draw audio amplitude waveform bars
     {
@@ -508,7 +618,7 @@ void TrimStudio::TriggerDelete() {
     } else {
         infoText_ = L"Delete failed (file open in another app)";
         StartPreviewWorker(delPath, hwnd_);
-        RequestPreviewFrame(playheadSec_);
+        RequestPreviewFrame(playheadSec_.load(std::memory_order_relaxed));
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
 }
@@ -629,17 +739,6 @@ LRESULT CALLBACK TrimStudio::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
-        case WM_TIMER: {
-            if (self && wParam == kPlaybackTimerId && self->playing_) {
-                self->playheadSec_ += 0.066;
-                if (self->playheadSec_ >= self->endSec_) {
-                    self->playheadSec_ = self->startSec_;
-                }
-                self->RequestPreviewFrame(self->playheadSec_);
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
-            return 0;
-        }
         case WM_SETCURSOR: {
             if (self && LOWORD(lParam) == HTCLIENT) {
                 POINT pt{};
@@ -673,21 +772,22 @@ LRESULT CALLBACK TrimStudio::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     const double sec = self->DipXToSec(dx);
                     if (self->dragMode_ == 1) {
                         self->startSec_ = std::clamp(sec, 0.0, std::max(0.0, self->endSec_ - 0.1));
-                        self->playheadSec_ = self->startSec_;
+                        self->playheadSec_.store(self->startSec_, std::memory_order_relaxed);
                         self->SyncTimestampStrings();
                     } else if (self->dragMode_ == 2) {
                         self->endSec_ = std::clamp(sec, std::min(self->durationSec_, self->startSec_ + 0.1), self->durationSec_);
-                        self->playheadSec_ = self->endSec_;
+                        self->playheadSec_.store(self->endSec_, std::memory_order_relaxed);
                         self->SyncTimestampStrings();
                     } else {
-                        self->playheadSec_ = std::clamp(sec, 0.0, self->durationSec_);
+                        self->playheadSec_.store(std::clamp(sec, 0.0, self->durationSec_), std::memory_order_relaxed);
                     }
-                    self->RequestPreviewFrame(self->playheadSec_);
+                    self->RequestPreviewFrame(self->playheadSec_.load(std::memory_order_relaxed));
                     InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 }
                 int hov = 0;
                 if (PtInRc(dx, dy, self->playBtnRc_)) hov = 1;
+                else if (PtInRc(dx, dy, self->muteBtnRc_)) hov = 6;
                 else if (PtInRc(dx, dy, self->delBtnRc_)) hov = 2;
                 else if (PtInRc(dx, dy, self->saveBtnRc_)) hov = 3;
                 else if (PtInRc(dx, dy, self->cancelBtnRc_)) hov = 4;
@@ -736,8 +836,9 @@ LRESULT CALLBACK TrimStudio::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     else if (std::fabs(dx - ex) <= 9.0f) self->dragMode_ = 2;
                     else {
                         self->dragMode_ = 3;
-                        self->playheadSec_ = self->DipXToSec(dx);
-                        self->RequestPreviewFrame(self->playheadSec_);
+                        const double ph = self->DipXToSec(dx);
+                        self->playheadSec_.store(ph, std::memory_order_relaxed);
+                        self->RequestPreviewFrame(ph);
                     }
                     SetCapture(hwnd);
                     InvalidateRect(hwnd, nullptr, FALSE);
@@ -746,6 +847,7 @@ LRESULT CALLBACK TrimStudio::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 
                 self->pressedBtn_ = 0;
                 if (PtInRc(dx, dy, self->playBtnRc_)) self->pressedBtn_ = 1;
+                else if (PtInRc(dx, dy, self->muteBtnRc_)) self->pressedBtn_ = 6;
                 else if (PtInRc(dx, dy, self->delBtnRc_)) self->pressedBtn_ = 2;
                 else if (PtInRc(dx, dy, self->saveBtnRc_)) self->pressedBtn_ = 3;
                 else if (PtInRc(dx, dy, self->cancelBtnRc_)) self->pressedBtn_ = 4;
@@ -765,6 +867,7 @@ LRESULT CALLBACK TrimStudio::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 const float dy = ui::PxToDip(static_cast<short>(HIWORD(lParam)), self->dpi_);
                 int hit = 0;
                 if (PtInRc(dx, dy, self->playBtnRc_)) hit = 1;
+                else if (PtInRc(dx, dy, self->muteBtnRc_)) hit = 6;
                 else if (PtInRc(dx, dy, self->delBtnRc_)) hit = 2;
                 else if (PtInRc(dx, dy, self->saveBtnRc_)) hit = 3;
                 else if (PtInRc(dx, dy, self->cancelBtnRc_)) hit = 4;
@@ -773,6 +876,7 @@ LRESULT CALLBACK TrimStudio::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 self->pressedBtn_ = 0;
                 if (hit != 0 && hit == pre) {
                     if (hit == 1) self->TogglePlayback();
+                    else if (hit == 6) self->ToggleMute();
                     else if (hit == 2) self->TriggerDelete();
                     else if (hit == 3) self->TriggerSave();
                     else if (hit == 4 || hit == 5) self->Close();
@@ -808,6 +912,10 @@ LRESULT CALLBACK TrimStudio::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             }
             if (wParam == VK_SPACE && self->activeField_ == 0) {
                 self->TogglePlayback();
+                return 0;
+            }
+            if (wParam == 'M' && self->activeField_ == 0) {
+                self->ToggleMute();
                 return 0;
             }
             if ((GetKeyState(VK_CONTROL) & 0x8000) && wParam == 'V' && self->activeField_ != 0) {
@@ -916,7 +1024,7 @@ bool TrimStudio::Open(HWND ownerHwnd,
     durationSec_ = durSec;
     startSec_ = 0.0;
     endSec_ = durSec;
-    playheadSec_ = 0.0;
+    playheadSec_.store(0.0, std::memory_order_relaxed);
     playing_ = false;
     activeField_ = 0;
     dragMode_ = 0;

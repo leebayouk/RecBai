@@ -3,6 +3,10 @@
 
 #ifdef _WIN32
 #include <Windows.h>
+#include <audioclient.h>
+#include <mmdeviceapi.h>
+#include <mmreg.h>
+#include <wrl/client.h>
 #endif
 
 #include <algorithm>
@@ -34,6 +38,7 @@ extern "C" {
 namespace fr {
 namespace {
 
+#ifdef FR_ENABLE_FFMPEG
 #ifdef _WIN32
 std::wstring Utf8ToWidePath(const std::string& utf8) {
     if (utf8.empty()) return {};
@@ -89,7 +94,6 @@ bool EndsWithInsensitive(const std::string& s, const char* suffix) {
     return true;
 }
 
-#ifdef FR_ENABLE_FFMPEG
 std::string FfmpegErr(int err) {
     char buf[AV_ERROR_MAX_STRING_SIZE]{};
     av_strerror(err, buf, sizeof(buf));
@@ -560,6 +564,18 @@ bool VideoFramePreviewer::DecodeFrameAt(double targetSec,
                                         std::vector<uint8_t>& outBgra,
                                         int& outW,
                                         int& outH) {
+    double dummySec = 0.0;
+    return SeekAndDecode(targetSec, maxW, maxH, outBgra, outW, outH, dummySec);
+}
+
+bool VideoFramePreviewer::SeekAndDecode(double targetSec,
+                                        int maxW,
+                                        int maxH,
+                                        std::vector<uint8_t>& outBgra,
+                                        int& outW,
+                                        int& outH,
+                                        double& outFrameSec) {
+    outFrameSec = targetSec;
 #ifdef FR_ENABLE_FFMPEG
     if (!fmtCtx_ || !decCtx_ || !frame_ || !pkt_ || videoStreamIdx_ < 0) {
         return false;
@@ -599,28 +615,82 @@ bool VideoFramePreviewer::DecodeFrameAt(double targetSec,
             ++decodedCount;
             const int64_t ts = (f->best_effort_timestamp != AV_NOPTS_VALUE) ? f->best_effort_timestamp : f->pts;
             const double frameSec = (ts != AV_NOPTS_VALUE) ? (static_cast<double>(ts) * av_q2d(st->time_base)) : targetSec;
+            outFrameSec = frameSec;
             if (frameSec >= targetSec - 0.02 || decodedCount >= kMaxDecodeSteps) {
                 return ConvertFrameToBgraScaled(f, maxW, maxH, outBgra, outW, outH);
             }
         }
     }
 
-    // Flush decoder for short clips near EOF
     avcodec_send_packet(dc, nullptr);
     while (avcodec_receive_frame(dc, f) == 0) {
         gotAnyFrame = true;
+        const int64_t ts = (f->best_effort_timestamp != AV_NOPTS_VALUE) ? f->best_effort_timestamp : f->pts;
+        if (ts != AV_NOPTS_VALUE) outFrameSec = static_cast<double>(ts) * av_q2d(st->time_base);
     }
     if (gotAnyFrame) {
         return ConvertFrameToBgraScaled(f, maxW, maxH, outBgra, outW, outH);
     }
     return false;
 #else
-    (void)targetSec;
-    (void)maxW;
-    (void)maxH;
-    (void)outBgra;
-    (void)outW;
-    (void)outH;
+    (void)targetSec; (void)maxW; (void)maxH; (void)outBgra; (void)outW; (void)outH;
+    return false;
+#endif
+}
+
+bool VideoFramePreviewer::DecodeNextFrame(double minTargetSec,
+                                          int maxW,
+                                          int maxH,
+                                          std::vector<uint8_t>& outBgra,
+                                          int& outW,
+                                          int& outH,
+                                          double& outFrameSec) {
+#ifdef FR_ENABLE_FFMPEG
+    if (!fmtCtx_ || !decCtx_ || !frame_ || !pkt_ || videoStreamIdx_ < 0) {
+        return false;
+    }
+    auto* fc = static_cast<AVFormatContext*>(fmtCtx_);
+    auto* dc = static_cast<AVCodecContext*>(decCtx_);
+    auto* f = static_cast<AVFrame*>(frame_);
+    auto* p = static_cast<AVPacket*>(pkt_);
+    const AVStream* st = fc->streams[videoStreamIdx_];
+    const double tb = av_q2d(st->time_base);
+
+    // First drain any buffered frame already inside the decoder
+    while (avcodec_receive_frame(dc, f) == 0) {
+        const int64_t ts = (f->best_effort_timestamp != AV_NOPTS_VALUE) ? f->best_effort_timestamp : f->pts;
+        const double frameSec = (ts != AV_NOPTS_VALUE) ? (static_cast<double>(ts) * tb) : minTargetSec;
+        outFrameSec = frameSec;
+        if (frameSec >= minTargetSec - 0.008) {
+            return ConvertFrameToBgraScaled(f, maxW, maxH, outBgra, outW, outH);
+        }
+    }
+
+    int steps = 0;
+    constexpr int kMaxSeqSteps = 240;
+    while (av_read_frame(fc, p) >= 0) {
+        if (p->stream_index != videoStreamIdx_) {
+            av_packet_unref(p);
+            continue;
+        }
+        const int sendRet = avcodec_send_packet(dc, p);
+        av_packet_unref(p);
+        if (sendRet < 0) {
+            continue;
+        }
+        while (avcodec_receive_frame(dc, f) == 0) {
+            ++steps;
+            const int64_t ts = (f->best_effort_timestamp != AV_NOPTS_VALUE) ? f->best_effort_timestamp : f->pts;
+            const double frameSec = (ts != AV_NOPTS_VALUE) ? (static_cast<double>(ts) * tb) : minTargetSec;
+            outFrameSec = frameSec;
+            if (frameSec >= minTargetSec - 0.008 || steps >= kMaxSeqSteps) {
+                return ConvertFrameToBgraScaled(f, maxW, maxH, outBgra, outW, outH);
+            }
+        }
+    }
+    return false;
+#else
+    (void)minTargetSec; (void)maxW; (void)maxH; (void)outBgra; (void)outW; (void)outH; (void)outFrameSec;
     return false;
 #endif
 }
@@ -780,6 +850,246 @@ bool ExtractAudioWaveformPeaks(const std::string& inputPath,
     (void)numBins;
     (void)cancelFlag;
     return false;
+#endif
+}
+
+
+ClipAudioPlayer::~ClipAudioPlayer() {
+    Stop();
+}
+
+void ClipAudioPlayer::Stop() {
+    std::lock_guard<std::mutex> lock(lifecycleMutex_);
+    stopFlag_.store(true, std::memory_order_release);
+    if (worker_.joinable()) {
+        worker_.join();
+    }
+}
+
+void ClipAudioPlayer::Start(const std::string& inputPath, double startSec, double endSec, bool muted) {
+    std::lock_guard<std::mutex> lock(lifecycleMutex_);
+    stopFlag_.store(true, std::memory_order_release);
+    if (worker_.joinable()) {
+        worker_.join();
+    }
+    muted_.store(muted, std::memory_order_relaxed);
+    stopFlag_.store(false, std::memory_order_release);
+#if defined(_WIN32) && defined(FR_ENABLE_FFMPEG)
+    if (inputPath.empty() || endSec <= startSec + 0.05) return;
+
+    // Inline KSDATAFORMAT_SUBTYPE_IEEE_FLOAT ({00000003-0000-0010-8000-00aa00389b71}) to avoid INITGUID linker conflicts.
+    static constexpr GUID kSubFormatIeeeFloat = {
+        0x00000003u, 0x0000u, 0x0010u, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}
+    };
+
+    worker_ = std::thread([this, inputPath, startSec, endSec]() {
+        const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
+        AVFormatContext* fc = nullptr;
+        AVCodecContext* dc = nullptr;
+        AVFrame* f = nullptr;
+        AVPacket* p = nullptr;
+        WAVEFORMATEX* mixFmt = nullptr;
+        Microsoft::WRL::ComPtr<IMMDeviceEnumerator> devEnum;
+        Microsoft::WRL::ComPtr<IMMDevice> dev;
+        Microsoft::WRL::ComPtr<IAudioClient> client;
+        Microsoft::WRL::ComPtr<IAudioRenderClient> render;
+
+        auto cleanup = [&]() {
+            if (client) client->Stop();
+            render.Reset();
+            client.Reset();
+            dev.Reset();
+            devEnum.Reset();
+            if (mixFmt) { CoTaskMemFree(mixFmt); mixFmt = nullptr; }
+            if (p) av_packet_free(&p);
+            if (f) av_frame_free(&f);
+            if (dc) avcodec_free_context(&dc);
+            if (fc) avformat_close_input(&fc);
+            if (SUCCEEDED(comHr)) CoUninitialize();
+        };
+
+        if (avformat_open_input(&fc, inputPath.c_str(), nullptr, nullptr) < 0 || !fc ||
+            avformat_find_stream_info(fc, nullptr) < 0) {
+            cleanup();
+            return;
+        }
+        const AVCodec* decoder = nullptr;
+        const int aIdx = av_find_best_stream(fc, AVMEDIA_TYPE_AUDIO, -1, -1, &decoder, 0);
+        if (aIdx < 0 || !decoder) {
+            cleanup();
+            return;
+        }
+        dc = avcodec_alloc_context3(decoder);
+        if (!dc || avcodec_parameters_to_context(dc, fc->streams[aIdx]->codecpar) < 0 ||
+            avcodec_open2(dc, decoder, nullptr) < 0) {
+            cleanup();
+            return;
+        }
+        f = av_frame_alloc();
+        p = av_packet_alloc();
+        if (!f || !p) {
+            cleanup();
+            return;
+        }
+
+        if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devEnum))) ||
+            FAILED(devEnum->GetDefaultAudioEndpoint(eRender, eConsole, &dev)) ||
+            FAILED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(client.GetAddressOf()))) ||
+            FAILED(client->GetMixFormat(&mixFmt)) || !mixFmt) {
+            cleanup();
+            return;
+        }
+
+        bool isFloatOut = (mixFmt->wFormatTag == WAVE_FORMAT_IEEE_FLOAT);
+        if (mixFmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE && mixFmt->cbSize >= 22) {
+            const auto* ext = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(mixFmt);
+            isFloatOut = (IsEqualGUID(ext->SubFormat, kSubFormatIeeeFloat) != 0);
+        }
+        const bool isPcm16Out = !isFloatOut && (mixFmt->wBitsPerSample == 16);
+        if (!isFloatOut && !isPcm16Out) {
+            cleanup();
+            return;
+        }
+
+        const REFERENCE_TIME bufDur = 1'000'000LL;  // 100 ms shared-mode buffer
+        if (FAILED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, bufDur, 0, mixFmt, nullptr)) ||
+            FAILED(client->GetService(IID_PPV_ARGS(&render)))) {
+            cleanup();
+            return;
+        }
+        UINT32 bufFrames = 0;
+        if (FAILED(client->GetBufferSize(&bufFrames)) || bufFrames == 0) {
+            cleanup();
+            return;
+        }
+        if (FAILED(client->Start())) {
+            cleanup();
+            return;
+        }
+
+        const uint32_t outRate = std::max<uint32_t>(8000u, mixFmt->nSamplesPerSec);
+        const uint16_t outCh = std::max<uint16_t>(1u, mixFmt->nChannels);
+        const AVStream* st = fc->streams[aIdx];
+        const double tb = av_q2d(st->time_base);
+
+        if (startSec > 0.0) {
+            const int64_t seekTs = av_rescale_q(
+                static_cast<int64_t>(startSec * 1'000'000.0),
+                AVRational{1, 1'000'000},
+                st->time_base);
+            av_seek_frame(fc, aIdx, seekTs, AVSEEK_FLAG_BACKWARD);
+            avcodec_flush_buffers(dc);
+        }
+
+        std::vector<float> interBuf;
+        bool reachedEnd = false;
+
+        auto pushFrameToWasapi = [&](const AVFrame* af) {
+            if (!af || af->nb_samples <= 0) return;
+            const int64_t ts = (af->best_effort_timestamp != AV_NOPTS_VALUE) ? af->best_effort_timestamp : af->pts;
+            const double sec = (ts != AV_NOPTS_VALUE) ? (static_cast<double>(ts) * tb) : startSec;
+            if (sec > endSec) {
+                reachedEnd = true;
+                return;
+            }
+            if (sec + 0.05 < startSec) return;
+
+            const uint32_t srcRate = static_cast<uint32_t>(std::max(8000, af->sample_rate));
+            const int srcCh = std::max(1, af->ch_layout.nb_channels);
+            const uint32_t srcFrames = static_cast<uint32_t>(af->nb_samples);
+            const uint32_t dstFrames = (srcRate == outRate)
+                                           ? srcFrames
+                                           : static_cast<uint32_t>(
+                                                 (static_cast<uint64_t>(srcFrames) * outRate + srcRate / 2u) / srcRate);
+            if (dstFrames == 0) return;
+
+            interBuf.resize(static_cast<size_t>(dstFrames) * outCh);
+            const bool isMuted = muted_.load(std::memory_order_relaxed);
+            if (isMuted) {
+                std::fill(interBuf.begin(), interBuf.end(), 0.0f);
+            } else {
+                auto sampleAt = [&](uint32_t idx, int ch) -> float {
+                    if (ch >= srcCh) {
+                        // Map mono to front L/R (ch 0 & 1); keep surround/LFE channels silent for stereo/mono clips.
+                        if (srcCh == 1 && ch == 1) ch = 0;
+                        else return 0.0f;
+                    }
+                    if (af->format == AV_SAMPLE_FMT_FLTP && af->extended_data && af->extended_data[ch]) {
+                        return reinterpret_cast<const float*>(af->extended_data[ch])[idx];
+                    }
+                    if (af->format == AV_SAMPLE_FMT_FLT && af->data[0]) {
+                        return reinterpret_cast<const float*>(af->data[0])[idx * static_cast<uint32_t>(srcCh) + static_cast<uint32_t>(ch)];
+                    }
+                    if (af->format == AV_SAMPLE_FMT_S16P && af->extended_data && af->extended_data[ch]) {
+                        return static_cast<float>(reinterpret_cast<const int16_t*>(af->extended_data[ch])[idx]) / 32768.0f;
+                    }
+                    if (af->format == AV_SAMPLE_FMT_S16 && af->data[0]) {
+                        return static_cast<float>(reinterpret_cast<const int16_t*>(af->data[0])[idx * static_cast<uint32_t>(srcCh) + static_cast<uint32_t>(ch)]) / 32768.0f;
+                    }
+                    return 0.0f;
+                };
+
+                const double ratio = static_cast<double>(srcFrames) / static_cast<double>(dstFrames);
+                for (uint32_t i = 0; i < dstFrames; ++i) {
+                    const double pos = static_cast<double>(i) * ratio;
+                    const uint32_t i0 = std::min(srcFrames - 1u, static_cast<uint32_t>(pos));
+                    const uint32_t i1 = std::min(srcFrames - 1u, i0 + 1u);
+                    const float frac = static_cast<float>(pos - static_cast<double>(i0));
+                    for (uint16_t c = 0; c < outCh; ++c) {
+                        const float s0 = sampleAt(i0, static_cast<int>(c));
+                        const float s1 = sampleAt(i1, static_cast<int>(c));
+                        interBuf[static_cast<size_t>(i) * outCh + c] = std::clamp(s0 + (s1 - s0) * frac, -1.0f, 1.0f);
+                    }
+                }
+            }
+
+            uint32_t written = 0;
+            while (written < dstFrames && !stopFlag_.load(std::memory_order_acquire)) {
+                UINT32 padding = 0;
+                if (FAILED(client->GetCurrentPadding(&padding))) break;
+                const UINT32 avail = (bufFrames > padding) ? (bufFrames - padding) : 0u;
+                if (avail == 0) {
+                    Sleep(5);
+                    continue;
+                }
+                const UINT32 chunk = std::min<UINT32>(avail, dstFrames - written);
+                BYTE* dstPtr = nullptr;
+                if (FAILED(render->GetBuffer(chunk, &dstPtr)) || !dstPtr) break;
+                if (isFloatOut) {
+                    std::memcpy(dstPtr,
+                                interBuf.data() + static_cast<size_t>(written) * outCh,
+                                static_cast<size_t>(chunk) * outCh * sizeof(float));
+                } else {
+                    auto* dst16 = reinterpret_cast<int16_t*>(dstPtr);
+                    const size_t total = static_cast<size_t>(chunk) * outCh;
+                    const float* srcF = interBuf.data() + static_cast<size_t>(written) * outCh;
+                    for (size_t k = 0; k < total; ++k) {
+                        dst16[k] = static_cast<int16_t>(std::clamp(srcF[k], -1.0f, 1.0f) * 32767.0f);
+                    }
+                }
+                render->ReleaseBuffer(chunk, 0);
+                written += chunk;
+            }
+        };
+
+        while (!reachedEnd && !stopFlag_.load(std::memory_order_acquire) && av_read_frame(fc, p) >= 0) {
+            if (p->stream_index != aIdx) {
+                av_packet_unref(p);
+                continue;
+            }
+            if (avcodec_send_packet(dc, p) >= 0) {
+                while (!reachedEnd && !stopFlag_.load(std::memory_order_acquire) && avcodec_receive_frame(dc, f) == 0) {
+                    pushFrameToWasapi(f);
+                }
+            }
+            av_packet_unref(p);
+        }
+
+        cleanup();
+    });
+#else
+    (void)inputPath; (void)startSec; (void)endSec;
 #endif
 }
 

@@ -88,6 +88,8 @@ AppSettings LoadAppSettings() {
     s.captureCursor = GetPrivateProfileIntW(kSec, L"CaptureCursor", 1, ini.c_str()) != 0;
     s.audioCue = GetPrivateProfileIntW(kSec, L"AudioCue", 1, ini.c_str()) != 0;
     s.showOverlay = GetPrivateProfileIntW(kSec, L"ShowOverlay", 1, ini.c_str()) != 0;
+    s.overlayCorner = std::clamp<int>(GetPrivateProfileIntW(kSec, L"OverlayCorner", 1, ini.c_str()), 0, 3);
+    s.clipsSortMode = std::clamp<int>(GetPrivateProfileIntW(kSec, L"ClipsSortMode", 0, ini.c_str()), 0, 2);
     s.minimizeOnRecord = GetPrivateProfileIntW(kSec, L"MinimizeOnRecord", 0, ini.c_str()) != 0;
     s.postRecordPopup = GetPrivateProfileIntW(kSec, L"PostRecordPopup", 0, ini.c_str()) != 0;
     s.livePreview = GetPrivateProfileIntW(kSec, L"LivePreview", 0, ini.c_str()) != 0;
@@ -161,6 +163,8 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"CaptureCursor", s.captureCursor ? 1 : 0, ini);
     WriteInt(kSec, L"AudioCue", s.audioCue ? 1 : 0, ini);
     WriteInt(kSec, L"ShowOverlay", s.showOverlay ? 1 : 0, ini);
+    WriteInt(kSec, L"OverlayCorner", s.overlayCorner, ini);
+    WriteInt(kSec, L"ClipsSortMode", s.clipsSortMode, ini);
     WriteInt(kSec, L"MinimizeOnRecord", s.minimizeOnRecord ? 1 : 0, ini);
     WriteInt(kSec, L"PostRecordPopup", s.postRecordPopup ? 1 : 0, ini);
     WriteInt(kSec, L"LivePreview", s.livePreview ? 1 : 0, ini);
