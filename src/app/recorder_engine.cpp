@@ -380,7 +380,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     if (config.enableMic) {
         const bool micOk = micAudio.Start(false, [&](AudioChunk&& chunk) {
             const AudioFormat mf = micAudio.Format();
-            if ((config.cleanMicMode > 0 || config.micBoostDb > 0) && mf.sampleRate > 0) {
+            if (mf.sampleRate > 0) {
                 mixer.ProcessCleanMic(chunk.samples, mf.sampleRate, mf.channels, config.cleanMicMode, config.micBoostDb);
             }
             const float mg = micGain_.load(std::memory_order_relaxed);

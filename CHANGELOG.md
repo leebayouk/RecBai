@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.2.2
+- **Fixed Headphone Microphone Buzzing & Hum (`src/audio/audio_mixer.h`, `src/audio/wasapi_capture.cpp`, `src/app/recorder_engine.cpp`):**
+  - Added an 85 Hz 2nd-order Butterworth high-pass filter plus 60 Hz and 120 Hz mains hum notch filters in `AudioMixer::ProcessCleanMic` applied before RMS/AGC detection so electrical buzz never holds the noise gate open or gets amplified.
+  - Added always-on DC offset blocking even when Clean Mic is set to `Off`, per-sample smoothed gate/AGC transitions (eliminating 100 Hz block-boundary zipper noise), and smooth exponential decay on brief mic FIFO clock-drift underruns.
+  - Increased the WASAPI microphone capture buffer to at least 20 ms (`std::max(200'000, defaultPeriod * 2)`) to prevent USB and headset mic driver buffer underruns.
+
 ## v2.2.1
 - **Build & MSVC Compile Fixes (`src/ui/d2d_renderer.h`, `src/mux/quick_trim.cpp`, `src/capture/dxgi_capture.cpp`, `src/gpu/d3d_context.cpp`, `src/ui/trim_studio.cpp`, `src/ui/ui_utils.h`):**
   - Added missing `theme::LerpColor` helper in `d2d_renderer.h`.

@@ -176,7 +176,6 @@ bool WasapiCapture::Start(bool loopback,
                 enumerator.Reset();
             };
 
-            const REFERENCE_TIME bufferDuration = 100'000;  // 10 ms low-latency WASAPI period
             bool useEventMode = true;
 
             if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
@@ -217,6 +216,13 @@ bool WasapiCapture::Start(bool loopback,
             format_.channels = channels;
             format_.bitsPerSample = bitsPerSample;
             format_.isFloat = isFloatPcm;
+
+            REFERENCE_TIME defaultPeriod = 0;
+            if (SUCCEEDED(client->GetDevicePeriod(&defaultPeriod, nullptr)) && defaultPeriod > 0) {
+                defaultPeriod *= 2;
+            }
+            const REFERENCE_TIME minPeriod = loopback ? 100'000LL : 200'000LL;
+            const REFERENCE_TIME bufferDuration = std::max<REFERENCE_TIME>(minPeriod, defaultPeriod);
 
             HRESULT initHr = client->Initialize(
                 AUDCLNT_SHAREMODE_SHARED, streamFlags, bufferDuration, 0, mixFmt, nullptr);
