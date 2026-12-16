@@ -42,6 +42,8 @@ bool RecorderEngine::Start(const RecorderConfig& config) {
 
     systemGain_.store(std::clamp(config.systemVolume, 0.0f, 1.5f), std::memory_order_relaxed);
     micGain_.store(std::clamp(config.micVolume, 0.0f, 1.5f), std::memory_order_relaxed);
+    micMuted_.store(config.startMicMuted, std::memory_order_release);
+    liveBitrateMbps_.store(0.0, std::memory_order_relaxed);
 
     framesProcessed_.store(0, std::memory_order_relaxed);
     bytesWritten_.store(0, std::memory_order_relaxed);
@@ -98,6 +100,8 @@ RecorderStats RecorderEngine::GetStats() const {
     stats.paused = paused_.load(std::memory_order_acquire);
     stats.framesProcessed = framesProcessed_.load(std::memory_order_relaxed);
     stats.bytesWritten = bytesWritten_.load(std::memory_order_relaxed);
+    stats.bitrateMbps = liveBitrateMbps_.load(std::memory_order_relaxed);
+    stats.micMuted = micMuted_.load(std::memory_order_acquire);
     stats.videoDrops = videoDrops_.load(std::memory_order_relaxed);
     stats.audioDrops = audioDrops_.load(std::memory_order_relaxed);
     stats.sysAudioLevel = stats.recording ? sysPeak_.load(std::memory_order_relaxed) : 0.0f;
@@ -350,8 +354,10 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     WasapiCapture sysAudio;
     WasapiCapture micAudio;
     AudioFormat activeAudioFmt{};
+    AudioFormat micAudioFmt{};
     bool sysRunning = false;
     std::atomic<bool> micRunning{false};
+    const bool wantSepTracks = config.separateAudioTracks && config.enableSystemAudio && config.enableMic;
 
     if (config.enableSystemAudio) {
         sysRunning = sysAudio.Start(true, [&](AudioChunk&& chunk) {
@@ -360,6 +366,11 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             const float sg = systemGain_.load(std::memory_order_relaxed);
             sysPeak_.store(AudioMixer::ComputePeak(chunk.samples.data(), chunk.samples.size(), sg), std::memory_order_relaxed);
             const bool micActive = micRunning.load(std::memory_order_acquire);
+            if (wantSepTracks && micActive) {
+                AudioChunk gameCopy = chunk;
+                AudioMixer::ApplyGainInPlace(gameCopy.samples, sg);
+                (void)writer.PushGameAudio(std::move(gameCopy));
+            }
             mixer.MixIntoSystem(chunk.samples, sg, micActive ? micGain_.load(std::memory_order_relaxed) : 0.0f);
             if (!writer.PushAudio(std::move(chunk))) {
                 audioDrops_.fetch_add(1, std::memory_order_relaxed);
@@ -380,13 +391,22 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     if (config.enableMic) {
         const bool micOk = micAudio.Start(false, [&](AudioChunk&& chunk) {
             const AudioFormat mf = micAudio.Format();
-            if (mf.sampleRate > 0) {
+            const bool muted = micMuted_.load(std::memory_order_acquire);
+            if (muted) {
+                std::fill(chunk.samples.begin(), chunk.samples.end(), 0.0f);
+            } else if (mf.sampleRate > 0) {
                 mixer.ProcessCleanMic(chunk.samples, mf.sampleRate, mf.channels, config.cleanMicMode, config.micBoostDb);
             }
-            const float mg = micGain_.load(std::memory_order_relaxed);
+            const float mg = muted ? 0.0f : micGain_.load(std::memory_order_relaxed);
             micPeak_.store(AudioMixer::ComputePeak(chunk.samples.data(), chunk.samples.size(), mg), std::memory_order_relaxed);
             if (sysRunning) {
                 mixer.PushMicSamples(chunk.samples.data(), chunk.frameCount, mf.sampleRate, mf.channels);
+                if (wantSepTracks) {
+                    chunk.timestampUs = std::max<int64_t>(
+                        0, chunk.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
+                    AudioMixer::ApplyGainInPlace(chunk.samples, mg);
+                    (void)writer.PushMicAudio(std::move(chunk));
+                }
             } else {
                 chunk.timestampUs = std::max<int64_t>(
                     0, chunk.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
@@ -400,6 +420,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         }) : nullptr);
         if (micOk) {
             const AudioFormat mf = micAudio.Format();
+            micAudioFmt = mf;
             if (sysRunning) {
                 mixer.Configure(activeAudioFmt.sampleRate, activeAudioFmt.channels,
                                 mf.sampleRate, mf.channels);
@@ -421,8 +442,10 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     wCfg.outputPath = config.outputPath;
     wCfg.video = encCfg;
     wCfg.audio = activeAudioFmt;
+    wCfg.micAudio = micAudioFmt;
     wCfg.audioBitrateKbps = config.audioBitrateKbps;
     wCfg.enableAudio = anyAudio;
+    wCfg.enableSeparateTracks = (wantSepTracks && sysRunning && micStarted);
     if (!writer.Start(wCfg)) {
         sysAudio.Stop();
         micAudio.Stop();
@@ -437,6 +460,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     const int64_t minFrameIntervalUs = 1'000'000LL / static_cast<int64_t>(std::max(1u, config.fps));
     const int64_t jitterToleranceUs = minFrameIntervalUs / 4;
     int64_t nextFrameDueUs = 0;
+    int64_t lastRateSampleUs = sessionStartUs;
+    uint64_t lastRateBytes = 0;
     uint64_t totalEncodedPackets = 0;
     bool autoStopped = false;
 
@@ -534,8 +559,19 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                 }
             }
             framesProcessed_.fetch_add(1, std::memory_order_relaxed);
-            bytesWritten_.store(writer.BytesWritten(), std::memory_order_relaxed);
+            const uint64_t curBytes = writer.BytesWritten();
+            bytesWritten_.store(curBytes, std::memory_order_relaxed);
             videoDrops_.store(writer.VideoPacketsDropped(), std::memory_order_relaxed);
+            const int64_t rateNowUs = NowMicroseconds();
+            const int64_t rateDtUs = rateNowUs - lastRateSampleUs;
+            if (rateDtUs >= 500'000LL) {
+                const uint64_t deltaB = (curBytes >= lastRateBytes) ? (curBytes - lastRateBytes) : 0ULL;
+                const double mbps = (static_cast<double>(deltaB) * 8.0) / static_cast<double>(rateDtUs);
+                const double prev = liveBitrateMbps_.load(std::memory_order_relaxed);
+                liveBitrateMbps_.store((prev > 0.01) ? (prev * 0.4 + mbps * 0.6) : mbps, std::memory_order_relaxed);
+                lastRateSampleUs = rateNowUs;
+                lastRateBytes = curBytes;
+            }
         }
 
         capture->ReleaseFrame();

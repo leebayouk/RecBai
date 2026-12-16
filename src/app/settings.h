@@ -20,8 +20,10 @@ struct AppSettings {
     int qualityPercent = 80;      // 10..100% quality slider (80% = sharp & small sweet spot)
 
     bool enableMic = false;
-    int cleanMicMode = 2;         // 0 = Off, 1 = Light, 2 = Strong
-    int micBoostDb = 0;           // 0, 6, or 12 dB pre-boost
+    bool separateAudioTracks = false;  // Record Track 1 Mixed + Track 2 Game + Track 3 Mic
+    bool pushToTalk = false;           // Hold Mic Mute hotkey to speak when true
+    int cleanMicMode = 2;              // 0 = Off, 1 = Light, 2 = Strong
+    int micBoostDb = 0;                // 0, 6, or 12 dB pre-boost
     int systemVolumePct = 100;    // 0..150%
     int micVolumePct = 100;       // 0..150%
 
@@ -40,6 +42,8 @@ struct AppSettings {
     UINT hotkeyRecordMod = 0;
     UINT hotkeyPause = VK_F12;
     UINT hotkeyPauseMod = 0;
+    UINT hotkeyMicMute = VK_F10;
+    UINT hotkeyMicMuteMod = 0;
 
     std::wstring sysAudioDeviceId;
     std::wstring micAudioDeviceId;

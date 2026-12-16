@@ -179,7 +179,8 @@ void TrimStudio::StartPreviewWorker(const std::wstring& srcPathW, HWND targetHwn
             if (doPlay) {
                 const uint64_t gen = playGen_.load(std::memory_order_acquire);
                 const double elapsed = static_cast<double>(std::max<int64_t>(0, NowMicroseconds() - anchorUs)) / 1'000'000.0;
-                double targetSec = anchorSec + elapsed;
+                const double audioSec = audioPlayer_.GetPlaybackSec();
+                double targetSec = (audioSec >= rangeStart - 0.05) ? audioSec : (anchorSec + elapsed);
                 if (targetSec >= rangeEnd - 0.02) {
                     targetSec = rangeStart;
                     doPlaySeek = true;
@@ -223,7 +224,9 @@ void TrimStudio::StartPreviewWorker(const std::wstring& srcPathW, HWND targetHwn
                         }
                     }
                     const double nowElapsed = static_cast<double>(std::max<int64_t>(0, NowMicroseconds() - anchorUs)) / 1'000'000.0;
-                    const double aheadMs = (decodedSec - (anchorSec + nowElapsed)) * 1000.0;
+                    const double curAudioSec = audioPlayer_.GetPlaybackSec();
+                    const double clockNowSec = (curAudioSec >= rangeStart - 0.05) ? curAudioSec : (anchorSec + nowElapsed);
+                    const double aheadMs = (decodedSec - clockNowSec) * 1000.0;
                     const DWORD sleepMs = static_cast<DWORD>(std::clamp(aheadMs, 8.0, 33.0));
                     Sleep(sleepMs);
                 } else {
@@ -324,6 +327,7 @@ void TrimStudio::ComputeLayout() {
     infoRc_ = D2D1::RectF(332.0f, 456.0f, dipW_ - 28.0f, 482.0f);
 
     delBtnRc_ = D2D1::RectF(18.0f, dipH_ - 42.0f, 96.0f, dipH_ - 12.0f);
+    saveCopyBtnRc_ = D2D1::RectF(dipW_ - 294.0f, dipH_ - 42.0f, dipW_ - 204.0f, dipH_ - 12.0f);
     saveBtnRc_ = D2D1::RectF(dipW_ - 196.0f, dipH_ - 42.0f, dipW_ - 102.0f, dipH_ - 12.0f);
     cancelBtnRc_ = D2D1::RectF(dipW_ - 94.0f, dipH_ - 42.0f, dipW_ - 18.0f, dipH_ - 12.0f);
 }
@@ -468,7 +472,7 @@ void TrimStudio::Paint() {
 
     // Header
     DrawLabel(L"Review & Trim Studio", D2D1::RectF(20.0f, 10.0f, dipW_ - 56.0f, 32.0f), fmtTitle_.Get(), theme::kText);
-    const std::wstring subStr = origStem_ + origExt_ + L"  (" + ui::FormatSecondsTenth(durationSec_) + L")  •  Space: Play  •  M: Mute  •  Drag handles to trim";
+    const std::wstring subStr = origStem_ + origExt_ + L"  (" + ui::FormatSecondsTenth(durationSec_) + L")  •  Space: Play  •  ←/→: Step  •  M: Mute";
     DrawLabel(subStr, D2D1::RectF(20.0f, 32.0f, dipW_ - 56.0f, 48.0f), fmtCaption_.Get(), theme::kTextMuted);
 
     drawCard(closeBtnRc_, 7.0f, (hoveredBtn_ == 5) ? theme::kAccentRed : theme::kCard, theme::kCardBorder);
@@ -588,6 +592,9 @@ void TrimStudio::Paint() {
     drawCard(delBtnRc_, 8.0f, (hoveredBtn_ == 2) ? theme::kAccentRedHi : theme::kAccentRed, theme::kAccentRed);
     DrawLabel(L"Delete", delBtnRc_, fmtBold_.Get(), theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
 
+    drawCard(saveCopyBtnRc_, 8.0f, (hoveredBtn_ == 7) ? theme::kSurfaceHover : theme::kSurface, theme::kAccentBlue);
+    DrawLabel(L"Save Copy", saveCopyBtnRc_, fmtSmall_.Get(), theme::kAccentBlueHi, DWRITE_TEXT_ALIGNMENT_CENTER);
+
     drawCard(saveBtnRc_, 8.0f, (hoveredBtn_ == 3) ? theme::kAccentBlueHi : theme::kAccentBlue, theme::kAccentBlue);
     DrawLabel(L"Save Trim", saveBtnRc_, fmtBold_.Get(), theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
 
@@ -623,7 +630,17 @@ void TrimStudio::TriggerDelete() {
     }
 }
 
-void TrimStudio::TriggerSave() {
+void TrimStudio::StepPlayhead(double deltaSec) {
+    if (!hwnd_ || durationSec_ <= 0.05) return;
+    StopPlayback();
+    const double cur = playheadSec_.load(std::memory_order_relaxed);
+    const double next = std::clamp(cur + deltaSec, 0.0, durationSec_);
+    playheadSec_.store(next, std::memory_order_relaxed);
+    RequestPreviewFrame(next);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void TrimStudio::TriggerSave(bool saveAsCopy) {
     CommitActiveField();
     if (trimBusy_.exchange(true, std::memory_order_acq_rel)) return;
     StopPlayback();
@@ -639,11 +656,27 @@ void TrimStudio::TriggerSave() {
     if (newStem.empty()) newStem = origStem_;
 
     const std::wstring srcW = sourcePath_;
-    const std::wstring destW = origDir_.empty() ? (newStem + origExt_) : (origDir_ + L"\\" + newStem + origExt_);
+    std::wstring destStem = newStem;
+    if (saveAsCopy) {
+        std::wstring candidate = origDir_.empty() ? (destStem + origExt_) : (origDir_ + L"\\" + destStem + origExt_);
+        if (_wcsicmp(srcW.c_str(), candidate.c_str()) == 0 ||
+            GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            for (int n = 1; n <= 99; ++n) {
+                const std::wstring tryStem = (n == 1) ? (newStem + L"_trim") : (newStem + L"_trim" + std::to_wstring(n));
+                const std::wstring tryPath = origDir_.empty() ? (tryStem + origExt_) : (origDir_ + L"\\" + tryStem + origExt_);
+                if (GetFileAttributesW(tryPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+                    destStem = tryStem;
+                    break;
+                }
+            }
+        }
+    }
+
+    const std::wstring destW = origDir_.empty() ? (destStem + origExt_) : (origDir_ + L"\\" + destStem + origExt_);
     const bool renamed = (_wcsicmp(srcW.c_str(), destW.c_str()) != 0);
     const bool trimmed = (startSec_ > 0.05) || (endSec_ < durationSec_ - 0.05);
 
-    if (!renamed && !trimmed) {
+    if (!saveAsCopy && !renamed && !trimmed) {
         trimBusy_.store(false, std::memory_order_release);
         if (callbacks_.onStatus) callbacks_.onStatus(L"No changes to save.");
         Close();
@@ -652,9 +685,9 @@ void TrimStudio::TriggerSave() {
 
     StopPreviewWorker();
 
-    if (!trimmed && renamed) {
+    if (!saveAsCopy && !trimmed && renamed) {
         if (MoveFileExW(srcW.c_str(), destW.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-            const std::wstring msg = L"Renamed to " + newStem + origExt_ + L".";
+            const std::wstring msg = L"Renamed to " + destStem + origExt_ + L".";
             auto onSaved = callbacks_.onSaved;
             trimBusy_.store(false, std::memory_order_release);
             Close();
@@ -669,18 +702,18 @@ void TrimStudio::TriggerSave() {
 
     const double sSec = startSec_;
     const double eSec = endSec_;
-    const std::wstring tmpW = origDir_.empty() ? (newStem + L".tmp_trim" + origExt_)
-                                               : (origDir_ + L"\\" + newStem + L".tmp_trim" + origExt_);
+    const std::wstring tmpW = origDir_.empty() ? (destStem + L".tmp_trim" + origExt_)
+                                               : (origDir_ + L"\\" + destStem + L".tmp_trim" + origExt_);
     const std::string srcUtf8 = ui::WideToUtf8(srcW);
     const std::string tmpUtf8 = ui::WideToUtf8(tmpW);
     auto onSaved = callbacks_.onSaved;
     auto onStatus = callbacks_.onStatus;
 
-    if (onStatus) onStatus(L"Trimming video (lossless stream copy)...");
+    if (onStatus) onStatus(saveAsCopy ? L"Saving trimmed copy (lossless)..." : L"Trimming video (lossless stream copy)...");
     Close();
 
     JoinTrimThread();
-    trimThread_ = std::thread([this, srcW, srcUtf8, tmpW, tmpUtf8, destW, renamed, sSec, eSec, onSaved, onStatus]() {
+    trimThread_ = std::thread([this, srcW, srcUtf8, tmpW, tmpUtf8, destW, renamed, saveAsCopy, sSec, eSec, onSaved, onStatus]() {
         std::string err;
         uint64_t bytes = 0;
         bool ok = LosslessTrimVideo(srcUtf8, tmpUtf8, sSec, eSec, err, bytes);
@@ -688,8 +721,8 @@ void TrimStudio::TriggerSave() {
             if (!MoveFileExW(tmpW.c_str(), destW.c_str(), MOVEFILE_REPLACE_EXISTING)) {
                 DeleteFileW(tmpW.c_str());
                 ok = false;
-                err = "Could not replace original file (it may be open in another app).";
-            } else if (renamed) {
+                err = "Could not write output file (it may be open in another app).";
+            } else if (!saveAsCopy && renamed) {
                 DeleteFileW(srcW.c_str());
             }
         } else {
@@ -700,7 +733,8 @@ void TrimStudio::TriggerSave() {
 
         if (ok && onSaved) {
             wchar_t msgBuf[256]{};
-            std::swprintf(msgBuf, 256, L"Saved trimmed video! (%.2f MB)",
+            std::swprintf(msgBuf, 256,
+                          saveAsCopy ? L"Saved trimmed copy! (%.2f MB)" : L"Saved trimmed video! (%.2f MB)",
                           static_cast<double>(bytes) / (1024.0 * 1024.0));
             onSaved(destW, msgBuf, true);
         } else if (!ok && onStatus) {
@@ -789,6 +823,7 @@ LRESULT CALLBACK TrimStudio::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 if (PtInRc(dx, dy, self->playBtnRc_)) hov = 1;
                 else if (PtInRc(dx, dy, self->muteBtnRc_)) hov = 6;
                 else if (PtInRc(dx, dy, self->delBtnRc_)) hov = 2;
+                else if (PtInRc(dx, dy, self->saveCopyBtnRc_)) hov = 7;
                 else if (PtInRc(dx, dy, self->saveBtnRc_)) hov = 3;
                 else if (PtInRc(dx, dy, self->cancelBtnRc_)) hov = 4;
                 else if (PtInRc(dx, dy, self->closeBtnRc_)) hov = 5;
@@ -849,6 +884,7 @@ LRESULT CALLBACK TrimStudio::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 if (PtInRc(dx, dy, self->playBtnRc_)) self->pressedBtn_ = 1;
                 else if (PtInRc(dx, dy, self->muteBtnRc_)) self->pressedBtn_ = 6;
                 else if (PtInRc(dx, dy, self->delBtnRc_)) self->pressedBtn_ = 2;
+                else if (PtInRc(dx, dy, self->saveCopyBtnRc_)) self->pressedBtn_ = 7;
                 else if (PtInRc(dx, dy, self->saveBtnRc_)) self->pressedBtn_ = 3;
                 else if (PtInRc(dx, dy, self->cancelBtnRc_)) self->pressedBtn_ = 4;
                 else if (PtInRc(dx, dy, self->closeBtnRc_)) self->pressedBtn_ = 5;
@@ -869,6 +905,7 @@ LRESULT CALLBACK TrimStudio::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 if (PtInRc(dx, dy, self->playBtnRc_)) hit = 1;
                 else if (PtInRc(dx, dy, self->muteBtnRc_)) hit = 6;
                 else if (PtInRc(dx, dy, self->delBtnRc_)) hit = 2;
+                else if (PtInRc(dx, dy, self->saveCopyBtnRc_)) hit = 7;
                 else if (PtInRc(dx, dy, self->saveBtnRc_)) hit = 3;
                 else if (PtInRc(dx, dy, self->cancelBtnRc_)) hit = 4;
                 else if (PtInRc(dx, dy, self->closeBtnRc_)) hit = 5;
@@ -878,7 +915,8 @@ LRESULT CALLBACK TrimStudio::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     if (hit == 1) self->TogglePlayback();
                     else if (hit == 6) self->ToggleMute();
                     else if (hit == 2) self->TriggerDelete();
-                    else if (hit == 3) self->TriggerSave();
+                    else if (hit == 7) self->TriggerSave(true);
+                    else if (hit == 3) self->TriggerSave(false);
                     else if (hit == 4 || hit == 5) self->Close();
                 }
             }
@@ -906,7 +944,7 @@ LRESULT CALLBACK TrimStudio::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     self->activeField_ = 0;
                     InvalidateRect(hwnd, nullptr, FALSE);
                 } else {
-                    self->TriggerSave();
+                    self->TriggerSave(false);
                 }
                 return 0;
             }
@@ -916,6 +954,12 @@ LRESULT CALLBACK TrimStudio::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             }
             if (wParam == 'M' && self->activeField_ == 0) {
                 self->ToggleMute();
+                return 0;
+            }
+            if ((wParam == VK_LEFT || wParam == VK_RIGHT) && self->activeField_ == 0) {
+                const bool shiftHeld = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                const double step = shiftHeld ? 0.1 : 0.033333;
+                self->StepPlayhead((wParam == VK_RIGHT) ? step : -step);
                 return 0;
             }
             if ((GetKeyState(VK_CONTROL) & 0x8000) && wParam == 'V' && self->activeField_ != 0) {

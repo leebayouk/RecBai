@@ -17,6 +17,7 @@
 #include "util/logger.h"
 #include "util/window_finder.h"
 
+#include <ShlObj.h>
 #include <commctrl.h>
 #include <shellapi.h>
 
@@ -30,6 +31,7 @@
 #include <cwchar>
 #include <cwctype>
 #include <deque>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -55,6 +57,7 @@ constexpr UINT_PTR kAnimTimerId = 3;
 
 constexpr int kHotkeyIdRecord = 1001;
 constexpr int kHotkeyIdPause = 1002;
+constexpr int kHotkeyIdMicMute = 1003;
 
 constexpr float kMinDipWidth = 840.0f;
 constexpr float kMinDipHeight = 584.0f;
@@ -79,8 +82,9 @@ enum class HitId {
     MicToggle, CleanMicModeBtn, MicBoostBtn, MicDevDrop, MicVolSlider,
     AutoStopDrop, CursorToggle, OverlayToggle, OverlayCornerBtn, PostPopupToggle,
     // Settings tab
-    SetHkRecBtn, SetHkPauseBtn, SetBrowseBtn, SetOpenDirBtn,
+    SetHkRecBtn, SetHkPauseBtn, SetHkMicBtn, SetBrowseBtn, SetOpenDirBtn,
     SetCursorToggle, SetBeepToggle, SetHideToggle, SetOverlayToggle, SetOverlayCornerBtn, SetPostPopupToggle, SetPreviewToggle,
+    SetSepTracksToggle, SetPttToggle,
     SetCheckUpdateBtn, SetWhatsNewBtn, SetAboutBtn,
     // Clips tab
     ClipsSearchBox, ClipsSortBtn, ClipsSelectAllBtn, ClipsBulkDeleteBtn, ClipsRefreshBtn, ClipsOpenDirBtn,
@@ -144,8 +148,8 @@ struct UiLayout {
     D2D1_RECT_F autoCardRc{}, autoStopDropRc{}, cursorToggleRc{}, overlayToggleRc{}, overlayCornerRc{}, postPopupToggleRc{};
 
     // Settings tab
-    D2D1_RECT_F setHotkeysCardRc{}, setHkRecRc{}, setHkPauseRc{}, setSavePathRc{}, setBrowseRc{}, setOpenDirRc{};
-    D2D1_RECT_F setPrefsCardRc{}, setCursorTogRc{}, setBeepTogRc{}, setHideTogRc{}, setOverlayTogRc{}, setOverlayCornerRc{}, setPostPopupTogRc{}, setPreviewTogRc{};
+    D2D1_RECT_F setHotkeysCardRc{}, setHkRecRc{}, setHkPauseRc{}, setHkMicRc{}, setSavePathRc{}, setBrowseRc{}, setOpenDirRc{};
+    D2D1_RECT_F setPrefsCardRc{}, setCursorTogRc{}, setBeepTogRc{}, setHideTogRc{}, setOverlayTogRc{}, setOverlayCornerRc{}, setPostPopupTogRc{}, setPreviewTogRc{}, setSepTracksTogRc{}, setPttTogRc{};
     D2D1_RECT_F setAboutCardRc{}, setCheckUpdRc{}, setWhatsNewRc{}, setAboutRc{};
 
     // Clips tab
@@ -242,6 +246,8 @@ struct UiState {
     float animTogPostPopup = 0.0f;
     float animTogBeep = 1.0f;
     float animTogHide = 0.0f;
+    float animTogSepTracks = 0.0f;
+    float animTogPtt = 0.0f;
 
     std::vector<AdapterInfo> gpus;
     size_t selectedGpuListIdx = 0;
@@ -258,12 +264,14 @@ struct UiState {
     std::vector<AudioDeviceInfo> micDevices;
     std::vector<ClipEntry> clips;
 
-    int listeningHotkey = 0;  // 0=none, 1=Rec Key, 2=Pause Key
+    int listeningHotkey = 0;  // 0=none, 1=Rec Key, 2=Pause Key, 3=Mic Mute/PTT Key
     bool recordHotkeyRegistered = false;
     bool pauseHotkeyRegistered = false;
+    bool micMuteHotkeyRegistered = false;
     HHOOK fallbackKeyHook = nullptr;
     bool recordFallbackDown = false;
     bool pauseFallbackDown = false;
+    bool micMuteFallbackDown = false;
 
     NOTIFYICONDATAW trayIcon{};
     HICON trayIconIdle = nullptr;
@@ -440,6 +448,8 @@ void SyncAnimationTargetsImmediate(UiState& st) {
     st.animTogPostPopup = st.settings.postRecordPopup ? 1.0f : 0.0f;
     st.animTogBeep = st.settings.audioCue ? 1.0f : 0.0f;
     st.animTogHide = st.settings.minimizeOnRecord ? 1.0f : 0.0f;
+    st.animTogSepTracks = st.settings.separateAudioTracks ? 1.0f : 0.0f;
+    st.animTogPtt = st.settings.pushToTalk ? 1.0f : 0.0f;
     st.animClipsScroll = static_cast<float>(st.clipsScrollOffset);
 }
 
@@ -468,6 +478,8 @@ void TickUiAnimation(UiState& st) {
     approach(st.animTogPostPopup, st.settings.postRecordPopup ? 1.0f : 0.0f, 0.28f);
     approach(st.animTogBeep, st.settings.audioCue ? 1.0f : 0.0f, 0.28f);
     approach(st.animTogHide, st.settings.minimizeOnRecord ? 1.0f : 0.0f, 0.28f);
+    approach(st.animTogSepTracks, st.settings.separateAudioTracks ? 1.0f : 0.0f, 0.28f);
+    approach(st.animTogPtt, st.settings.pushToTalk ? 1.0f : 0.0f, 0.28f);
     if (st.activeTab == 1) {
         approach(st.animClipsScroll, static_cast<float>(st.clipsScrollOffset), 0.30f);
     }
@@ -615,6 +627,95 @@ void UpdateStorageFreeText(UiState& st) {
     }
 }
 
+
+std::wstring GetThumbCacheDir() {
+    static const std::wstring dir = []() -> std::wstring {
+        PWSTR localApp = nullptr;
+        std::wstring base;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &localApp)) && localApp) {
+            base = std::wstring(localApp) + L"\\RecBai";
+            CoTaskMemFree(localApp);
+            CreateDirectoryW(base.c_str(), nullptr);
+            std::wstring thumbs = base + L"\\thumbs";
+            CreateDirectoryW(thumbs.c_str(), nullptr);
+            return thumbs;
+        }
+        return {};
+    }();
+    return dir;
+}
+
+std::wstring GetThumbCacheFilePath(const std::wstring& clipFullPath) {
+    const std::wstring dir = GetThumbCacheDir();
+    if (dir.empty()) return {};
+    uint64_t h = 14695981039346656037ULL;
+    for (wchar_t ch : clipFullPath) {
+        const wchar_t lc = static_cast<wchar_t>(std::towlower(ch));
+        h ^= static_cast<uint64_t>(lc);
+        h *= 1099511628211ULL;
+    }
+    wchar_t hex[32]{};
+    std::swprintf(hex, 32, L"%016llx.rbth", static_cast<unsigned long long>(h));
+    return dir + L"\\" + hex;
+}
+
+struct DiskThumbHeader {
+    uint32_t magic = 0x48544252u;  // "RBTH"
+    uint32_t version = 1u;
+    FILETIME writeTime{};
+    double durationSec = 0.0;
+    int32_t width = 0;
+    int32_t height = 0;
+};
+
+bool LoadClipThumbFromDisk(const std::wstring& clipFullPath, const FILETIME& expectedFt, CachedClipThumb& out) {
+    const std::wstring path = GetThumbCacheFilePath(clipFullPath);
+    if (path.empty()) return false;
+    std::ifstream in(path, std::ios::binary);
+    if (!in.is_open()) return false;
+    DiskThumbHeader hdr{};
+    in.read(reinterpret_cast<char*>(&hdr), sizeof(hdr));
+    if (!in.good() || hdr.magic != 0x48544252u || hdr.version != 1u ||
+        CompareFileTime(&hdr.writeTime, &expectedFt) != 0 ||
+        hdr.width <= 0 || hdr.width > 512 || hdr.height <= 0 || hdr.height > 512) {
+        return false;
+    }
+    const size_t bytes = static_cast<size_t>(hdr.width) * static_cast<size_t>(hdr.height) * 4u;
+    out.bgra.resize(bytes);
+    in.read(reinterpret_cast<char*>(out.bgra.data()), static_cast<std::streamsize>(bytes));
+    if (!in.good()) {
+        out.bgra.clear();
+        return false;
+    }
+    out.writeTime = hdr.writeTime;
+    out.durationSec = hdr.durationSec;
+    out.durationText = ui::FormatDurationBadge(hdr.durationSec);
+    out.width = hdr.width;
+    out.height = hdr.height;
+    return true;
+}
+
+void SaveClipThumbToDisk(const std::wstring& clipFullPath, const CachedClipThumb& cached) {
+    if (cached.bgra.empty() || cached.width <= 0 || cached.height <= 0) return;
+    const std::wstring path = GetThumbCacheFilePath(clipFullPath);
+    if (path.empty()) return;
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) return;
+    DiskThumbHeader hdr{};
+    hdr.writeTime = cached.writeTime;
+    hdr.durationSec = cached.durationSec;
+    hdr.width = cached.width;
+    hdr.height = cached.height;
+    out.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+    out.write(reinterpret_cast<const char*>(cached.bgra.data()),
+              static_cast<std::streamsize>(cached.bgra.size()));
+}
+
+void DeleteClipThumbFromDisk(const std::wstring& clipFullPath) {
+    const std::wstring path = GetThumbCacheFilePath(clipFullPath);
+    if (!path.empty()) DeleteFileW(path.c_str());
+}
+
 // ==================== ASYNC CLIP THUMBNAIL & DURATION WORKER ====================
 
 void StopClipThumbWorker(UiState& st) {
@@ -707,6 +808,7 @@ void DrainClipThumbResults(UiState& st) {
                 cached.width = res.width;
                 cached.height = res.height;
                 cached.bmp = clip.thumbBmp;
+                SaveClipThumbToDisk(clip.fullPath, cached);
                 st.clipThumbCache[clip.fullPath] = std::move(cached);
                 changed = true;
                 break;
@@ -769,6 +871,14 @@ void RefreshClipsList(UiState& st) {
         }
 
         auto cit = st.clipThumbCache.find(entry.fullPath);
+        if (cit == st.clipThumbCache.end() || CompareFileTime(&cit->second.writeTime, &entry.writeTime) != 0) {
+            CachedClipThumb diskCached{};
+            if (LoadClipThumbFromDisk(entry.fullPath, entry.writeTime, diskCached)) {
+                if (st.clipThumbCache.size() >= 96) st.clipThumbCache.erase(st.clipThumbCache.begin());
+                auto [insIt, _] = st.clipThumbCache.insert_or_assign(entry.fullPath, std::move(diskCached));
+                cit = insIt;
+            }
+        }
         if (cit != st.clipThumbCache.end() && CompareFileTime(&cit->second.writeTime, &entry.writeTime) == 0) {
             entry.durationSec = cit->second.durationSec;
             entry.durationText = cit->second.durationText;
@@ -848,6 +958,10 @@ LRESULT CALLBACK FallbackHotkeyProc(int nCode, WPARAM wParam, LPARAM lParam) {
                     checkBinding(st.pauseHotkeyRegistered, st.settings.hotkeyPauseMod, st.settings.hotkeyPause,
                                  st.pauseFallbackDown, kHotkeyIdPause);
                 }
+                if (!st.settings.pushToTalk) {
+                    checkBinding(st.micMuteHotkeyRegistered, st.settings.hotkeyMicMuteMod, st.settings.hotkeyMicMute,
+                                 st.micMuteFallbackDown, kHotkeyIdMicMute);
+                }
             }
         }
     }
@@ -862,14 +976,17 @@ void UnhookFallbackHotkeys(UiState& st) {
     if (gHotkeyHookState == &st) gHotkeyHookState = nullptr;
     st.recordFallbackDown = false;
     st.pauseFallbackDown = false;
+    st.micMuteFallbackDown = false;
 }
 
 bool RegisterConfiguredHotkeys(UiState& st) {
     UnregisterHotKey(st.hwnd, kHotkeyIdRecord);
     UnregisterHotKey(st.hwnd, kHotkeyIdPause);
+    UnregisterHotKey(st.hwnd, kHotkeyIdMicMute);
     UnhookFallbackHotkeys(st);
     st.recordHotkeyRegistered = false;
     st.pauseHotkeyRegistered = false;
+    st.micMuteHotkeyRegistered = false;
     if (st.listeningHotkey != 0) return true;
 
     auto tryRegister = [&](int id, UINT mod, UINT vk) -> bool {
@@ -883,8 +1000,14 @@ bool RegisterConfiguredHotkeys(UiState& st) {
     st.pauseHotkeyRegistered = hasDistinctPause
                                    ? tryRegister(kHotkeyIdPause, st.settings.hotkeyPauseMod, st.settings.hotkeyPause)
                                    : true;
+    const bool hasDistinctMic = !st.settings.pushToTalk &&
+        (st.settings.hotkeyMicMute != st.settings.hotkeyRecord || st.settings.hotkeyMicMuteMod != st.settings.hotkeyRecordMod) &&
+        (st.settings.hotkeyMicMute != st.settings.hotkeyPause || st.settings.hotkeyMicMuteMod != st.settings.hotkeyPauseMod);
+    st.micMuteHotkeyRegistered = hasDistinctMic
+                                     ? tryRegister(kHotkeyIdMicMute, st.settings.hotkeyMicMuteMod, st.settings.hotkeyMicMute)
+                                     : true;
 
-    if (!st.recordHotkeyRegistered || !st.pauseHotkeyRegistered) {
+    if (!st.recordHotkeyRegistered || !st.pauseHotkeyRegistered || !st.micMuteHotkeyRegistered) {
         gHotkeyHookState = &st;
         st.fallbackKeyHook = SetWindowsHookExW(WH_KEYBOARD_LL, FallbackHotkeyProc, GetModuleHandleW(nullptr), 0);
         if (!st.fallbackKeyHook) {
@@ -1687,6 +1810,8 @@ void ToggleRecording(UiState& st) {
 
     cfg.enableSystemAudio = (st.settings.audioQualityPreset > 0);
     cfg.enableMic = st.settings.enableMic;
+    cfg.separateAudioTracks = st.settings.separateAudioTracks;
+    cfg.startMicMuted = st.settings.enableMic && st.settings.pushToTalk;
     cfg.cleanMicMode = st.settings.cleanMicMode;
     cfg.micBoostDb = st.settings.micBoostDb;
     cfg.sysAudioDeviceId = st.settings.sysAudioDeviceId;
@@ -1731,7 +1856,8 @@ void ToggleRecording(UiState& st) {
         st.statusText = L"Recording in progress...";
         st.statusOverlay.ShowOrUpdate(st.settings.showOverlay, st.activeMonitorRect, st.dpi,
                                       st.renderer.Factory(), st.renderer.DWrite(),
-                                      st.settings.overlayCorner, L"REC 00:00", theme::kAccentRedHi, true);
+                                      st.settings.overlayCorner, L"REC 00:00", theme::kAccentRedHi, true,
+                                      cfg.startMicMuted);
         StartUiAnimation(st);
         RequestRepaint(st);
 
@@ -1745,6 +1871,23 @@ void ToggleRecording(UiState& st) {
     } else {
         RestartLivePreviewIfEnabled(st);
     }
+}
+
+void HandleMicMuteToggle(UiState& st) {
+    if (!st.engine.IsRecording() || !st.settings.enableMic || st.settings.pushToTalk) return;
+    const bool nextMuted = !st.engine.IsMicMuted();
+    st.engine.SetMicMuted(nextMuted);
+    ui::PlayCueBeepAsync(st.settings.audioCue, nextMuted ? 440 : 680, 45);
+    SetUiStatus(st, nextMuted ? L"Microphone muted." : L"Microphone live.");
+}
+
+bool IsPushToTalkHeld(const UiState& st) noexcept {
+    if ((GetAsyncKeyState(static_cast<int>(st.settings.hotkeyMicMute)) & 0x8000) == 0) return false;
+    const UINT m = st.settings.hotkeyMicMuteMod;
+    if ((m & MOD_CONTROL) && (GetAsyncKeyState(VK_CONTROL) & 0x8000) == 0) return false;
+    if ((m & MOD_ALT) && (GetAsyncKeyState(VK_MENU) & 0x8000) == 0) return false;
+    if ((m & MOD_SHIFT) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) == 0) return false;
+    return true;
 }
 
 void HandlePauseToggle(UiState& st) {
@@ -1996,34 +2139,37 @@ void ComputeLayout(UiState& st) {
         const float leftR = contentL + halfW;
         const float rightL = leftR + colGap;
 
-        L.setHotkeysCardRc = D2D1::RectF(contentL, contentT, leftR, contentT + 224.0f);
+        L.setHotkeysCardRc = D2D1::RectF(contentL, contentT, leftR, contentT + 258.0f);
         L.setAboutCardRc = D2D1::RectF(contentL, L.setHotkeysCardRc.bottom + 10.0f, leftR, contentB);
         L.setPrefsCardRc = D2D1::RectF(rightL, contentT, contentR, contentB);
 
         const float hL = L.setHotkeysCardRc.left + 16.0f;
         const float hR = L.setHotkeysCardRc.right - 16.0f;
-        L.setHkRecRc = D2D1::RectF(hR - 128.0f, L.setHotkeysCardRc.top + 38.0f, hR, L.setHotkeysCardRc.top + 66.0f);
-        L.setHkPauseRc = D2D1::RectF(hR - 128.0f, L.setHotkeysCardRc.top + 76.0f, hR, L.setHotkeysCardRc.top + 104.0f);
-        L.setSavePathRc = D2D1::RectF(hL, L.setHotkeysCardRc.top + 138.0f, hR, L.setHotkeysCardRc.top + 166.0f);
-        L.setBrowseRc = D2D1::RectF(hL, L.setHotkeysCardRc.top + 176.0f, hL + 116.0f, L.setHotkeysCardRc.top + 206.0f);
-        L.setOpenDirRc = D2D1::RectF(L.setBrowseRc.right + 8.0f, L.setHotkeysCardRc.top + 176.0f, L.setBrowseRc.right + 124.0f, L.setHotkeysCardRc.top + 206.0f);
+        L.setHkRecRc = D2D1::RectF(hR - 122.0f, L.setHotkeysCardRc.top + 34.0f, hR, L.setHotkeysCardRc.top + 60.0f);
+        L.setHkPauseRc = D2D1::RectF(hR - 122.0f, L.setHotkeysCardRc.top + 68.0f, hR, L.setHotkeysCardRc.top + 94.0f);
+        L.setHkMicRc = D2D1::RectF(hR - 122.0f, L.setHotkeysCardRc.top + 102.0f, hR, L.setHotkeysCardRc.top + 128.0f);
+        L.setSavePathRc = D2D1::RectF(hL, L.setHotkeysCardRc.top + 166.0f, hR, L.setHotkeysCardRc.top + 194.0f);
+        L.setBrowseRc = D2D1::RectF(hL, L.setHotkeysCardRc.top + 204.0f, hL + 116.0f, L.setHotkeysCardRc.top + 234.0f);
+        L.setOpenDirRc = D2D1::RectF(L.setBrowseRc.right + 8.0f, L.setHotkeysCardRc.top + 204.0f, L.setBrowseRc.right + 124.0f, L.setHotkeysCardRc.top + 234.0f);
 
         const float aL = L.setAboutCardRc.left + 16.0f;
-        const float aB = L.setAboutCardRc.bottom - 18.0f;
+        const float aB = L.setAboutCardRc.bottom - 16.0f;
         L.setCheckUpdRc = D2D1::RectF(aL, aB - 30.0f, aL + 124.0f, aB);
         L.setWhatsNewRc = D2D1::RectF(L.setCheckUpdRc.right + 8.0f, aB - 30.0f, L.setCheckUpdRc.right + 104.0f, aB);
         L.setAboutRc = D2D1::RectF(L.setWhatsNewRc.right + 8.0f, aB - 30.0f, std::min(L.setAboutCardRc.right - 16.0f, L.setWhatsNewRc.right + 86.0f), aB);
 
         const float pR = L.setPrefsCardRc.right - 16.0f;
-        float py = L.setPrefsCardRc.top + 44.0f;
-        const float step = std::min(46.0f, (contentH - 64.0f) / 6.0f);
-        L.setCursorTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 20.0f); py += step;
-        L.setBeepTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 20.0f); py += step;
-        L.setHideTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 20.0f); py += step;
-        L.setOverlayTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 20.0f);
-        L.setOverlayCornerRc = D2D1::RectF(L.setOverlayTogRc.left - 90.0f, py - 2.0f, L.setOverlayTogRc.left - 8.0f, py + 22.0f); py += step;
-        L.setPostPopupTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 20.0f); py += step;
-        L.setPreviewTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 20.0f);
+        float py = L.setPrefsCardRc.top + 40.0f;
+        const float step = std::min(44.0f, (contentH - 54.0f) / 8.0f);
+        L.setCursorTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
+        L.setBeepTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
+        L.setHideTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
+        L.setOverlayTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f);
+        L.setOverlayCornerRc = D2D1::RectF(L.setOverlayTogRc.left - 88.0f, py - 2.0f, L.setOverlayTogRc.left - 8.0f, py + 20.0f); py += step;
+        L.setPostPopupTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
+        L.setPreviewTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
+        L.setSepTracksTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
+        L.setPttTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f);
     }
 }
 
@@ -2078,6 +2224,7 @@ bool GetRectForHit(const UiState& st, HitId id, D2D1_RECT_F& outRc, float& outRa
         case HitId::ClipsOpenDirBtn: outRc = L.clipsOpenDirRc; return true;
         case HitId::SetHkRecBtn: outRc = L.setHkRecRc; return true;
         case HitId::SetHkPauseBtn: outRc = L.setHkPauseRc; return true;
+        case HitId::SetHkMicBtn: outRc = L.setHkMicRc; return true;
         case HitId::SetBrowseBtn: outRc = L.setBrowseRc; return true;
         case HitId::SetOpenDirBtn: outRc = L.setOpenDirRc; return true;
         case HitId::SetCursorToggle: outRc = L.setCursorTogRc; outRad = 10.0f; return true;
@@ -2087,6 +2234,8 @@ bool GetRectForHit(const UiState& st, HitId id, D2D1_RECT_F& outRc, float& outRa
         case HitId::SetOverlayCornerBtn: outRc = L.setOverlayCornerRc; outRad = 6.0f; return true;
         case HitId::SetPostPopupToggle: outRc = L.setPostPopupTogRc; outRad = 10.0f; return true;
         case HitId::SetPreviewToggle: outRc = L.setPreviewTogRc; outRad = 10.0f; return true;
+        case HitId::SetSepTracksToggle: outRc = L.setSepTracksTogRc; outRad = 9.0f; return true;
+        case HitId::SetPttToggle: outRc = L.setPttTogRc; outRad = 9.0f; return true;
         case HitId::SetCheckUpdateBtn: outRc = L.setCheckUpdRc; return true;
         case HitId::SetWhatsNewBtn: outRc = L.setWhatsNewRc; return true;
         case HitId::SetAboutBtn: outRc = L.setAboutRc; return true;
@@ -2174,6 +2323,7 @@ HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClip
     } else {
         if (PtInDipRect(x, y, L.setHkRecRc)) return HitId::SetHkRecBtn;
         if (PtInDipRect(x, y, L.setHkPauseRc)) return HitId::SetHkPauseBtn;
+        if (PtInDipRect(x, y, L.setHkMicRc)) return HitId::SetHkMicBtn;
         if (PtInDipRect(x, y, L.setBrowseRc) || PtInDipRect(x, y, L.setSavePathRc)) return HitId::SetBrowseBtn;
         if (PtInDipRect(x, y, L.setOpenDirRc)) return HitId::SetOpenDirBtn;
         if (PtInDipRect(x, y, L.setCursorTogRc)) return HitId::SetCursorToggle;
@@ -2183,6 +2333,8 @@ HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClip
         if (PtInDipRect(x, y, L.setOverlayCornerRc)) return HitId::SetOverlayCornerBtn;
         if (PtInDipRect(x, y, L.setPostPopupTogRc)) return HitId::SetPostPopupToggle;
         if (PtInDipRect(x, y, L.setPreviewTogRc)) return HitId::SetPreviewToggle;
+        if (PtInDipRect(x, y, L.setSepTracksTogRc)) return HitId::SetSepTracksToggle;
+        if (PtInDipRect(x, y, L.setPttTogRc)) return HitId::SetPttToggle;
         if (PtInDipRect(x, y, L.setCheckUpdRc)) return HitId::SetCheckUpdateBtn;
         if (PtInDipRect(x, y, L.setWhatsNewRc)) return HitId::SetWhatsNewBtn;
         if (PtInDipRect(x, y, L.setAboutRc)) return HitId::SetAboutBtn;
@@ -2252,9 +2404,10 @@ std::vector<HitId> GetFocusableOrder(const UiState& st) {
     } else {
         candidates = {
             HitId::NavRecord, HitId::NavClips, HitId::NavSettings,
-            HitId::SetHkRecBtn, HitId::SetHkPauseBtn, HitId::SetBrowseBtn, HitId::SetOpenDirBtn,
+            HitId::SetHkRecBtn, HitId::SetHkPauseBtn, HitId::SetHkMicBtn, HitId::SetBrowseBtn, HitId::SetOpenDirBtn,
             HitId::SetCursorToggle, HitId::SetBeepToggle, HitId::SetHideToggle,
             HitId::SetOverlayCornerBtn, HitId::SetOverlayToggle, HitId::SetPostPopupToggle, HitId::SetPreviewToggle,
+            HitId::SetSepTracksToggle, HitId::SetPttToggle,
             HitId::SetCheckUpdateBtn, HitId::SetWhatsNewBtn, HitId::SetAboutBtn
         };
     }
@@ -2676,12 +2829,16 @@ void PaintMainWindowD2d(UiState& st) {
 
         const std::wstring recK = (st.listeningHotkey == 1) ? L"Press key..." : FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord);
         const std::wstring pauK = (st.listeningHotkey == 2) ? L"Press key..." : FormatHotkey(st.settings.hotkeyPauseMod, st.settings.hotkeyPause);
-        R.DrawLabel(L"Start / Stop Hotkey", D2D1::RectF(hL, L.setHkRecRc.top, L.setHkRecRc.left - 8.0f, L.setHkRecRc.bottom), TextStyle::Body, theme::kText);
+        const std::wstring micK = (st.listeningHotkey == 3) ? L"Press key..." : FormatHotkey(st.settings.hotkeyMicMuteMod, st.settings.hotkeyMicMute);
+        R.DrawLabel(L"Start / Stop Hotkey", D2D1::RectF(hL, L.setHkRecRc.top, L.setHkRecRc.left - 8.0f, L.setHkRecRc.bottom), TextStyle::Small, theme::kText);
         R.DrawButton(L.setHkRecRc, 7.0f, recK, (st.listeningHotkey == 1) ? theme::kAccentPurple : (isHov(HitId::SetHkRecBtn) ? theme::kSurfaceHover : theme::kSurface),
                      (st.listeningHotkey == 1) ? theme::kAccentPurple : theme::kCardBorder, theme::kText, TextStyle::SmallBold, rec);
-        R.DrawLabel(L"Pause / Resume Hotkey", D2D1::RectF(hL, L.setHkPauseRc.top, L.setHkPauseRc.left - 8.0f, L.setHkPauseRc.bottom), TextStyle::Body, theme::kText);
+        R.DrawLabel(L"Pause / Resume Hotkey", D2D1::RectF(hL, L.setHkPauseRc.top, L.setHkPauseRc.left - 8.0f, L.setHkPauseRc.bottom), TextStyle::Small, theme::kText);
         R.DrawButton(L.setHkPauseRc, 7.0f, pauK, (st.listeningHotkey == 2) ? theme::kAccentPurple : (isHov(HitId::SetHkPauseBtn) ? theme::kSurfaceHover : theme::kSurface),
                      (st.listeningHotkey == 2) ? theme::kAccentPurple : theme::kCardBorder, theme::kText, TextStyle::SmallBold, rec);
+        R.DrawLabel(st.settings.pushToTalk ? L"Push-to-Talk Hotkey" : L"Mic Mute Hotkey", D2D1::RectF(hL, L.setHkMicRc.top, L.setHkMicRc.left - 8.0f, L.setHkMicRc.bottom), TextStyle::Small, theme::kText);
+        R.DrawButton(L.setHkMicRc, 7.0f, micK, (st.listeningHotkey == 3) ? theme::kAccentPurple : (isHov(HitId::SetHkMicBtn) ? theme::kSurfaceHover : theme::kSurface),
+                     (st.listeningHotkey == 3) ? theme::kAccentPurple : theme::kCardBorder, theme::kText, TextStyle::SmallBold, rec);
 
         R.DrawLabel(L"Output Save Folder", D2D1::RectF(hL, L.setSavePathRc.top - 20.0f, L.setHotkeysCardRc.right - 16.0f, L.setSavePathRc.top - 2.0f), TextStyle::Small, theme::kTextSec);
         R.DrawCard(L.setSavePathRc, 7.0f, theme::kWell, theme::kCardBorder);
@@ -2722,6 +2879,8 @@ void PaintMainWindowD2d(UiState& st) {
                      theme::kCardBorder, theme::kText, TextStyle::Caption, rec || !st.settings.showOverlay);
         drawPrefRow(L.setPostPopupTogRc, HitId::SetPostPopupToggle, L"Review & Trim After Recording", L"Open Direct2D Trim Studio when you switch back after stopping", st.animTogPostPopup);
         drawPrefRow(L.setPreviewTogRc, HitId::SetPreviewToggle, L"Live Confidence Preview", L"15 FPS multi-monitor / cross-GPU preview (auto-pauses on record)", st.animTogPreview);
+        drawPrefRow(L.setSepTracksTogRc, HitId::SetSepTracksToggle, L"Separate Audio Tracks", L"Save Mixed (Track 1) + Game (Track 2) + Mic (Track 3) in MP4/MKV", st.animTogSepTracks);
+        drawPrefRow(L.setPttTogRc, HitId::SetPttToggle, L"Push-to-Talk Mic Mode", L"Keep mic muted during recording until Mic Hotkey is held down", st.animTogPtt);
     }
 
     // Keyboard focus ring
@@ -2964,6 +3123,7 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
                 if (st.lastSavedPath == clipPath) st.lastSavedPath.clear();
                 st.selectedClips.erase(clipPath);
                 st.clipThumbCache.erase(clipPath);
+                DeleteClipThumbFromDisk(clipPath);
                 RefreshClipsList(st);
                 UpdateStorageFreeText(st);
                 SetUiStatus(st, L"Clip deleted.");
@@ -3160,10 +3320,26 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             StartUiAnimation(st);
             RequestRepaint(st);
             return;
-        case HitId::SetHkRecBtn:
-        case HitId::SetHkPauseBtn: {
+        case HitId::SetSepTracksToggle:
             if (rec) return;
-            const int target = (id == HitId::SetHkRecBtn) ? 1 : 2;
+            st.settings.separateAudioTracks = !st.settings.separateAudioTracks;
+            SaveAppSettings(st.settings);
+            StartUiAnimation(st);
+            SetUiStatus(st, st.settings.separateAudioTracks ? L"Separate Game & Mic tracks enabled." : L"Single mixed audio track enabled.");
+            return;
+        case HitId::SetPttToggle:
+            if (rec) return;
+            st.settings.pushToTalk = !st.settings.pushToTalk;
+            SaveAppSettings(st.settings);
+            RegisterConfiguredHotkeys(st);
+            StartUiAnimation(st);
+            SetUiStatus(st, st.settings.pushToTalk ? L"Push-to-Talk enabled (hold Mic Hotkey to speak)." : L"Mic Hotkey set to Toggle Mute.");
+            return;
+        case HitId::SetHkRecBtn:
+        case HitId::SetHkPauseBtn:
+        case HitId::SetHkMicBtn: {
+            if (rec) return;
+            const int target = (id == HitId::SetHkRecBtn) ? 1 : (id == HitId::SetHkPauseBtn ? 2 : 3);
             st.listeningHotkey = (st.listeningHotkey == target) ? 0 : target;
             RegisterConfiguredHotkeys(st);
             SetUiStatus(st, st.listeningHotkey != 0
@@ -3206,6 +3382,7 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
                     if (st.lastSavedPath == p) st.lastSavedPath.clear();
                     st.selectedClips.erase(p);
                     st.clipThumbCache.erase(p);
+                    DeleteClipThumbFromDisk(p);
                     ++deleted;
                 } else {
                     ++failed;
@@ -3612,6 +3789,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             const int hkId = static_cast<int>(wParam);
             if (hkId == kHotkeyIdRecord) ToggleRecording(*st);
             else if (hkId == kHotkeyIdPause) HandlePauseToggle(*st);
+            else if (hkId == kHotkeyIdMicMute) HandleMicMuteToggle(*st);
             return 0;
         }
         case kWmUpdateStatus: {
@@ -3676,24 +3854,28 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 return 0;
             }
             if (wParam == kStatsTimerId) {
+                if (st->engine.IsRecording() && st->settings.enableMic && st->settings.pushToTalk) {
+                    st->engine.SetMicMuted(!IsPushToTalkHeld(*st));
+                }
                 const auto stats = st->engine.GetStats();
                 if (stats.recording) {
                     const int totalSec = static_cast<int>(stats.elapsedSec);
                     const int hrs = totalSec / 3600;
                     const int mins = (totalSec % 3600) / 60;
                     const int secs = totalSec % 60;
+                    const bool showMicMuteBadge = st->settings.enableMic && stats.micMuted;
 
                     wchar_t ovBuf[32]{};
                     if (stats.paused) {
                         st->statusOverlay.ShowOrUpdate(st->settings.showOverlay, st->activeMonitorRect, st->dpi,
                                                        st->renderer.Factory(), st->renderer.DWrite(),
-                                                       st->settings.overlayCorner, L"PAUSED", theme::kAccentAmber, false);
+                                                       st->settings.overlayCorner, L"PAUSED", theme::kAccentAmber, false, showMicMuteBadge);
                     } else {
                         if (hrs > 0) std::swprintf(ovBuf, 32, L"REC %d:%02d:%02d", hrs, mins, secs);
                         else std::swprintf(ovBuf, 32, L"REC %02d:%02d", mins, secs);
                         st->statusOverlay.ShowOrUpdate(st->settings.showOverlay, st->activeMonitorRect, st->dpi,
                                                        st->renderer.Factory(), st->renderer.DWrite(),
-                                                       st->settings.overlayCorner, ovBuf, theme::kAccentRedHi, true);
+                                                       st->settings.overlayCorner, ovBuf, theme::kAccentRedHi, true, showMicMuteBadge);
                     }
 
                     if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
@@ -3703,8 +3885,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                         st->timerText = timerBuf;
 
                         wchar_t telBuf[128]{};
-                        std::swprintf(telBuf, 128, L"%.1f FPS  \u2022  %.2f MB  \u2022  Drops %llu",
+                        std::swprintf(telBuf, 128, L"%.1f FPS  \u2022  %.1f Mbps  \u2022  %.2f MB  \u2022  Drops %llu",
                                       stats.avgFps,
+                                      stats.bitrateMbps,
                                       static_cast<double>(stats.bytesWritten) / (1024.0 * 1024.0),
                                       static_cast<unsigned long long>(stats.videoDrops));
                         st->telemetryText = telBuf;
@@ -3818,6 +4001,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 st->trimStudio.Shutdown();
                 UnregisterHotKey(hwnd, kHotkeyIdRecord);
                 UnregisterHotKey(hwnd, kHotkeyIdPause);
+                UnregisterHotKey(hwnd, kHotkeyIdMicMute);
                 UnhookFallbackHotkeys(*st);
                 RemoveTrayIcon(*st);
                 st->engine.Stop();
@@ -3911,9 +4095,12 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow, bool startMinimized) {
                 if (state.listeningHotkey == 1) {
                     state.settings.hotkeyRecord = vk;
                     state.settings.hotkeyRecordMod = mod;
-                } else {
+                } else if (state.listeningHotkey == 2) {
                     state.settings.hotkeyPause = vk;
                     state.settings.hotkeyPauseMod = mod;
+                } else {
+                    state.settings.hotkeyMicMute = vk;
+                    state.settings.hotkeyMicMuteMod = mod;
                 }
                 state.listeningHotkey = 0;
                 SaveAppSettings(state.settings);

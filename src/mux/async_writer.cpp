@@ -256,7 +256,8 @@ struct AudioTrackState {
 }  // namespace
 
 AsyncWriter::AsyncWriter()
-    : videoQueue_(512), audioQueue_(1024), freeVideoBufs_(64), freeAudioBufs_(128) {}
+    : videoQueue_(512), audioQueue_(1024), gameAudioQueue_(1024), micAudioQueue_(1024),
+      freeVideoBufs_(64), freeAudioBufs_(128) {}
 
 AsyncWriter::~AsyncWriter() {
     Stop();
@@ -327,11 +328,20 @@ bool AsyncWriter::Start(const WriterConfig& config) {
         videoStream->codecpar->color_range = AVCOL_RANGE_MPEG;
 
         AudioTrackState audioTrack{};
+        AudioTrackState gameTrack{};
+        AudioTrackState micTrack{};
         if (config_.enableAudio && config_.audio.sampleRate > 0) {
-            audioTrack.Init(fmtCtx, config_.outputPath, config_.audio, config_.audioBitrateKbps, "Audio");
+            audioTrack.Init(fmtCtx, config_.outputPath, config_.audio, config_.audioBitrateKbps,
+                            config_.enableSeparateTracks ? "Mixed Audio" : "Audio");
+            if (config_.enableSeparateTracks && config_.micAudio.sampleRate > 0) {
+                gameTrack.Init(fmtCtx, config_.outputPath, config_.audio, config_.audioBitrateKbps, "Game Audio");
+                micTrack.Init(fmtCtx, config_.outputPath, config_.micAudio, config_.audioBitrateKbps, "Microphone");
+            }
         }
 
         auto cleanup = [&]() {
+            micTrack.Cleanup();
+            gameTrack.Cleanup();
             audioTrack.Cleanup();
             if (fmtCtx) {
                 if (!(fmtCtx->oformat->flags & AVFMT_NOFILE) && fmtCtx->pb) {
@@ -471,7 +481,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
         bool fatalMuxError = false;
         while (!fatalMuxError &&
                (running_.load(std::memory_order_acquire) || !videoQueue_.Empty() ||
-                (headerWritten && !audioQueue_.Empty()))) {
+                (headerWritten && (!audioQueue_.Empty() || !gameAudioQueue_.Empty() || !micAudioQueue_.Empty())))) {
             bool didWork = false;
 
             EncodedPacket pkt{};
@@ -499,19 +509,29 @@ bool AsyncWriter::Start(const WriterConfig& config) {
                     }
                     didWork = true;
                 }
+                while (gameAudioQueue_.TryPop(chunk)) {
+                    gameTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_);
+                    didWork = true;
+                }
+                while (micAudioQueue_.TryPop(chunk)) {
+                    micTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_);
+                    didWork = true;
+                }
             }
 
             if (!didWork && running_.load(std::memory_order_acquire)) {
                 std::unique_lock<std::mutex> lock(wakeMutex_);
                 wakeCv_.wait_for(lock, std::chrono::milliseconds(10), [this, headerWritten]() {
                     return !running_.load(std::memory_order_acquire) || !videoQueue_.Empty() ||
-                           (headerWritten && !audioQueue_.Empty());
+                           (headerWritten && (!audioQueue_.Empty() || !gameAudioQueue_.Empty() || !micAudioQueue_.Empty()));
                 });
             }
         }
 
         if (headerWritten) {
             audioTrack.Flush(fmtCtx, avPkt, bytesWritten_);
+            gameTrack.Flush(fmtCtx, avPkt, bytesWritten_);
+            micTrack.Flush(fmtCtx, avPkt, bytesWritten_);
             av_write_trailer(fmtCtx);
         }
 
@@ -596,6 +616,22 @@ bool AsyncWriter::PushVideo(EncodedPacket&& packet) {
 
 bool AsyncWriter::PushAudio(AudioChunk&& chunk) {
     if (!audioQueue_.TryPush(std::move(chunk))) {
+        return false;
+    }
+    wakeCv_.notify_one();
+    return true;
+}
+
+bool AsyncWriter::PushGameAudio(AudioChunk&& chunk) {
+    if (!gameAudioQueue_.TryPush(std::move(chunk))) {
+        return false;
+    }
+    wakeCv_.notify_one();
+    return true;
+}
+
+bool AsyncWriter::PushMicAudio(AudioChunk&& chunk) {
+    if (!micAudioQueue_.TryPush(std::move(chunk))) {
         return false;
     }
     wakeCv_.notify_one();

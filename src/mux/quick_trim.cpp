@@ -4,6 +4,8 @@
 #ifdef _WIN32
 #include <Windows.h>
 #include <audioclient.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
 #include <mmdeviceapi.h>
 #include <mmreg.h>
 #include <wrl/client.h>
@@ -205,6 +207,241 @@ bool ConvertFrameToBgraScaled(const AVFrame* f,
     }
     return true;
 }
+
+#ifdef _WIN32
+// Lightweight D3D11 GPU YUV420P / NV12 -> scaled BGRA preview converter with automatic CPU fallback.
+struct GpuPreviewScaler {
+    Microsoft::WRL::ComPtr<ID3D11Device> dev;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx;
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> vs;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> psYuv420;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> psNv12;
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> samp;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> cb;
+
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> texY, texU, texV, texUV;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srvY, srvU, srvV, srvUV;
+    int srcW = 0, srcH = 0;
+    bool srcIsNv12 = false;
+
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> rtTex, stageTex;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;
+    int dstW = 0, dstH = 0;
+
+    bool initAttempted = false;
+    bool ready = false;
+
+    struct alignas(16) YuvCb {
+        float fullRange;
+        float pad[3];
+    };
+
+    bool EnsureInit() {
+        if (initAttempted) return ready;
+        initAttempted = true;
+
+        constexpr D3D_FEATURE_LEVEL fls[] = {D3D_FEATURE_LEVEL_11_0};
+        D3D_FEATURE_LEVEL outFl = D3D_FEATURE_LEVEL_11_0;
+        if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                     D3D11_CREATE_DEVICE_SINGLETHREADED,
+                                     fls, 1, D3D11_SDK_VERSION, &dev, &outFl, &ctx)) || !dev || !ctx) {
+            return false;
+        }
+
+        static constexpr char kHlsl[] = R"(
+cbuffer YuvCB : register(b0) { float fullRange; float3 pad; };
+struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+VSOut VSMain(uint id : SV_VertexID) {
+    VSOut o;
+    float2 uv = float2((id & 1u) ? 1.0 : 0.0, (id & 2u) ? 1.0 : 0.0);
+    o.pos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    o.uv = uv;
+    return o;
+}
+Texture2D texY : register(t0);
+Texture2D texU : register(t1);
+Texture2D texV : register(t2);
+SamplerState linSamp : register(s0);
+float4 YuvToRgba(float y, float u, float v) {
+    float d = u - 0.50196078;
+    float e = v - 0.50196078;
+    float3 rgb;
+    if (fullRange > 0.5) {
+        rgb = float3(y + 1.5748 * e, y - 0.1873 * d - 0.4681 * e, y + 1.8556 * d);
+    } else {
+        float c = max(0.0, (y - 0.0627451) * 1.16438356);
+        rgb = float3(c + 1.79274 * e, c - 0.21325 * d - 0.53291 * e, c + 2.11240 * d);
+    }
+    return float4(saturate(rgb), 1.0);
+}
+float4 PSYuv420(VSOut i) : SV_Target {
+    return YuvToRgba(texY.SampleLevel(linSamp, i.uv, 0).r,
+                     texU.SampleLevel(linSamp, i.uv, 0).r,
+                     texV.SampleLevel(linSamp, i.uv, 0).r);
+}
+float4 PSNv12(VSOut i) : SV_Target {
+    float2 uv = texU.SampleLevel(linSamp, i.uv, 0).rg;
+    return YuvToRgba(texY.SampleLevel(linSamp, i.uv, 0).r, uv.x, uv.y);
+}
+)";
+        Microsoft::WRL::ComPtr<ID3DBlob> vsB, ps420B, psNv12B;
+        if (FAILED(D3DCompile(kHlsl, std::strlen(kHlsl), nullptr, nullptr, nullptr, "VSMain", "vs_4_0", 0, 0, &vsB, nullptr)) ||
+            FAILED(D3DCompile(kHlsl, std::strlen(kHlsl), nullptr, nullptr, nullptr, "PSYuv420", "ps_4_0", 0, 0, &ps420B, nullptr)) ||
+            FAILED(D3DCompile(kHlsl, std::strlen(kHlsl), nullptr, nullptr, nullptr, "PSNv12", "ps_4_0", 0, 0, &psNv12B, nullptr))) {
+            return false;
+        }
+        if (FAILED(dev->CreateVertexShader(vsB->GetBufferPointer(), vsB->GetBufferSize(), nullptr, &vs)) ||
+            FAILED(dev->CreatePixelShader(ps420B->GetBufferPointer(), ps420B->GetBufferSize(), nullptr, &psYuv420)) ||
+            FAILED(dev->CreatePixelShader(psNv12B->GetBufferPointer(), psNv12B->GetBufferSize(), nullptr, &psNv12))) {
+            return false;
+        }
+
+        D3D11_SAMPLER_DESC sd{};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        if (FAILED(dev->CreateSamplerState(&sd, &samp))) return false;
+
+        D3D11_BUFFER_DESC cbd{};
+        cbd.ByteWidth = sizeof(YuvCb);
+        cbd.Usage = D3D11_USAGE_DEFAULT;
+        cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        if (FAILED(dev->CreateBuffer(&cbd, nullptr, &cb))) return false;
+
+        ready = true;
+        return true;
+    }
+
+    bool Convert(const AVFrame* f, int maxW, int maxH, std::vector<uint8_t>& outBgra, int& outW, int& outH) {
+        if (!f || f->width < 2 || f->height < 2 || maxW <= 0 || maxH <= 0) return false;
+        const int fmt = f->format;
+        const bool isYuv420 = (fmt == AV_PIX_FMT_YUV420P || fmt == AV_PIX_FMT_YUVJ420P);
+        const bool isNv12 = (fmt == AV_PIX_FMT_NV12);
+        if (!isYuv420 && !isNv12) return false;
+        if (f->linesize[0] < f->width || f->linesize[1] <= 0 || (isYuv420 && f->linesize[2] <= 0)) return false;
+        if (!EnsureInit()) return false;
+
+        const double scale = std::min(1.0, std::min(static_cast<double>(maxW) / f->width, static_cast<double>(maxH) / f->height));
+        const int tw = std::max(2, static_cast<int>(std::lround(f->width * scale)));
+        const int th = std::max(2, static_cast<int>(std::lround(f->height * scale)));
+        const int cw = std::max(1, (f->width + 1) / 2);
+        const int ch = std::max(1, (f->height + 1) / 2);
+
+        if (srcW != f->width || srcH != f->height || srcIsNv12 != isNv12) {
+            texY.Reset(); srvY.Reset(); texU.Reset(); srvU.Reset();
+            texV.Reset(); srvV.Reset(); texUV.Reset(); srvUV.Reset();
+            auto mkDynTex = [&](int w, int h, DXGI_FORMAT df,
+                                Microsoft::WRL::ComPtr<ID3D11Texture2D>& t,
+                                Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>& s) -> bool {
+                D3D11_TEXTURE2D_DESC td{};
+                td.Width = static_cast<UINT>(w);
+                td.Height = static_cast<UINT>(h);
+                td.MipLevels = 1;
+                td.ArraySize = 1;
+                td.Format = df;
+                td.SampleDesc.Count = 1;
+                td.Usage = D3D11_USAGE_DYNAMIC;
+                td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+                return SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &t)) &&
+                       SUCCEEDED(dev->CreateShaderResourceView(t.Get(), nullptr, &s));
+            };
+            if (!mkDynTex(f->width, f->height, DXGI_FORMAT_R8_UNORM, texY, srvY)) return false;
+            if (isNv12) {
+                if (!mkDynTex(cw, ch, DXGI_FORMAT_R8G8_UNORM, texUV, srvUV)) return false;
+            } else {
+                if (!mkDynTex(cw, ch, DXGI_FORMAT_R8_UNORM, texU, srvU) ||
+                    !mkDynTex(cw, ch, DXGI_FORMAT_R8_UNORM, texV, srvV)) return false;
+            }
+            srcW = f->width; srcH = f->height; srcIsNv12 = isNv12;
+        }
+
+        if (dstW != tw || dstH != th || !rtTex || !stageTex || !rtv) {
+            rtTex.Reset(); stageTex.Reset(); rtv.Reset();
+            D3D11_TEXTURE2D_DESC rd{};
+            rd.Width = static_cast<UINT>(tw);
+            rd.Height = static_cast<UINT>(th);
+            rd.MipLevels = 1; rd.ArraySize = 1;
+            rd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            rd.SampleDesc.Count = 1;
+            rd.Usage = D3D11_USAGE_DEFAULT;
+            rd.BindFlags = D3D11_BIND_RENDER_TARGET;
+            if (FAILED(dev->CreateTexture2D(&rd, nullptr, &rtTex)) ||
+                FAILED(dev->CreateRenderTargetView(rtTex.Get(), nullptr, &rtv))) return false;
+            rd.Usage = D3D11_USAGE_STAGING;
+            rd.BindFlags = 0;
+            rd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            if (FAILED(dev->CreateTexture2D(&rd, nullptr, &stageTex))) return false;
+            dstW = tw; dstH = th;
+        }
+
+        auto uploadPlane = [&](ID3D11Texture2D* tex, const uint8_t* src, int srcPitch, int rowBytes, int rows) -> bool {
+            D3D11_MAPPED_SUBRESOURCE m{};
+            if (FAILED(ctx->Map(tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
+            auto* dst = static_cast<uint8_t*>(m.pData);
+            for (int y = 0; y < rows; ++y) {
+                std::memcpy(dst + static_cast<size_t>(y) * m.RowPitch,
+                            src + static_cast<ptrdiff_t>(y) * srcPitch,
+                            static_cast<size_t>(rowBytes));
+            }
+            ctx->Unmap(tex, 0);
+            return true;
+        };
+
+        if (!uploadPlane(texY.Get(), f->data[0], f->linesize[0], f->width, f->height)) return false;
+        if (isNv12) {
+            if (!uploadPlane(texUV.Get(), f->data[1], f->linesize[1], cw * 2, ch)) return false;
+        } else {
+            if (!uploadPlane(texU.Get(), f->data[1], f->linesize[1], cw, ch) ||
+                !uploadPlane(texV.Get(), f->data[2], f->linesize[2], cw, ch)) return false;
+        }
+
+        YuvCb cbData{};
+        cbData.fullRange = (fmt == AV_PIX_FMT_YUVJ420P || f->color_range == AVCOL_RANGE_JPEG) ? 1.0f : 0.0f;
+        ctx->UpdateSubresource(cb.Get(), 0, nullptr, &cbData, 0, 0);
+
+        ID3D11RenderTargetView* rtvPtr = rtv.Get();
+        ctx->OMSetRenderTargets(1, &rtvPtr, nullptr);
+        ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+        ctx->OMSetDepthStencilState(nullptr, 0);
+        ctx->RSSetState(nullptr);
+        D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(tw), static_cast<float>(th), 0.0f, 1.0f};
+        ctx->RSSetViewports(1, &vp);
+        ctx->IASetInputLayout(nullptr);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        ctx->VSSetShader(vs.Get(), nullptr, 0);
+        ctx->PSSetShader(isNv12 ? psNv12.Get() : psYuv420.Get(), nullptr, 0);
+        ID3D11Buffer* cbPtr = cb.Get();
+        ID3D11SamplerState* smpPtr = samp.Get();
+        ID3D11ShaderResourceView* srvs[3] = {
+            srvY.Get(), isNv12 ? srvUV.Get() : srvU.Get(), isNv12 ? nullptr : srvV.Get()
+        };
+        ctx->PSSetConstantBuffers(0, 1, &cbPtr);
+        ctx->PSSetSamplers(0, 1, &smpPtr);
+        ctx->PSSetShaderResources(0, 3, srvs);
+        ctx->Draw(4, 0);
+
+        ID3D11ShaderResourceView* nullSrvs[3] = {nullptr, nullptr, nullptr};
+        ID3D11RenderTargetView* nullRtv = nullptr;
+        ctx->PSSetShaderResources(0, 3, nullSrvs);
+        ctx->OMSetRenderTargets(1, &nullRtv, nullptr);
+
+        ctx->CopyResource(stageTex.Get(), rtTex.Get());
+        D3D11_MAPPED_SUBRESOURCE rm{};
+        if (FAILED(ctx->Map(stageTex.Get(), 0, D3D11_MAP_READ, 0, &rm))) return false;
+        outW = tw; outH = th;
+        outBgra.resize(static_cast<size_t>(tw) * static_cast<size_t>(th) * 4u);
+        const auto* srcP = static_cast<const uint8_t*>(rm.pData);
+        const size_t rowB = static_cast<size_t>(tw) * 4u;
+        for (int y = 0; y < th; ++y) {
+            std::memcpy(outBgra.data() + static_cast<size_t>(y) * rowB,
+                        srcP + static_cast<size_t>(y) * rm.RowPitch, rowB);
+        }
+        ctx->Unmap(stageTex.Get(), 0);
+        return true;
+    }
+};
+#endif
+
 #endif
 
 }  // namespace
@@ -500,6 +737,12 @@ void VideoFramePreviewer::Close() {
         avformat_close_input(&fc);
         fmtCtx_ = nullptr;
     }
+#ifdef _WIN32
+    if (gpuScaler_) {
+        delete static_cast<GpuPreviewScaler*>(gpuScaler_);
+        gpuScaler_ = nullptr;
+    }
+#endif
 #endif
     videoStreamIdx_ = -1;
 }
@@ -617,6 +860,10 @@ bool VideoFramePreviewer::SeekAndDecode(double targetSec,
             const double frameSec = (ts != AV_NOPTS_VALUE) ? (static_cast<double>(ts) * av_q2d(st->time_base)) : targetSec;
             outFrameSec = frameSec;
             if (frameSec >= targetSec - 0.02 || decodedCount >= kMaxDecodeSteps) {
+                #ifdef _WIN32
+                if (!gpuScaler_) gpuScaler_ = new GpuPreviewScaler();
+                if (static_cast<GpuPreviewScaler*>(gpuScaler_)->Convert(f, maxW, maxH, outBgra, outW, outH)) return true;
+#endif
                 return ConvertFrameToBgraScaled(f, maxW, maxH, outBgra, outW, outH);
             }
         }
@@ -629,7 +876,11 @@ bool VideoFramePreviewer::SeekAndDecode(double targetSec,
         if (ts != AV_NOPTS_VALUE) outFrameSec = static_cast<double>(ts) * av_q2d(st->time_base);
     }
     if (gotAnyFrame) {
-        return ConvertFrameToBgraScaled(f, maxW, maxH, outBgra, outW, outH);
+        #ifdef _WIN32
+                if (!gpuScaler_) gpuScaler_ = new GpuPreviewScaler();
+                if (static_cast<GpuPreviewScaler*>(gpuScaler_)->Convert(f, maxW, maxH, outBgra, outW, outH)) return true;
+#endif
+                return ConvertFrameToBgraScaled(f, maxW, maxH, outBgra, outW, outH);
     }
     return false;
 #else
@@ -662,7 +913,11 @@ bool VideoFramePreviewer::DecodeNextFrame(double minTargetSec,
         const double frameSec = (ts != AV_NOPTS_VALUE) ? (static_cast<double>(ts) * tb) : minTargetSec;
         outFrameSec = frameSec;
         if (frameSec >= minTargetSec - 0.008) {
-            return ConvertFrameToBgraScaled(f, maxW, maxH, outBgra, outW, outH);
+            #ifdef _WIN32
+                if (!gpuScaler_) gpuScaler_ = new GpuPreviewScaler();
+                if (static_cast<GpuPreviewScaler*>(gpuScaler_)->Convert(f, maxW, maxH, outBgra, outW, outH)) return true;
+#endif
+                return ConvertFrameToBgraScaled(f, maxW, maxH, outBgra, outW, outH);
         }
     }
 
@@ -684,6 +939,10 @@ bool VideoFramePreviewer::DecodeNextFrame(double minTargetSec,
             const double frameSec = (ts != AV_NOPTS_VALUE) ? (static_cast<double>(ts) * tb) : minTargetSec;
             outFrameSec = frameSec;
             if (frameSec >= minTargetSec - 0.008 || steps >= kMaxSeqSteps) {
+                #ifdef _WIN32
+                if (!gpuScaler_) gpuScaler_ = new GpuPreviewScaler();
+                if (static_cast<GpuPreviewScaler*>(gpuScaler_)->Convert(f, maxW, maxH, outBgra, outW, outH)) return true;
+#endif
                 return ConvertFrameToBgraScaled(f, maxW, maxH, outBgra, outW, outH);
             }
         }
@@ -864,6 +1123,7 @@ void ClipAudioPlayer::Stop() {
     if (worker_.joinable()) {
         worker_.join();
     }
+    playbackSec_.store(-1.0, std::memory_order_release);
 }
 
 void ClipAudioPlayer::Start(const std::string& inputPath, double startSec, double endSec, bool muted) {
@@ -873,6 +1133,7 @@ void ClipAudioPlayer::Start(const std::string& inputPath, double startSec, doubl
         worker_.join();
     }
     muted_.store(muted, std::memory_order_relaxed);
+    playbackSec_.store(-1.0, std::memory_order_release);
     stopFlag_.store(false, std::memory_order_release);
 #if defined(_WIN32) && defined(FR_ENABLE_FFMPEG)
     if (inputPath.empty() || endSec <= startSec + 0.05) return;
@@ -894,9 +1155,12 @@ void ClipAudioPlayer::Start(const std::string& inputPath, double startSec, doubl
         Microsoft::WRL::ComPtr<IMMDevice> dev;
         Microsoft::WRL::ComPtr<IAudioClient> client;
         Microsoft::WRL::ComPtr<IAudioRenderClient> render;
+        Microsoft::WRL::ComPtr<IAudioClock> audioClock;
 
         auto cleanup = [&]() {
+            playbackSec_.store(-1.0, std::memory_order_release);
             if (client) client->Stop();
+            audioClock.Reset();
             render.Reset();
             client.Reset();
             dev.Reset();
@@ -963,10 +1227,17 @@ void ClipAudioPlayer::Start(const std::string& inputPath, double startSec, doubl
             cleanup();
             return;
         }
+        UINT64 clockFreq = 0;
+        if (SUCCEEDED(client->GetService(IID_PPV_ARGS(&audioClock))) && audioClock) {
+            if (FAILED(audioClock->GetFrequency(&clockFreq)) || clockFreq == 0) {
+                audioClock.Reset();
+            }
+        }
         if (FAILED(client->Start())) {
             cleanup();
             return;
         }
+        playbackSec_.store(startSec, std::memory_order_release);
 
         const uint32_t outRate = std::max<uint32_t>(8000u, mixFmt->nSamplesPerSec);
         const uint16_t outCh = std::max<uint16_t>(1u, mixFmt->nChannels);
@@ -1046,6 +1317,13 @@ void ClipAudioPlayer::Start(const std::string& inputPath, double startSec, doubl
 
             uint32_t written = 0;
             while (written < dstFrames && !stopFlag_.load(std::memory_order_acquire)) {
+                if (audioClock && clockFreq > 0) {
+                    UINT64 pos = 0;
+                    if (SUCCEEDED(audioClock->GetPosition(&pos, nullptr))) {
+                        playbackSec_.store(startSec + static_cast<double>(pos) / static_cast<double>(clockFreq),
+                                           std::memory_order_release);
+                    }
+                }
                 UINT32 padding = 0;
                 if (FAILED(client->GetCurrentPadding(&padding))) break;
                 const UINT32 avail = (bufFrames > padding) ? (bufFrames - padding) : 0u;

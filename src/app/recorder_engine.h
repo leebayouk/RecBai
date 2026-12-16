@@ -31,6 +31,8 @@ struct RecorderConfig {
 
     bool enableSystemAudio = true;
     bool enableMic = false;
+    bool separateAudioTracks = false;
+    bool startMicMuted = false;
     int cleanMicMode = 2;
     int micBoostDb = 0;
     std::wstring sysAudioDeviceId;
@@ -59,6 +61,8 @@ struct RecorderStats {
     uint64_t framesProcessed = 0;
     double elapsedSec = 0.0;
     double avgFps = 0.0;
+    double bitrateMbps = 0.0;
+    bool micMuted = false;
     uint64_t bytesWritten = 0;
     uint64_t videoDrops = 0;
     uint64_t audioDrops = 0;
@@ -79,6 +83,8 @@ public:
     // Live volume adjustment while recording (lock-free atomics).
     void SetSystemVolume(float gain) noexcept { systemGain_.store(gain, std::memory_order_relaxed); }
     void SetMicVolume(float gain) noexcept { micGain_.store(gain, std::memory_order_relaxed); }
+    void SetMicMuted(bool muted) noexcept { micMuted_.store(muted, std::memory_order_release); }
+    bool IsMicMuted() const noexcept { return micMuted_.load(std::memory_order_acquire); }
 
     bool IsRecording() const noexcept { return running_.load(std::memory_order_acquire); }
     bool IsPaused() const noexcept { return paused_.load(std::memory_order_acquire); }
@@ -103,6 +109,8 @@ private:
 
     std::atomic<float> systemGain_{1.0f};
     std::atomic<float> micGain_{1.0f};
+    std::atomic<bool> micMuted_{false};
+    std::atomic<double> liveBitrateMbps_{0.0};
     std::atomic<float> sysPeak_{0.0f};
     std::atomic<float> micPeak_{0.0f};
 

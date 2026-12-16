@@ -2,34 +2,40 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
-#include <deque>
-#include <mutex>
 #include <vector>
 
 namespace fr {
 
-// Lightweight real-time float32 audio mixer for System Loopback + Microphone.
-// Handles mono->stereo upmix, sample-rate conversion (linear), gain scaling (0..1.5),
-// C1-continuous soft limiting, hum/buzz filtering, underrun smoothing, and peak metering.
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)  // Intentional cache-line alignment for lock-free SPSC indices
+#endif
+
+// Lock-free real-time float32 audio mixer for System Loopback + Microphone.
+// Uses a fixed-size power-of-two SPSC ring buffer (zero mutexes, zero heap churn on audio threads),
+// DC offset removal, 85 Hz HPF, 60/120 Hz mains hum notch, 3-band spectral + transient suppression,
+// per-sample smoothed noise gate/AGC, and underrun-safe exponential decay.
 class AudioMixer {
 public:
+    static constexpr size_t kMicRingCapacity = 32768;  // Power of two (~340 ms stereo @ 48 kHz)
+    static constexpr size_t kMicRingMask = kMicRingCapacity - 1;
+
     void Configure(uint32_t targetRate, uint16_t targetChannels,
-                   uint32_t micRate, uint16_t micChannels) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        targetRate_ = std::max(8000u, targetRate);
-        targetChannels_ = std::max<uint16_t>(1, targetChannels);
-        micRate_ = std::max(8000u, micRate);
-        micChannels_ = std::max<uint16_t>(1, micChannels);
-        micFifo_.clear();
-        lastMicOut_.assign(targetChannels_, 0.0f);
+                   uint32_t micRate, uint16_t micChannels) noexcept {
+        targetRate_.store(std::max(8000u, targetRate), std::memory_order_release);
+        targetChannels_.store(std::max<uint16_t>(1, targetChannels), std::memory_order_release);
+        micRate_.store(std::max(8000u, micRate), std::memory_order_release);
+        micChannels_.store(std::max<uint16_t>(1, micChannels), std::memory_order_release);
+        Clear();
     }
 
-    void Clear() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        micFifo_.clear();
-        std::fill(lastMicOut_.begin(), lastMicOut_.end(), 0.0f);
+    void Clear() noexcept {
+        clearTargetHead_.store(head_.load(std::memory_order_acquire), std::memory_order_release);
+        clearRequested_.store(true, std::memory_order_release);
+        lastMicOut_.fill(0.0f);
     }
 
     static float SoftLimit(float v) noexcept {
@@ -51,60 +57,91 @@ public:
         return std::min(1.0f, peak);
     }
 
+    // Producer thread (WASAPI mic thread): lock-free SPSC push with linear resampling & upmix.
     void PushMicSamples(const float* data, uint32_t frameCount,
-                        uint32_t micRate = 0, uint16_t micChannels = 0) {
+                        uint32_t micRate = 0, uint16_t micChannels = 0) noexcept {
         if (!data || frameCount == 0) return;
-        std::lock_guard<std::mutex> lock(mutex_);
+
+        uint32_t curMicRate = micRate_.load(std::memory_order_acquire);
+        uint16_t curMicCh = micChannels_.load(std::memory_order_acquire);
         if (micRate >= 8000u && micChannels >= 1u &&
-            (micRate != micRate_ || micChannels != micChannels_)) {
-            micRate_ = micRate;
-            micChannels_ = micChannels;
-            micFifo_.clear();
+            (micRate != curMicRate || micChannels != curMicCh)) {
+            curMicRate = micRate;
+            curMicCh = micChannels;
+            micRate_.store(curMicRate, std::memory_order_release);
+            micChannels_.store(curMicCh, std::memory_order_release);
+            clearTargetHead_.store(head_.load(std::memory_order_relaxed), std::memory_order_release);
+            clearRequested_.store(true, std::memory_order_release);
         }
 
+        const uint32_t tgtRate = targetRate_.load(std::memory_order_acquire);
+        const uint16_t tgtCh = targetChannels_.load(std::memory_order_acquire);
         const uint32_t outFrames =
-            (micRate_ == targetRate_)
+            (curMicRate == tgtRate)
                 ? frameCount
                 : static_cast<uint32_t>(
-                      (static_cast<uint64_t>(frameCount) * targetRate_ + micRate_ / 2) / micRate_);
+                      (static_cast<uint64_t>(frameCount) * tgtRate + curMicRate / 2u) / curMicRate);
         if (outFrames == 0) return;
+
+        size_t head = head_.load(std::memory_order_relaxed);
+        const size_t tail = tail_.load(std::memory_order_acquire);
+        const size_t used = (head - tail) & kMicRingMask;
+        const size_t freeSpace = (kMicRingCapacity - 1u) - used;
+        const size_t needed = static_cast<size_t>(outFrames) * tgtCh;
+        if (needed > freeSpace) {
+            // Ring is full (consumer stalled): drop incoming chunk rather than blocking real-time mic thread.
+            return;
+        }
 
         const double ratio = static_cast<double>(frameCount) / static_cast<double>(outFrames);
         for (uint32_t i = 0; i < outFrames; ++i) {
-            const double srcPos = i * ratio;
-            const uint32_t idx0 = std::min(frameCount - 1, static_cast<uint32_t>(srcPos));
-            const uint32_t idx1 = std::min(frameCount - 1, idx0 + 1);
-            const float frac = static_cast<float>(srcPos - idx0);
+            const double srcPos = static_cast<double>(i) * ratio;
+            const uint32_t idx0 = std::min(frameCount - 1u, static_cast<uint32_t>(srcPos));
+            const uint32_t idx1 = std::min(frameCount - 1u, idx0 + 1u);
+            const float frac = static_cast<float>(srcPos - static_cast<double>(idx0));
 
-            for (uint16_t ch = 0; ch < targetChannels_; ++ch) {
-                const uint16_t srcCh = (ch < micChannels_) ? ch : 0;
-                const float s0 = data[static_cast<size_t>(idx0) * micChannels_ + srcCh];
-                const float s1 = data[static_cast<size_t>(idx1) * micChannels_ + srcCh];
-                micFifo_.push_back(s0 + (s1 - s0) * frac);
+            for (uint16_t ch = 0; ch < tgtCh; ++ch) {
+                const uint16_t srcCh = (ch < curMicCh) ? ch : 0;
+                const float s0 = data[static_cast<size_t>(idx0) * curMicCh + srcCh];
+                const float s1 = data[static_cast<size_t>(idx1) * curMicCh + srcCh];
+                micRing_[head] = s0 + (s1 - s0) * frac;
+                head = (head + 1u) & kMicRingMask;
             }
         }
-
-        const size_t maxSamples = static_cast<size_t>(targetRate_ / 10) * targetChannels_;
-        while (micFifo_.size() > maxSamples) {
-            micFifo_.pop_front();
-        }
+        head_.store(head, std::memory_order_release);
     }
 
-    void MixIntoSystem(std::vector<float>& sysSamples, float sysGain, float micGain) {
-        std::lock_guard<std::mutex> lock(mutex_);
+    // Consumer thread (WASAPI system loopback thread): lock-free SPSC pop + bounded 100 ms latency cap.
+    void MixIntoSystem(std::vector<float>& sysSamples, float sysGain, float micGain) noexcept {
         const size_t n = sysSamples.size();
-        const size_t chCount = std::max<size_t>(1, targetChannels_);
-        if (lastMicOut_.size() != chCount) {
-            lastMicOut_.assign(chCount, 0.0f);
+        const uint32_t tgtRate = targetRate_.load(std::memory_order_acquire);
+        const size_t chCount = std::clamp<size_t>(targetChannels_.load(std::memory_order_acquire), 1, kMaxDspChannels);
+
+        size_t tail = tail_.load(std::memory_order_relaxed);
+        const size_t head = head_.load(std::memory_order_acquire);
+
+        if (clearRequested_.exchange(false, std::memory_order_acq_rel)) {
+            tail = clearTargetHead_.load(std::memory_order_acquire);
+            lastMicOut_.fill(0.0f);
+        }
+
+        // Cap buffered mic latency at 100 ms on the consumer side (strict SPSC: only consumer advances tail_).
+        size_t avail = (head - tail) & kMicRingMask;
+        const size_t maxSamples = static_cast<size_t>(tgtRate / 10u) * chCount;
+        if (avail > maxSamples) {
+            const size_t skip = ((avail - maxSamples) / chCount) * chCount;
+            tail = (tail + skip) & kMicRingMask;
+            avail -= skip;
         }
 
         for (size_t i = 0; i < n; ++i) {
             const size_t ch = i % chCount;
             float v = sysSamples[i] * sysGain;
             float micSample = 0.0f;
-            if (!micFifo_.empty()) {
-                micSample = micFifo_.front();
-                micFifo_.pop_front();
+            if (avail > 0) {
+                micSample = micRing_[tail];
+                tail = (tail + 1u) & kMicRingMask;
+                --avail;
                 lastMicOut_[ch] = micSample;
             } else {
                 // Smoothly decay on brief clock-drift underrun instead of hard-stepping to 0 (prevents 100 Hz buzz).
@@ -114,6 +151,7 @@ public:
             v += micSample * micGain;
             sysSamples[i] = SoftLimit(v);
         }
+        tail_.store(tail, std::memory_order_release);
     }
 
     static void ApplyGainInPlace(std::vector<float>& samples, float gain) noexcept {
@@ -125,7 +163,8 @@ public:
     // Pure-C++ Clean Mic DSP:
     // - Always removes DC offset so headset mics never click/buzz on start or underrun
     // - Clean Light/Strong: 85 Hz 2nd-order Butterworth high-pass filter + 60/120 Hz mains hum notch
-    //   applied BEFORE RMS/AGC so ground-loop buzz never holds the gate open or gets amplified
+    //   + 3-band spectral noise suppressor (Low <250Hz, Mid 250-3500Hz voice, High >3500Hz)
+    //   with adaptive fan noise floor tracking and keyboard-click transient attenuation
     // - Per-sample smoothed noise gate & AGC with C1-continuous soft limiting (zero block-edge zipper buzz)
     void ProcessCleanMic(std::vector<float>& samples,
                          uint32_t sampleRate,
@@ -160,33 +199,106 @@ public:
         }
 
         const bool strong = (mode >= 2);
-        double sumSq = 0.0;
-        for (size_t i = 0; i < total; ++i) {
-            const size_t c = i % channels;
-            float x = samples[i];
-            if (c < chCount) {
-                x = hpf_.Process(hpfState_[c], x);
-                x = notch60_.Process(notch60State_[c], x);
-                if (strong) {
-                    x = notch120_.Process(notch120State_[c], x);
+        const uint32_t frameCount = static_cast<uint32_t>(total / channels);
+        double midSumSq = 0.0;
+        double fullSumSq = 0.0;
+
+        for (size_t f = 0; f < frameCount; ++f) {
+            const size_t base = f * channels;
+            for (uint16_t c = 0; c < channels; ++c) {
+                float x = samples[base + c];
+                if (c < chCount) {
+                    // 1. Remove sub-bass rumble & 60/120 Hz mains hum first
+                    x = hpf_.Process(hpfState_[c], x);
+                    x = notch60_.Process(notch60State_[c], x);
+                    if (strong) {
+                        x = notch120_.Process(notch120State_[c], x);
+                    }
+
+                    // 2. 3-band split: Low (<250 Hz), Mid (250-3200 Hz via 2nd-order Butterworth LP), High (>3200 Hz)
+                    lpLowState_[c] += lpLowAlpha_ * (x - lpLowState_[c]);
+                    const float lpMid = lpMid_.Process(lpMidState_[c], x);
+                    const float low = lpLowState_[c];
+                    const float mid = lpMid - low;
+                    const float high = x - lpMid;
+
+                    // Track fast band envelopes & slow noise-floor estimates (only adapt floor upward slowly)
+                    const float aLow = std::fabs(low);
+                    const float aMid = std::fabs(mid);
+                    const float aHigh = std::fabs(high);
+                    bandEnv_[c][0] += 0.05f * (aLow - bandEnv_[c][0]);
+                    bandEnv_[c][1] += 0.08f * (aMid - bandEnv_[c][1]);
+                    bandEnv_[c][2] += 0.12f * (aHigh - bandEnv_[c][2]);
+
+                    for (int b = 0; b < 3; ++b) {
+                        const float env = bandEnv_[c][b];
+                        float& nf = bandNoise_[c][b];
+                        if (env < nf) {
+                            nf += 0.01f * (env - nf);
+                        } else if (!micGateOpen_) {
+                            nf += 0.0005f * (env - nf);
+                        }
+                        nf = std::clamp(nf, 0.0002f, 0.04f);
+                    }
+
+                    // Spectral attenuation: suppress steady low-end fan rumble and high-end hiss/clicks
+                    const float lowFloor = strong ? 0.18f : 0.40f;
+                    const float highFloor = strong ? 0.12f : 0.35f;
+                    const float lowSnr = bandEnv_[c][0] / (bandNoise_[c][0] * 2.2f + 1e-5f);
+                    const float midSnr = bandEnv_[c][1] / (bandNoise_[c][1] * 1.8f + 1e-5f);
+                    const float highSnr = bandEnv_[c][2] / (bandNoise_[c][2] * 2.4f + 1e-5f);
+
+                    float gLow = std::clamp((lowSnr - 0.5f) * 0.8f, lowFloor, 1.0f);
+                    float gMid = std::clamp((midSnr - 0.3f) * 1.2f, strong ? 0.25f : 0.45f, 1.0f);
+                    float gHigh = std::clamp((highSnr - 0.6f) * 0.8f, highFloor, 1.0f);
+
+                    // Mechanical keyboard click suppression: high-band burst without matching vocal mid-band
+                    if ((aHigh > (bandEnv_[c][1] * 2.2f + 0.012f) ||
+                         bandEnv_[c][2] > (bandEnv_[c][1] * 1.4f + 0.008f)) &&
+                        bandEnv_[c][1] < 0.03f) {
+                        gHigh *= strong ? 0.12f : 0.30f;
+                    }
+
+                    // Keep sibilance natural when voice is actively present in mid band
+                    if (bandEnv_[c][1] > bandNoise_[c][1] * 3.0f) {
+                        gHigh = std::max(gHigh, strong ? 0.65f : 0.80f);
+                        gLow = std::max(gLow, strong ? 0.55f : 0.75f);
+                    }
+
+                    x = low * gLow + mid * gMid + high * gHigh;
+                    const float bm = mid * preBoost;
+                    midSumSq += static_cast<double>(bm) * static_cast<double>(bm);
                 }
+                samples[base + c] = x;
+                const float bs = x * preBoost;
+                fullSumSq += static_cast<double>(bs) * static_cast<double>(bs);
             }
-            samples[i] = x;
-            const float bs = x * preBoost;
-            sumSq += static_cast<double>(bs) * static_cast<double>(bs);
         }
 
-        const float rms = static_cast<float>(std::sqrt(sumSq / static_cast<double>(total)));
-        const uint32_t frameCount = static_cast<uint32_t>(total / channels);
+        const float fullRms = static_cast<float>(std::sqrt(fullSumSq / static_cast<double>(total)));
+        const float midRms = static_cast<float>(std::sqrt(midSumSq / static_cast<double>(total)));
+        // Key the gate on voice-band energy (250-3200 Hz) so high-frequency clicks and low thumps cannot open it
+        const float detectRms = strong ? (midRms * 1.15f)
+                                       : std::max(midRms * 1.15f, std::min(fullRms * 0.55f, midRms * 2.0f));
 
-        const float openThresh = strong ? 0.016f : 0.009f;   // Light: -41 dBFS, Strong: -36 dBFS
-        const float closeThresh = strong ? 0.009f : 0.005f;
+        const float openThresh = strong ? 0.015f : 0.0085f;
+        const float closeThresh = strong ? 0.008f : 0.0045f;
         const uint32_t holdLimit = strong ? (sampleRate / 5u) : ((sampleRate * 7u) / 25u);
+        const uint32_t attackReq = strong ? (sampleRate / 64u) : (sampleRate / 120u);  // ~15 ms Strong / ~8 ms Light
 
-        if (rms >= openThresh) {
-            micGateOpen_ = true;
-            micHoldRemaining_ = holdLimit;
-        } else if (rms < closeThresh) {
+        if (detectRms >= openThresh) {
+            if (micGateOpen_) {
+                micHoldRemaining_ = holdLimit;
+            } else {
+                micAttackAccum_ += frameCount;
+                if (micAttackAccum_ >= attackReq) {
+                    micGateOpen_ = true;
+                    micHoldRemaining_ = holdLimit;
+                    micAttackAccum_ = 0;
+                }
+            }
+        } else if (detectRms < closeThresh) {
+            micAttackAccum_ = 0;
             if (micHoldRemaining_ > frameCount) {
                 micHoldRemaining_ -= frameCount;
             } else {
@@ -199,9 +311,9 @@ public:
         const float gateAlpha = micGateOpen_ ? 0.012f : (strong ? 0.003f : 0.002f);
 
         float targetAgc = micAgcGain_;
-        if (micGateOpen_ && rms > openThresh) {
+        if (micGateOpen_ && fullRms > openThresh) {
             const float maxAgc = strong ? 2.2f : 1.7f;
-            targetAgc = std::clamp(0.24f / rms, 0.55f, maxAgc);
+            targetAgc = std::clamp(0.24f / fullRms, 0.55f, maxAgc);
         }
 
         // Smooth gain per frame so gate/AGC transitions never produce 100 Hz block-boundary buzz
@@ -219,14 +331,19 @@ public:
     void ResetCleanMic() noexcept {
         micGateOpen_ = false;
         micHoldRemaining_ = 0;
+        micAttackAccum_ = 0;
         micGateGain_ = 0.0f;
         micAgcGain_ = 1.0f;
         dspSampleRate_ = 0;
         dcPrevX_.fill(0.0f);
         dcPrevY_.fill(0.0f);
+        lpLowState_.fill(0.0f);
+        for (auto& s : lpMidState_) s = {};
         for (auto& s : hpfState_) s = {};
         for (auto& s : notch60State_) s = {};
         for (auto& s : notch120State_) s = {};
+        for (auto& e : bandEnv_) e.fill(0.0f);
+        for (auto& n : bandNoise_) n.fill(0.002f);
     }
 
 private:
@@ -248,6 +365,21 @@ private:
             return y;
         }
     };
+
+    static BiquadCoeffs MakeLowPass(double fs, double fc, double q = 0.70710678) noexcept {
+        constexpr double kPi = 3.14159265358979323846;
+        const double w0 = 2.0 * kPi * fc / fs;
+        const double cw = std::cos(w0);
+        const double alpha = std::sin(w0) / (2.0 * q);
+        const double a0 = 1.0 + alpha;
+        BiquadCoeffs c{};
+        c.b0 = static_cast<float>(((1.0 - cw) * 0.5) / a0);
+        c.b1 = static_cast<float>((1.0 - cw) / a0);
+        c.b2 = static_cast<float>(((1.0 - cw) * 0.5) / a0);
+        c.a1 = static_cast<float>((-2.0 * cw) / a0);
+        c.a2 = static_cast<float>((1.0 - alpha) / a0);
+        return c;
+    }
 
     static BiquadCoeffs MakeHighPass(double fs, double fc, double q = 0.70710678) noexcept {
         constexpr double kPi = 3.14159265358979323846;
@@ -282,39 +414,61 @@ private:
     void EnsureFilterState(uint32_t sampleRate, uint16_t /*channels*/) noexcept {
         if (dspSampleRate_ == sampleRate) return;
         dspSampleRate_ = sampleRate;
+        constexpr double kTwoPi = 6.28318530717958647692;
         const double fs = static_cast<double>(std::max(8000u, sampleRate));
         hpf_ = MakeHighPass(fs, 85.0, 0.70710678);
         notch60_ = MakeNotch(fs, 60.0, 6.0);
         notch120_ = MakeNotch(fs, 120.0, 8.0);
+        lpLowAlpha_ = static_cast<float>(1.0 - std::exp(-kTwoPi * 250.0 / fs));
+        lpMid_ = MakeLowPass(fs, 3200.0, 0.70710678);
         dcPrevX_.fill(0.0f);
         dcPrevY_.fill(0.0f);
+        lpLowState_.fill(0.0f);
+        for (auto& s : lpMidState_) s = {};
         for (auto& s : hpfState_) s = {};
         for (auto& s : notch60State_) s = {};
         for (auto& s : notch120State_) s = {};
+        for (auto& e : bandEnv_) e.fill(0.0f);
+        for (auto& n : bandNoise_) n.fill(0.002f);
     }
 
-    std::mutex mutex_;
-    uint32_t targetRate_ = 48000;
-    uint16_t targetChannels_ = 2;
-    uint32_t micRate_ = 48000;
-    uint16_t micChannels_ = 1;
-    std::deque<float> micFifo_;
-    std::vector<float> lastMicOut_;
+    std::atomic<uint32_t> targetRate_{48000};
+    std::atomic<uint16_t> targetChannels_{2};
+    std::atomic<uint32_t> micRate_{48000};
+    std::atomic<uint16_t> micChannels_{1};
+    std::atomic<bool> clearRequested_{false};
+    std::atomic<size_t> clearTargetHead_{0};
+
+    std::array<float, kMicRingCapacity> micRing_{};
+    alignas(64) std::atomic<size_t> head_{0};
+    alignas(64) std::atomic<size_t> tail_{0};
+    std::array<float, kMaxDspChannels> lastMicOut_{};
 
     uint32_t dspSampleRate_ = 0;
     BiquadCoeffs hpf_{};
     BiquadCoeffs notch60_{};
     BiquadCoeffs notch120_{};
+    BiquadCoeffs lpMid_{};
+    float lpLowAlpha_ = 0.03f;
     std::array<float, kMaxDspChannels> dcPrevX_{};
     std::array<float, kMaxDspChannels> dcPrevY_{};
+    std::array<float, kMaxDspChannels> lpLowState_{};
+    std::array<BiquadState, kMaxDspChannels> lpMidState_{};
     std::array<BiquadState, kMaxDspChannels> hpfState_{};
     std::array<BiquadState, kMaxDspChannels> notch60State_{};
     std::array<BiquadState, kMaxDspChannels> notch120State_{};
+    std::array<std::array<float, 3>, kMaxDspChannels> bandEnv_{};
+    std::array<std::array<float, 3>, kMaxDspChannels> bandNoise_{};
 
     bool micGateOpen_ = false;
     uint32_t micHoldRemaining_ = 0;
+    uint32_t micAttackAccum_ = 0;
     float micGateGain_ = 0.0f;
     float micAgcGain_ = 1.0f;
 };
+
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 }  // namespace fr

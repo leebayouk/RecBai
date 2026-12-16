@@ -1,5 +1,20 @@
 # Changelog
 
+## v2.3.0
+- **Lock-Free AudioMixer & 3-Band Spectral Clean Mic (`src/audio/audio_mixer.h`):**
+  - Replaced `std::mutex` + `std::deque` with a lock-free power-of-two SPSC ring buffer (32,768 floats, zero locks and zero heap allocations on WASAPI Pro Audio threads).
+  - Upgraded Clean Mic DSP with a 3-band spectral crossover (Low < 250 Hz, Mid 250–3500 Hz, High > 3500 Hz), adaptive noise-floor tracking for PC fans, and high-frequency transient attenuation for mechanical keyboard clicks.
+- **Multi-Track Audio & Global Mic Mute / Push-to-Talk (`src/mux/async_writer.h/.cpp`, `src/app/recorder_engine.h/.cpp`, `src/app/settings.h/.cpp`, `src/ui/status_overlay.h/.cpp`, `src/app/win32_ui.cpp`):**
+  - Added optional **Separate Audio Tracks** recording (Track 1: Mixed Audio, Track 2: Game Audio, Track 3: Microphone) inside MP4 and MKV.
+  - Added rebindable **Mic Mute / Push-to-Talk** hotkey (default `F10`) with a live `MUTE` badge on the Direct2D Status Overlay.
+  - Added live **Mbps** encoder bitrate telemetry to the Recording Deck.
+- **Trim Studio & Clips Upgrades (`src/mux/quick_trim.h/.cpp`, `src/ui/trim_studio.h/.cpp`, `src/app/win32_ui.cpp`):**
+  - Synced Trim Studio video playback to hardware `IAudioClock::GetPosition` for drift-free A/V playback.
+  - Added a D3D11 GPU YUV420P/NV12-to-BGRA preview scaler (with automatic CPU fallback), Left/Right arrow frame stepping, and non-destructive **Save Copy**.
+  - Added disk-persisted Clips thumbnails in `%LOCALAPPDATA%\RecBai\thumbs` keyed by path hash and `FILETIME` for instant startup loading.
+- **Automated CMake/CTest CI (`CMakeLists.txt`, `tests/recbai_tests.cpp`, `.github/workflows/release.yml`):**
+  - Added `RecBaiTests` C++20 unit test target and wired `ctest` into GitHub Actions before release packaging.
+
 ## v2.2.2
 - **Fixed Headphone Microphone Buzzing & Hum (`src/audio/audio_mixer.h`, `src/audio/wasapi_capture.cpp`, `src/app/recorder_engine.cpp`):**
   - Added an 85 Hz 2nd-order Butterworth high-pass filter plus 60 Hz and 120 Hz mains hum notch filters in `AudioMixer::ProcessCleanMic` applied before RMS/AGC detection so electrical buzz never holds the noise gate open or gets amplified.

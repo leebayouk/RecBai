@@ -18,8 +18,10 @@ struct WriterConfig {
     std::string outputPath;
     EncodeConfig video{};
     AudioFormat audio{};
+    AudioFormat micAudio{};
     uint32_t audioBitrateKbps = 96;
     bool enableAudio = true;
+    bool enableSeparateTracks = false;
 };
 
 // Event-driven asynchronous muxer / disk writer thread with lock-free SPSC buffer recycling.
@@ -33,6 +35,8 @@ public:
 
     bool PushVideo(EncodedPacket&& packet);
     bool PushAudio(AudioChunk&& chunk);
+    bool PushGameAudio(AudioChunk&& chunk);
+    bool PushMicAudio(AudioChunk&& chunk);
 
     // Pop recycled heap buffers returned by the muxer thread to avoid per-frame allocations.
     void AcquireVideoBuffer(std::vector<uint8_t>& outBuf) noexcept;
@@ -52,6 +56,8 @@ private:
     WriterConfig config_{};
     SpscQueue<EncodedPacket> videoQueue_;
     SpscQueue<AudioChunk> audioQueue_;
+    SpscQueue<AudioChunk> gameAudioQueue_;
+    SpscQueue<AudioChunk> micAudioQueue_;
     SpscQueue<std::vector<uint8_t>> freeVideoBufs_;
     SpscQueue<std::vector<float>> freeAudioBufs_;
 

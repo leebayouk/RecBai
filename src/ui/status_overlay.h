@@ -23,7 +23,8 @@ public:
                       int corner,
                       const std::wstring& text,
                       const D2D1_COLOR_F& dotCol,
-                      bool pulseDot);
+                      bool pulseDot,
+                      bool micMuted = false);
     void Hide();
     void Destroy();
 
@@ -39,6 +40,8 @@ private:
     int corner_ = 1;
     bool usesDwmCorners_ = false;
     bool pulseDot_ = false;
+    bool micMuted_ = false;
+    float dipW_ = 104.0f;
     std::wstring text_ = L"REC 00:00";
     D2D1_COLOR_F dotCol_{0.97f, 0.44f, 0.44f, 1.0f};
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(RecBai VERSION 2.2.2 LANGUAGES CXX)
+project(RecBai VERSION 2.3.0 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "RecBai targets Windows 10/11 (MSVC x64) with Direct3D 11, DXGI, and Windows.Graphics.Capture.")
@@ -15,6 +15,7 @@ set(RECBAI_GITHUB_REPO "" CACHE STRING "GitHub repo in owner/name format for aut
 set(NVENC_SDK_DIR "" CACHE PATH "Path to NVIDIA Video Codec SDK Interface directory containing nvEncodeAPI.h")
 set(AMF_SDK_DIR "" CACHE PATH "Path to AMD AMF public/include directory")
 option(FR_USE_FFMPEG "Enable FFmpeg libavformat/libavcodec muxing (MP4 +faststart / MKV Opus + AAC audio)" OFF)
+option(RECBAI_BUILD_TESTS "Build C++20 unit tests" ON)
 
 add_executable(RecBai WIN32
     src/main.cpp
@@ -151,4 +152,24 @@ if(FR_USE_FFMPEG)
     target_link_libraries(RecBai PRIVATE "${AVFORMAT_LIB}" "${AVCODEC_LIB}" "${AVUTIL_LIB}")
     target_compile_definitions(RecBai PRIVATE FR_ENABLE_FFMPEG=1)
 
+endif()
+
+if(RECBAI_BUILD_TESTS)
+    enable_testing()
+    add_executable(RecBaiTests
+        tests/recbai_tests.cpp
+        src/mux/quick_trim.cpp
+    )
+    target_include_directories(RecBaiTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_definitions(RecBaiTests PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+    if(MSVC)
+        target_compile_options(RecBaiTests PRIVATE /W4 /permissive- /Zc:__cplusplus /EHsc /utf-8)
+    endif()
+    target_link_libraries(RecBaiTests PRIVATE d3d11 d3dcompiler mmdevapi ole32)
+    if(FR_USE_FFMPEG)
+        target_include_directories(RecBaiTests PRIVATE "${FFMPEG_INCLUDE_DIR}")
+        target_link_libraries(RecBaiTests PRIVATE "${AVFORMAT_LIB}" "${AVCODEC_LIB}" "${AVUTIL_LIB}")
+        target_compile_definitions(RecBaiTests PRIVATE FR_ENABLE_FFMPEG=1)
+    endif()
+    add_test(NAME RecBaiUnitTests COMMAND RecBaiTests)
 endif()

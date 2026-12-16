@@ -12,6 +12,7 @@ namespace fr {
 namespace {
 
 constexpr float kOverlayDipW = 104.0f;
+constexpr float kOverlayMutedDipW = 144.0f;
 constexpr float kOverlayDipH = 24.0f;
 
 }  // namespace
@@ -78,7 +79,7 @@ void StatusOverlay::Paint() {
     if (!usesDwmCorners_) {
         brush_->SetColor(theme::kCardBorder);
         rt_->DrawRoundedRectangle(
-            D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, kOverlayDipW - 0.5f, kOverlayDipH - 0.5f), 8.0f, 8.0f),
+            D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, dipW_ - 0.5f, kOverlayDipH - 0.5f), 8.0f, 8.0f),
             brush_.Get(), 1.0f);
     }
 
@@ -100,9 +101,22 @@ void StatusOverlay::Paint() {
     if (dwriteFactory_ && !text_.empty() &&
         SUCCEEDED(dwriteFactory_->CreateTextLayout(
             text_.c_str(), static_cast<UINT32>(text_.size()), textFmt_.Get(),
-            kOverlayDipW - 28.0f, kOverlayDipH, &layout)) && layout) {
+            kOverlayDipW - 26.0f, kOverlayDipH, &layout)) && layout) {
         brush_->SetColor(theme::kText);
         rt_->DrawTextLayout(D2D1::Point2F(22.0f, 0.0f), layout.Get(), brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+    if (micMuted_ && dwriteFactory_) {
+        const D2D1_RECT_F mPill{kOverlayDipW - 2.0f, 4.0f, dipW_ - 5.0f, kOverlayDipH - 4.0f};
+        brush_->SetColor(theme::Rgba(127, 29, 29, 0.90f));
+        rt_->FillRoundedRectangle(D2D1::RoundedRect(mPill, 4.0f, 4.0f), brush_.Get());
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> mLayout;
+        constexpr wchar_t kMuteTxt[] = L"MUTE";
+        if (SUCCEEDED(dwriteFactory_->CreateTextLayout(
+                kMuteTxt, 4, textFmt_.Get(), mPill.right - mPill.left, mPill.bottom - mPill.top, &mLayout)) && mLayout) {
+            mLayout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            brush_->SetColor(theme::kAccentRedHi);
+            rt_->DrawTextLayout(D2D1::Point2F(mPill.left, mPill.top), mLayout.Get(), brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
     }
 
     if (rt_->EndDraw() == D2DERR_RECREATE_TARGET) {
@@ -184,7 +198,8 @@ void StatusOverlay::ShowOrUpdate(bool enabled,
                                  int corner,
                                  const std::wstring& text,
                                  const D2D1_COLOR_F& dotCol,
-                                 bool pulseDot) {
+                                 bool pulseDot,
+                                 bool micMuted) {
     if (!enabled) {
         Hide();
         return;
@@ -200,6 +215,8 @@ void StatusOverlay::ShowOrUpdate(bool enabled,
     text_ = text;
     dotCol_ = dotCol;
     pulseDot_ = pulseDot;
+    micMuted_ = micMuted;
+    dipW_ = micMuted ? kOverlayMutedDipW : kOverlayDipW;
 
     static bool classRegistered = false;
     constexpr wchar_t kClass[] = L"RecBaiStatusOverlayD2d";
@@ -214,7 +231,7 @@ void StatusOverlay::ShowOrUpdate(bool enabled,
         if (RegisterClassExW(&wc)) classRegistered = true;
     }
 
-    const int ow = ui::DipToPx(kOverlayDipW, dpi_);
+    const int ow = ui::DipToPx(dipW_, dpi_);
     const int oh = ui::DipToPx(kOverlayDipH, dpi_);
     const int margin = ui::S(14, dpi_);
     const bool isRight = (corner_ == 1 || corner_ == 3);

@@ -70,7 +70,8 @@ private:
     void StopPlayback();
     void ToggleMute();
     void TriggerDelete();
-    void TriggerSave();
+    void TriggerSave(bool saveAsCopy);
+    void StepPlayhead(double deltaSec);
     double DipXToSec(float dipX) const noexcept;
     float SecToDipX(double sec) const noexcept;
 
@@ -103,7 +104,7 @@ private:
 
     int activeField_ = 0;   // 0=none, 1=name, 2=start, 3=end
     int dragMode_ = 0;      // 0=none, 1=start handle, 2=end handle, 3=playhead
-    int hoveredBtn_ = 0;    // 0=none, 1=play, 2=delete, 3=save, 4=cancel, 5=closeX, 6=mute
+    int hoveredBtn_ = 0;    // 0=none, 1=play, 2=delete, 3=save, 4=cancel, 5=closeX, 6=mute, 7=saveCopy
     int pressedBtn_ = 0;
 
     // Layout rects (DIPs)
@@ -119,6 +120,7 @@ private:
     D2D1_RECT_F endFieldRc_{};
     D2D1_RECT_F infoRc_{};
     D2D1_RECT_F delBtnRc_{};
+    D2D1_RECT_F saveCopyBtnRc_{};
     D2D1_RECT_F saveBtnRc_{};
     D2D1_RECT_F cancelBtnRc_{};
 

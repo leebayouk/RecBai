@@ -77,6 +77,8 @@ AppSettings LoadAppSettings() {
     }
 
     s.enableMic = GetPrivateProfileIntW(kSec, L"EnableMic", 0, ini.c_str()) != 0;
+    s.separateAudioTracks = GetPrivateProfileIntW(kSec, L"SeparateAudioTracks", 0, ini.c_str()) != 0;
+    s.pushToTalk = GetPrivateProfileIntW(kSec, L"PushToTalk", 0, ini.c_str()) != 0;
     const int legacyClean = GetPrivateProfileIntW(kSec, L"CleanMic", 1, ini.c_str());
     const int rawCleanMode = GetPrivateProfileIntW(kSec, L"CleanMicMode", -1, ini.c_str());
     s.cleanMicMode = (rawCleanMode >= 0) ? std::clamp(rawCleanMode, 0, 2) : (legacyClean != 0 ? 2 : 0);
@@ -100,6 +102,8 @@ AppSettings LoadAppSettings() {
     s.hotkeyRecordMod = static_cast<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyRecordMod", 0, ini.c_str())) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT);
     s.hotkeyPause = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyPause", VK_F12, ini.c_str()), 0x08u, 0xFEu);
     s.hotkeyPauseMod = static_cast<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyPauseMod", 0, ini.c_str())) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT);
+    s.hotkeyMicMute = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyMicMute", VK_F10, ini.c_str()), 0x08u, 0xFEu);
+    s.hotkeyMicMuteMod = static_cast<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyMicMuteMod", 0, ini.c_str())) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT);
     if (settingsVer > 0 && settingsVer < 6) {
         s.hotkeyRecord = VK_F11;
         s.hotkeyRecordMod = 0;
@@ -154,6 +158,8 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"QualityPercent", s.qualityPercent, ini);
 
     WriteInt(kSec, L"EnableMic", s.enableMic ? 1 : 0, ini);
+    WriteInt(kSec, L"SeparateAudioTracks", s.separateAudioTracks ? 1 : 0, ini);
+    WriteInt(kSec, L"PushToTalk", s.pushToTalk ? 1 : 0, ini);
     WriteInt(kSec, L"CleanMic", s.cleanMicMode > 0 ? 1 : 0, ini);
     WriteInt(kSec, L"CleanMicMode", s.cleanMicMode, ini);
     WriteInt(kSec, L"MicBoostDb", s.micBoostDb, ini);
@@ -175,6 +181,8 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"HotkeyRecordMod", static_cast<int>(s.hotkeyRecordMod), ini);
     WriteInt(kSec, L"HotkeyPause", static_cast<int>(s.hotkeyPause), ini);
     WriteInt(kSec, L"HotkeyPauseMod", static_cast<int>(s.hotkeyPauseMod), ini);
+    WriteInt(kSec, L"HotkeyMicMute", static_cast<int>(s.hotkeyMicMute), ini);
+    WriteInt(kSec, L"HotkeyMicMuteMod", static_cast<int>(s.hotkeyMicMuteMod), ini);
 
     WritePrivateProfileStringW(kSec, L"SysAudioDeviceId", s.sysAudioDeviceId.c_str(), ini.c_str());
     WritePrivateProfileStringW(kSec, L"MicAudioDeviceId", s.micAudioDeviceId.c_str(), ini.c_str());
