@@ -367,11 +367,18 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             sysPeak_.store(AudioMixer::ComputePeak(chunk.samples.data(), chunk.samples.size(), sg), std::memory_order_relaxed);
             const bool micActive = micRunning.load(std::memory_order_acquire);
             if (wantSepTracks && micActive) {
-                AudioChunk gameCopy = chunk;
+                AudioChunk gameCopy{};
+                writer.AcquireGameAudioBuffer(gameCopy.samples);
+                gameCopy.samples.assign(chunk.samples.begin(), chunk.samples.end());
+                gameCopy.timestampUs = chunk.timestampUs;
+                gameCopy.frameCount = chunk.frameCount;
                 AudioMixer::ApplyGainInPlace(gameCopy.samples, sg);
                 (void)writer.PushGameAudio(std::move(gameCopy));
             }
-            mixer.MixIntoSystem(chunk.samples, sg, micActive ? micGain_.load(std::memory_order_relaxed) : 0.0f);
+            const float mixMicGain = (micActive && !micMuted_.load(std::memory_order_acquire))
+                                         ? micGain_.load(std::memory_order_relaxed)
+                                         : 0.0f;
+            mixer.MixIntoSystem(chunk.samples, sg, mixMicGain);
             if (!writer.PushAudio(std::move(chunk))) {
                 audioDrops_.fetch_add(1, std::memory_order_relaxed);
             }
@@ -393,6 +400,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             const AudioFormat mf = micAudio.Format();
             const bool muted = micMuted_.load(std::memory_order_acquire);
             if (muted) {
+                mixer.NotifyMuted();
                 std::fill(chunk.samples.begin(), chunk.samples.end(), 0.0f);
             } else if (mf.sampleRate > 0) {
                 mixer.ProcessCleanMic(chunk.samples, mf.sampleRate, mf.channels, config.cleanMicMode, config.micBoostDb);
@@ -415,9 +423,12 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                     audioDrops_.fetch_add(1, std::memory_order_relaxed);
                 }
             }
-        }, config.micAudioDeviceId, !sysRunning ? WasapiCapture::BufferAcquireCallback([&](std::vector<float>& buf) {
-            writer.AcquireAudioBuffer(buf);
-        }) : nullptr);
+        }, config.micAudioDeviceId, (!sysRunning || wantSepTracks)
+            ? WasapiCapture::BufferAcquireCallback([&](std::vector<float>& buf) {
+                  if (!sysRunning) writer.AcquireAudioBuffer(buf);
+                  else writer.AcquireMicAudioBuffer(buf);
+              })
+            : nullptr);
         if (micOk) {
             const AudioFormat mf = micAudio.Format();
             micAudioFmt = mf;
@@ -464,6 +475,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     uint64_t lastRateBytes = 0;
     uint64_t totalEncodedPackets = 0;
     bool autoStopped = false;
+    bool wasLoopPaused = false;
 
     const uint64_t effectiveMaxBytes = (config.autoStopBytes > 0)
                                            ? (config.autoStopBytes * 96ULL) / 100ULL
@@ -477,8 +489,14 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         sysAudio.SetPaused(isPaused);
         micAudio.SetPaused(isPaused);
         if (isPaused) {
+            wasLoopPaused = true;
             Sleep(15);
             continue;
+        }
+        if (wasLoopPaused) {
+            wasLoopPaused = false;
+            lastRateSampleUs = NowMicroseconds();
+            lastRateBytes = writer.BytesWritten();
         }
 
         if (config.autoStopSeconds > 0) {

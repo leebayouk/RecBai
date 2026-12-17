@@ -31,7 +31,7 @@ public:
     VideoFramePreviewer(const VideoFramePreviewer&) = delete;
     VideoFramePreviewer& operator=(const VideoFramePreviewer&) = delete;
 
-    bool Open(const std::string& inputPath);
+    bool Open(const std::string& inputPath, bool useGpuScaler = true);
     void Close();
 
     // Seeks to `targetSec`, decodes the nearest video frame, and writes a top-down 32-bit BGRA
@@ -68,6 +68,7 @@ private:
     void* frame_ = nullptr;
     void* pkt_ = nullptr;
     void* gpuScaler_ = nullptr;
+    bool useGpuScaler_ = true;
     int videoStreamIdx_ = -1;
 };
 
@@ -84,15 +85,16 @@ public:
     void Stop();
     void SetMuted(bool muted) noexcept { muted_.store(muted, std::memory_order_relaxed); }
     bool IsMuted() const noexcept { return muted_.load(std::memory_order_relaxed); }
-    // Returns live WASAPI IAudioClock playback position in seconds, or < 0 if unavailable.
-    double GetPlaybackSec() const noexcept { return playbackSec_.load(std::memory_order_acquire); }
+    // Returns QPC-extrapolated WASAPI IAudioClock playback position in seconds, or < 0 if unavailable.
+    double GetPlaybackSec() const noexcept;
 
 private:
     std::mutex lifecycleMutex_;
     std::thread worker_;
     std::atomic<bool> stopFlag_{false};
     std::atomic<bool> muted_{false};
-    std::atomic<double> playbackSec_{-1.0};
+    std::atomic<double> clockAnchorSec_{-1.0};
+    std::atomic<int64_t> clockAnchorQpcUs_{0};
 };
 
 

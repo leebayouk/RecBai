@@ -716,6 +716,29 @@ void DeleteClipThumbFromDisk(const std::wstring& clipFullPath) {
     if (!path.empty()) DeleteFileW(path.c_str());
 }
 
+void PruneDiskThumbCache(size_t maxFiles = 200) {
+    const std::wstring dir = GetThumbCacheDir();
+    if (dir.empty()) return;
+    struct ThumbFile { std::wstring path; FILETIME ft; };
+    std::vector<ThumbFile> files;
+    WIN32_FIND_DATAW fd{};
+    HANDLE hFind = FindFirstFileW((dir + L"\\*.rbth").c_str(), &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return;
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+        files.push_back(ThumbFile{dir + L"\\" + fd.cFileName, fd.ftLastWriteTime});
+    } while (FindNextFileW(hFind, &fd));
+    FindClose(hFind);
+    if (files.size() <= maxFiles) return;
+    std::sort(files.begin(), files.end(), [](const ThumbFile& a, const ThumbFile& b) {
+        return CompareFileTime(&a.ft, &b.ft) < 0;
+    });
+    const size_t toRemove = files.size() - maxFiles;
+    for (size_t i = 0; i < toRemove; ++i) {
+        DeleteFileW(files[i].path.c_str());
+    }
+}
+
 // ==================== ASYNC CLIP THUMBNAIL & DURATION WORKER ====================
 
 void StopClipThumbWorker(UiState& st) {
@@ -903,6 +926,7 @@ void RefreshClipsList(UiState& st) {
         else ++it;
     }
 
+    PruneDiskThumbCache(200);
     SortClipsList(st);
     st.clipsScrollOffset = 0;
     st.animClipsScroll = 0.0f;
@@ -1959,8 +1983,8 @@ void ComputeLayout(UiState& st) {
     L.storageRc = D2D1::RectF(12.0f, H - footerH - 50.0f, sideW - 12.0f, H - footerH - 10.0f);
 
     L.footerRc = D2D1::RectF(0.0f, H - footerH, W, H);
-    L.statusTextRc = D2D1::RectF(14.0f, H - footerH, W - 240.0f, H);
-    L.footerRightRc = D2D1::RectF(W - 236.0f, H - footerH, W - 14.0f, H);
+    L.statusTextRc = D2D1::RectF(14.0f, H - footerH, W - 320.0f, H);
+    L.footerRightRc = D2D1::RectF(W - 316.0f, H - footerH, W - 14.0f, H);
 
     const float pad = 10.0f;
     const float gap = 8.0f;
@@ -2373,6 +2397,8 @@ bool IsHitInteractive(const UiState& st, HitId id) noexcept {
             return st.settings.audioQualityPreset > 0;
         case HitId::CleanMicModeBtn: case HitId::MicBoostBtn: case HitId::MicDevDrop:
             return !rec && st.settings.enableMic;
+        case HitId::MicToggle:
+            return !rec || (st.settings.enableMic && !st.settings.pushToTalk);
         case HitId::MicVolSlider:
             return st.settings.enableMic;
         case HitId::CodecAv1:
@@ -2689,8 +2715,11 @@ void PaintMainWindowD2d(UiState& st) {
                     DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true, false, false);
         R.DrawSegmentedVuMeter(L.sysVuRc, sysAudioOn ? st.sysPeak : 0.0f, 28, sysAudioOn ? st.sysPeakHold : -1.0f);
 
-        R.DrawLabel(L"Mic", D2D1::RectF(aL, L.micToggleRc.top, L.micToggleRc.left - 2.0f, L.micToggleRc.bottom), TextStyle::Small, theme::kTextSec);
-        R.DrawToggleSwitchAnimated(L.micToggleRc, st.animTogMic, isHov(HitId::MicToggle), rec);
+        const bool micLiveMuted = rec && micOn && st.engine.IsMicMuted();
+        R.DrawLabel(micLiveMuted ? L"Mute" : L"Mic", D2D1::RectF(aL, L.micToggleRc.top, L.micToggleRc.left - 2.0f, L.micToggleRc.bottom),
+                    TextStyle::Small, micLiveMuted ? theme::kAccentRedHi : theme::kTextSec);
+        R.DrawToggleSwitchAnimated(L.micToggleRc, rec ? (micLiveMuted ? 0.0f : 1.0f) : st.animTogMic,
+                                   isHov(HitId::MicToggle), rec && (!micOn || st.settings.pushToTalk));
         const bool cleanActive = micOn && st.settings.cleanMicMode > 0;
         R.DrawButton(L.cleanMicModeRc, 6.0f, CleanMicModeLabel(st.settings.cleanMicMode),
                      cleanActive ? theme::Rgba(24, 62, 56) : (isHov(HitId::CleanMicModeBtn) ? theme::kSurfaceHover : theme::kSurface),
@@ -2895,9 +2924,13 @@ void PaintMainWindowD2d(UiState& st) {
     // 4. Footer ribbon
     R.DrawLabel(st.statusText, L.statusTextRc, TextStyle::Caption, theme::kTextSec,
                 DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true, false, false);
-    const std::wstring hkBadge = FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord) +
-                                 L" Record  \u2022  " +
-                                 FormatHotkey(st.settings.hotkeyPauseMod, st.settings.hotkeyPause) + L" Pause";
+    std::wstring hkBadge = FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord) +
+                           L" Rec  \u2022  " +
+                           FormatHotkey(st.settings.hotkeyPauseMod, st.settings.hotkeyPause) + L" Pause";
+    if (st.settings.enableMic) {
+        hkBadge += L"  \u2022  " + FormatHotkey(st.settings.hotkeyMicMuteMod, st.settings.hotkeyMicMute) +
+                   (st.settings.pushToTalk ? L" PTT" : L" Mic");
+    }
     R.DrawLabel(hkBadge, L.footerRightRc, TextStyle::Caption, theme::kTextMuted, DWRITE_TEXT_ALIGNMENT_TRAILING);
 
     if (!st.usesDwmCorners) {
@@ -3257,7 +3290,10 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             RequestRepaint(st);
             return;
         case HitId::MicToggle:
-            if (rec) return;
+            if (rec) {
+                HandleMicMuteToggle(st);
+                return;
+            }
             st.settings.enableMic = !st.settings.enableMic;
             SaveAppSettings(st.settings);
             StartUiAnimation(st);
@@ -4108,8 +4144,13 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow, bool startMinimized) {
                 UpdateTrayIconState(state, state.engine.IsRecording(), state.engine.IsPaused());
                 RefreshIdleTelemetry(state);
                 const std::wstring keyName = FormatHotkey(mod, vk);
-                if (state.settings.hotkeyRecord == state.settings.hotkeyPause &&
-                    state.settings.hotkeyRecordMod == state.settings.hotkeyPauseMod) {
+                const bool clashRecPause = (state.settings.hotkeyRecord == state.settings.hotkeyPause &&
+                                            state.settings.hotkeyRecordMod == state.settings.hotkeyPauseMod);
+                const bool clashRecMic = (state.settings.hotkeyRecord == state.settings.hotkeyMicMute &&
+                                          state.settings.hotkeyRecordMod == state.settings.hotkeyMicMuteMod);
+                const bool clashPauseMic = (state.settings.hotkeyPause == state.settings.hotkeyMicMute &&
+                                            state.settings.hotkeyPauseMod == state.settings.hotkeyMicMuteMod);
+                if (clashRecPause || clashRecMic || clashPauseMic) {
                     SetUiStatus(state, L"Hotkey set to " + keyName + L" (matches other key - pick a unique key).");
                 } else if (!hkOk) {
                     SetUiStatus(state, L"Hotkey " + keyName + L" may be in use by another app.");

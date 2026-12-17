@@ -184,10 +184,12 @@ void TrimStudio::StartPreviewWorker(const std::wstring& srcPathW, HWND targetHwn
                 if (targetSec >= rangeEnd - 0.02) {
                     targetSec = rangeStart;
                     doPlaySeek = true;
+                    anchorSec = rangeStart;
+                    anchorUs = NowMicroseconds();
                     {
                         std::lock_guard<std::mutex> lock(previewMutex_);
-                        playAnchorSec_ = rangeStart;
-                        playAnchorUs_ = NowMicroseconds();
+                        playAnchorSec_ = anchorSec;
+                        playAnchorUs_ = anchorUs;
                     }
                     if (playActive_.load(std::memory_order_acquire) && playGen_.load(std::memory_order_acquire) == gen) {
                         audioPlayer_.Start(srcUtf8, rangeStart, rangeEnd, audioMuted_.load(std::memory_order_relaxed));
@@ -472,7 +474,7 @@ void TrimStudio::Paint() {
 
     // Header
     DrawLabel(L"Review & Trim Studio", D2D1::RectF(20.0f, 10.0f, dipW_ - 56.0f, 32.0f), fmtTitle_.Get(), theme::kText);
-    const std::wstring subStr = origStem_ + origExt_ + L"  (" + ui::FormatSecondsTenth(durationSec_) + L")  •  Space: Play  •  ←/→: Step  •  M: Mute";
+    const std::wstring subStr = origStem_ + origExt_ + L"  (" + ui::FormatSecondsTenth(durationSec_) + L")  •  Space: Play  •  ←/→: Step  •  I/O: Trim  •  M: Mute";
     DrawLabel(subStr, D2D1::RectF(20.0f, 32.0f, dipW_ - 56.0f, 48.0f), fmtCaption_.Get(), theme::kTextMuted);
 
     drawCard(closeBtnRc_, 7.0f, (hoveredBtn_ == 5) ? theme::kAccentRed : theme::kCard, theme::kCardBorder);
@@ -960,6 +962,28 @@ LRESULT CALLBACK TrimStudio::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 const bool shiftHeld = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
                 const double step = shiftHeld ? 0.1 : 0.033333;
                 self->StepPlayhead((wParam == VK_RIGHT) ? step : -step);
+                return 0;
+            }
+            if (wParam == 'I' && self->activeField_ == 0) {
+                const double ph = self->playheadSec_.load(std::memory_order_relaxed);
+                self->startSec_ = std::clamp(ph, 0.0, std::max(0.0, self->endSec_ - 0.1));
+                self->SyncTimestampStrings();
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (wParam == 'O' && self->activeField_ == 0) {
+                const double ph = self->playheadSec_.load(std::memory_order_relaxed);
+                self->endSec_ = std::clamp(ph, std::min(self->durationSec_, self->startSec_ + 0.1), self->durationSec_);
+                self->SyncTimestampStrings();
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if ((wParam == VK_HOME || wParam == VK_END) && self->activeField_ == 0) {
+                self->StopPlayback();
+                const double target = (wParam == VK_HOME) ? self->startSec_ : self->endSec_;
+                self->playheadSec_.store(target, std::memory_order_relaxed);
+                self->RequestPreviewFrame(target);
+                InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
             if ((GetKeyState(VK_CONTROL) & 0x8000) && wParam == 'V' && self->activeField_ != 0) {

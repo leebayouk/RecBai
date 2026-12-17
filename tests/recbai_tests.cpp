@@ -164,7 +164,43 @@ int main() {
         player.Stop();
 
         fr::VideoFramePreviewer previewer;
-        assert(!previewer.Open(""));
+        assert(!previewer.Open("", false));
+    }
+
+    // 7. Concurrent lock-free AudioMixer SPSC + Clear() stress test & NotifyMuted() gate reset
+    {
+        fr::AudioMixer mixer;
+        mixer.Configure(48000, 2, 48000, 1);
+        std::atomic<bool> done{false};
+        std::thread micProd([&]() {
+            std::vector<float> chunk(480, 0.25f);
+            for (int i = 0; i < 4000; ++i) {
+                mixer.PushMicSamples(chunk.data(), 480, 48000, 1);
+                if ((i % 500) == 250) mixer.Clear();
+            }
+            done.store(true, std::memory_order_release);
+        });
+        std::vector<float> sysBuf(960, 0.1f);
+        while (!done.load(std::memory_order_acquire)) {
+            std::fill(sysBuf.begin(), sysBuf.end(), 0.1f);
+            mixer.MixIntoSystem(sysBuf, 1.0f, 1.0f);
+            for (float s : sysBuf) {
+                assert(std::isfinite(s) && s >= -1.0f && s <= 1.0f);
+            }
+        }
+        micProd.join();
+
+        // NotifyMuted() should immediately close the gate so a subsequent silence block stays silent
+        mixer.ResetCleanMic();
+        std::vector<float> loud(480, 0.3f);
+        for (int i = 0; i < 15; ++i) {
+            for (size_t k = 0; k < 480; ++k) loud[k] = 0.25f * static_cast<float>(std::sin(kTwoPi * 440.0 * k / 48000.0));
+            mixer.ProcessCleanMic(loud, 48000, 1, 2, 0);
+        }
+        mixer.NotifyMuted();
+        std::vector<float> quiet(480, 0.003f);
+        mixer.ProcessCleanMic(quiet, 48000, 1, 2, 0);
+        assert(fr::AudioMixer::ComputePeak(quiet.data(), quiet.size(), 1.0f) < 0.001f);
     }
 
     std::cout << "ALL_RECBAI_TESTS_PASSED\n";

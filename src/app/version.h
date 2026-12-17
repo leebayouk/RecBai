@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.3.0"
+#define RECBAI_VERSION "2.3.1"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.3.0 (Latest)\n"
+    L"v2.3.1 (Latest)\n"
+    L"\u2022 Deep engine hardening: fixed AudioMixer::Clear data race, eliminated separate-track WASAPI heap allocations with SPSC buffer recycling, disabled per-thumbnail D3D11 device creation in Clips, and upgraded Trim Studio with QPC-extrapolated IAudioClock sync, EOF audio drain, I/O/Home/End shortcuts, and live Mic Mute toggle.\n\n"
+    L"v2.3.0\n"
     L"\u2022 Lock-free SPSC AudioMixer ring buffer + 3-band spectral/transient Clean Mic DSP (suppresses fan noise & keyboard clicks), Separate Audio Tracks (Mixed + Game + Mic), and Global Mic Mute / Push-to-Talk hotkey with Status Overlay MUTE indicator.\n"
     L"\u2022 Live Mbps bitrate telemetry, disk-persisted Clips thumbnails, Trim Studio IAudioClock A/V sync, D3D11 GPU YUV->BGRA preview scaling, Left/Right frame stepping, Save Copy, and automated CTest unit tests in CI.\n\n"
     L"v2.2.2\n"

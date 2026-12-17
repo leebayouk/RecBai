@@ -41,6 +41,8 @@ public:
     // Pop recycled heap buffers returned by the muxer thread to avoid per-frame allocations.
     void AcquireVideoBuffer(std::vector<uint8_t>& outBuf) noexcept;
     void AcquireAudioBuffer(std::vector<float>& outBuf) noexcept;
+    void AcquireGameAudioBuffer(std::vector<float>& outBuf) noexcept;
+    void AcquireMicAudioBuffer(std::vector<float>& outBuf) noexcept;
 
     uint64_t VideoPacketsWritten() const noexcept {
         return videoWritten_.load(std::memory_order_relaxed);
@@ -60,6 +62,8 @@ private:
     SpscQueue<AudioChunk> micAudioQueue_;
     SpscQueue<std::vector<uint8_t>> freeVideoBufs_;
     SpscQueue<std::vector<float>> freeAudioBufs_;
+    SpscQueue<std::vector<float>> freeGameAudioBufs_;
+    SpscQueue<std::vector<float>> freeMicAudioBufs_;
 
     std::mutex wakeMutex_;
     std::condition_variable wakeCv_;

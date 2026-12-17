@@ -1,4 +1,5 @@
 #include "mux/quick_trim.h"
+#include "util/clock.h"
 #include "util/logger.h"
 
 #ifdef _WIN32
@@ -747,8 +748,9 @@ void VideoFramePreviewer::Close() {
     videoStreamIdx_ = -1;
 }
 
-bool VideoFramePreviewer::Open(const std::string& inputPath) {
+bool VideoFramePreviewer::Open(const std::string& inputPath, bool useGpuScaler) {
     Close();
+    useGpuScaler_ = useGpuScaler;
 #ifdef FR_ENABLE_FFMPEG
     if (inputPath.empty()) return false;
 
@@ -861,8 +863,10 @@ bool VideoFramePreviewer::SeekAndDecode(double targetSec,
             outFrameSec = frameSec;
             if (frameSec >= targetSec - 0.02 || decodedCount >= kMaxDecodeSteps) {
                 #ifdef _WIN32
-                if (!gpuScaler_) gpuScaler_ = new GpuPreviewScaler();
-                if (static_cast<GpuPreviewScaler*>(gpuScaler_)->Convert(f, maxW, maxH, outBgra, outW, outH)) return true;
+                if (useGpuScaler_) {
+                    if (!gpuScaler_) gpuScaler_ = new GpuPreviewScaler();
+                    if (static_cast<GpuPreviewScaler*>(gpuScaler_)->Convert(f, maxW, maxH, outBgra, outW, outH)) return true;
+                }
 #endif
                 return ConvertFrameToBgraScaled(f, maxW, maxH, outBgra, outW, outH);
             }
@@ -877,8 +881,10 @@ bool VideoFramePreviewer::SeekAndDecode(double targetSec,
     }
     if (gotAnyFrame) {
         #ifdef _WIN32
-                if (!gpuScaler_) gpuScaler_ = new GpuPreviewScaler();
-                if (static_cast<GpuPreviewScaler*>(gpuScaler_)->Convert(f, maxW, maxH, outBgra, outW, outH)) return true;
+                if (useGpuScaler_) {
+                    if (!gpuScaler_) gpuScaler_ = new GpuPreviewScaler();
+                    if (static_cast<GpuPreviewScaler*>(gpuScaler_)->Convert(f, maxW, maxH, outBgra, outW, outH)) return true;
+                }
 #endif
                 return ConvertFrameToBgraScaled(f, maxW, maxH, outBgra, outW, outH);
     }
@@ -914,8 +920,10 @@ bool VideoFramePreviewer::DecodeNextFrame(double minTargetSec,
         outFrameSec = frameSec;
         if (frameSec >= minTargetSec - 0.008) {
             #ifdef _WIN32
-                if (!gpuScaler_) gpuScaler_ = new GpuPreviewScaler();
-                if (static_cast<GpuPreviewScaler*>(gpuScaler_)->Convert(f, maxW, maxH, outBgra, outW, outH)) return true;
+                if (useGpuScaler_) {
+                    if (!gpuScaler_) gpuScaler_ = new GpuPreviewScaler();
+                    if (static_cast<GpuPreviewScaler*>(gpuScaler_)->Convert(f, maxW, maxH, outBgra, outW, outH)) return true;
+                }
 #endif
                 return ConvertFrameToBgraScaled(f, maxW, maxH, outBgra, outW, outH);
         }
@@ -940,8 +948,10 @@ bool VideoFramePreviewer::DecodeNextFrame(double minTargetSec,
             outFrameSec = frameSec;
             if (frameSec >= minTargetSec - 0.008 || steps >= kMaxSeqSteps) {
                 #ifdef _WIN32
-                if (!gpuScaler_) gpuScaler_ = new GpuPreviewScaler();
-                if (static_cast<GpuPreviewScaler*>(gpuScaler_)->Convert(f, maxW, maxH, outBgra, outW, outH)) return true;
+                if (useGpuScaler_) {
+                    if (!gpuScaler_) gpuScaler_ = new GpuPreviewScaler();
+                    if (static_cast<GpuPreviewScaler*>(gpuScaler_)->Convert(f, maxW, maxH, outBgra, outW, outH)) return true;
+                }
 #endif
                 return ConvertFrameToBgraScaled(f, maxW, maxH, outBgra, outW, outH);
             }
@@ -970,7 +980,7 @@ bool ExtractVideoThumbnailAndDuration(const std::string& inputPath,
         return false;
     }
     VideoFramePreviewer previewer;
-    if (!previewer.Open(inputPath)) {
+    if (!previewer.Open(inputPath, false)) {
         return false;
     }
     const double sampleSec = (outDurationSec > 2.0) ? std::min(1.5, outDurationSec * 0.12) : 0.0;
@@ -1117,13 +1127,27 @@ ClipAudioPlayer::~ClipAudioPlayer() {
     Stop();
 }
 
+double ClipAudioPlayer::GetPlaybackSec() const noexcept {
+    const double anchor = clockAnchorSec_.load(std::memory_order_acquire);
+    if (anchor < 0.0) return -1.0;
+#ifdef _WIN32
+    const int64_t qpcUs = clockAnchorQpcUs_.load(std::memory_order_acquire);
+    if (qpcUs > 0) {
+        const int64_t deltaUs = std::clamp<int64_t>(NowMicroseconds() - qpcUs, 0, 250'000LL);
+        return anchor + static_cast<double>(deltaUs) / 1'000'000.0;
+    }
+#endif
+    return anchor;
+}
+
 void ClipAudioPlayer::Stop() {
     std::lock_guard<std::mutex> lock(lifecycleMutex_);
     stopFlag_.store(true, std::memory_order_release);
     if (worker_.joinable()) {
         worker_.join();
     }
-    playbackSec_.store(-1.0, std::memory_order_release);
+    clockAnchorQpcUs_.store(0, std::memory_order_release);
+    clockAnchorSec_.store(-1.0, std::memory_order_release);
 }
 
 void ClipAudioPlayer::Start(const std::string& inputPath, double startSec, double endSec, bool muted) {
@@ -1133,7 +1157,8 @@ void ClipAudioPlayer::Start(const std::string& inputPath, double startSec, doubl
         worker_.join();
     }
     muted_.store(muted, std::memory_order_relaxed);
-    playbackSec_.store(-1.0, std::memory_order_release);
+    clockAnchorQpcUs_.store(0, std::memory_order_release);
+    clockAnchorSec_.store(-1.0, std::memory_order_release);
     stopFlag_.store(false, std::memory_order_release);
 #if defined(_WIN32) && defined(FR_ENABLE_FFMPEG)
     if (inputPath.empty() || endSec <= startSec + 0.05) return;
@@ -1158,7 +1183,8 @@ void ClipAudioPlayer::Start(const std::string& inputPath, double startSec, doubl
         Microsoft::WRL::ComPtr<IAudioClock> audioClock;
 
         auto cleanup = [&]() {
-            playbackSec_.store(-1.0, std::memory_order_release);
+            clockAnchorQpcUs_.store(0, std::memory_order_release);
+            clockAnchorSec_.store(-1.0, std::memory_order_release);
             if (client) client->Stop();
             audioClock.Reset();
             render.Reset();
@@ -1237,7 +1263,25 @@ void ClipAudioPlayer::Start(const std::string& inputPath, double startSec, doubl
             cleanup();
             return;
         }
-        playbackSec_.store(startSec, std::memory_order_release);
+        double audioOriginSec = startSec;
+        bool hasAudioOrigin = false;
+        int64_t lastClockPollUs = 0;
+        auto sampleAudioClock = [&](bool force) {
+            if (!audioClock || clockFreq == 0) return;
+            const int64_t nowUs = NowMicroseconds();
+            if (!force && (nowUs - lastClockPollUs) < 40'000LL) return;
+            UINT64 pos = 0;
+            UINT64 qpc100ns = 0;
+            if (SUCCEEDED(audioClock->GetPosition(&pos, &qpc100ns))) {
+                lastClockPollUs = nowUs;
+                const double sec = audioOriginSec + static_cast<double>(pos) / static_cast<double>(clockFreq);
+                const int64_t stampUs = (qpc100ns > 0) ? static_cast<int64_t>(qpc100ns / 10ULL) : nowUs;
+                clockAnchorQpcUs_.store(stampUs, std::memory_order_release);
+                clockAnchorSec_.store(sec, std::memory_order_release);
+            }
+        };
+        clockAnchorQpcUs_.store(NowMicroseconds(), std::memory_order_release);
+        clockAnchorSec_.store(startSec, std::memory_order_release);
 
         const uint32_t outRate = std::max<uint32_t>(8000u, mixFmt->nSamplesPerSec);
         const uint16_t outCh = std::max<uint16_t>(1u, mixFmt->nChannels);
@@ -1265,6 +1309,11 @@ void ClipAudioPlayer::Start(const std::string& inputPath, double startSec, doubl
                 return;
             }
             if (sec + 0.05 < startSec) return;
+            if (!hasAudioOrigin) {
+                hasAudioOrigin = true;
+                audioOriginSec = std::max(0.0, sec);
+                sampleAudioClock(true);
+            }
 
             const uint32_t srcRate = static_cast<uint32_t>(std::max(8000, af->sample_rate));
             const int srcCh = std::max(1, af->ch_layout.nb_channels);
@@ -1317,13 +1366,7 @@ void ClipAudioPlayer::Start(const std::string& inputPath, double startSec, doubl
 
             uint32_t written = 0;
             while (written < dstFrames && !stopFlag_.load(std::memory_order_acquire)) {
-                if (audioClock && clockFreq > 0) {
-                    UINT64 pos = 0;
-                    if (SUCCEEDED(audioClock->GetPosition(&pos, nullptr))) {
-                        playbackSec_.store(startSec + static_cast<double>(pos) / static_cast<double>(clockFreq),
-                                           std::memory_order_release);
-                    }
-                }
+                sampleAudioClock(false);
                 UINT32 padding = 0;
                 if (FAILED(client->GetCurrentPadding(&padding))) break;
                 const UINT32 avail = (bufFrames > padding) ? (bufFrames - padding) : 0u;
@@ -1362,6 +1405,14 @@ void ClipAudioPlayer::Start(const std::string& inputPath, double startSec, doubl
                 }
             }
             av_packet_unref(p);
+        }
+
+        // Drain remaining ~100 ms buffered in WASAPI so the end of the clip is never abruptly clipped.
+        for (int drainWait = 0; drainWait < 40 && !stopFlag_.load(std::memory_order_acquire); ++drainWait) {
+            UINT32 padding = 0;
+            if (FAILED(client->GetCurrentPadding(&padding)) || padding == 0) break;
+            sampleAudioClock(false);
+            Sleep(5);
         }
 
         cleanup();

@@ -35,7 +35,6 @@ public:
     void Clear() noexcept {
         clearTargetHead_.store(head_.load(std::memory_order_acquire), std::memory_order_release);
         clearRequested_.store(true, std::memory_order_release);
-        lastMicOut_.fill(0.0f);
     }
 
     static float SoftLimit(float v) noexcept {
@@ -326,6 +325,14 @@ public:
                 samples[base + c] = SoftLimit(samples[base + c] * totalGain);
             }
         }
+    }
+
+    // Called on the mic capture thread while muted so unmuting never triggers a stale-gate pop.
+    void NotifyMuted() noexcept {
+        micGateOpen_ = false;
+        micHoldRemaining_ = 0;
+        micAttackAccum_ = 0;
+        micGateGain_ = 0.0f;
     }
 
     void ResetCleanMic() noexcept {

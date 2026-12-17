@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.3.1
+- **Audio Pipeline Hardening & Zero-Alloc Multi-Track (`src/audio/audio_mixer.h`, `src/mux/async_writer.h/.cpp`, `src/app/recorder_engine.cpp`):**
+  - Fixed a consumer/control-thread data race in `AudioMixer::Clear()` on `lastMicOut_` and added `NotifyMuted()` to reset gate state cleanly while muted.
+  - Added `freeGameAudioBufs_` and `freeMicAudioBufs_` lock-free SPSC recycling pools in `AsyncWriter` so Separate Audio Tracks no longer heap-allocate on real-time WASAPI threads.
+  - Reset the live bitrate sampling window on resume from Pause so Mbps telemetry stays accurate.
+- **Trim Studio & Clips Performance/UX (`src/mux/quick_trim.h/.cpp`, `src/ui/trim_studio.cpp`, `src/app/win32_ui.cpp`):**
+  - Added `useGpuScaler` flag to `VideoFramePreviewer::Open()` and disabled D3D11 device/shader creation for one-shot 128x72 Clips thumbnails.
+  - Upgraded `ClipAudioPlayer` with QPC-extrapolated `IAudioClock::GetPosition` polling (~40 ms cadence), first-frame PTS origin alignment, and WASAPI EOF buffer draining (no last-100ms cutoff).
+  - Fixed Trim Studio loop-wraparound anchor reset and added `I` (set Start), `O` (set End), `Home`, and `End` shortcuts.
+  - Added 3-way hotkey conflict detection (Record/Pause/Mic), disk thumbnail cache pruning (capped at 200 files), footer Mic hotkey badge, and one-click live Mic Mute toggle on the Audio Mixer.
+
 ## v2.3.0
 - **Lock-Free AudioMixer & 3-Band Spectral Clean Mic (`src/audio/audio_mixer.h`):**
   - Replaced `std::mutex` + `std::deque` with a lock-free power-of-two SPSC ring buffer (32,768 floats, zero locks and zero heap allocations on WASAPI Pro Audio threads).

@@ -257,7 +257,7 @@ struct AudioTrackState {
 
 AsyncWriter::AsyncWriter()
     : videoQueue_(512), audioQueue_(1024), gameAudioQueue_(1024), micAudioQueue_(1024),
-      freeVideoBufs_(64), freeAudioBufs_(128) {}
+      freeVideoBufs_(64), freeAudioBufs_(128), freeGameAudioBufs_(128), freeMicAudioBufs_(128) {}
 
 AsyncWriter::~AsyncWriter() {
     Stop();
@@ -511,10 +511,18 @@ bool AsyncWriter::Start(const WriterConfig& config) {
                 }
                 while (gameAudioQueue_.TryPop(chunk)) {
                     gameTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_);
+                    if (chunk.samples.capacity() > 0) {
+                        chunk.samples.clear();
+                        (void)freeGameAudioBufs_.TryPush(std::move(chunk.samples));
+                    }
                     didWork = true;
                 }
                 while (micAudioQueue_.TryPop(chunk)) {
                     micTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_);
+                    if (chunk.samples.capacity() > 0) {
+                        chunk.samples.clear();
+                        (void)freeMicAudioBufs_.TryPush(std::move(chunk.samples));
+                    }
                     didWork = true;
                 }
             }
@@ -646,6 +654,18 @@ void AsyncWriter::AcquireVideoBuffer(std::vector<uint8_t>& outBuf) noexcept {
 
 void AsyncWriter::AcquireAudioBuffer(std::vector<float>& outBuf) noexcept {
     if (!freeAudioBufs_.TryPop(outBuf)) {
+        outBuf.clear();
+    }
+}
+
+void AsyncWriter::AcquireGameAudioBuffer(std::vector<float>& outBuf) noexcept {
+    if (!freeGameAudioBufs_.TryPop(outBuf)) {
+        outBuf.clear();
+    }
+}
+
+void AsyncWriter::AcquireMicAudioBuffer(std::vector<float>& outBuf) noexcept {
+    if (!freeMicAudioBufs_.TryPop(outBuf)) {
         outBuf.clear();
     }
 }
