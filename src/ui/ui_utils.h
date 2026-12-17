@@ -18,7 +18,7 @@
 namespace fr::ui {
 
 constexpr int kWindowRadiusDip = 14;
-constexpr COLORREF kColCardBorder = RGB(42, 50, 68);
+constexpr COLORREF kColCardBorder = RGB(44, 48, 58);
 
 inline int S(int px, UINT dpi) noexcept {
     return MulDiv(px, static_cast<int>(dpi > 0 ? dpi : 96u), 96);

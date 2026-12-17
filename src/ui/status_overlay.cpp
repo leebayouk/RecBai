@@ -74,7 +74,7 @@ void StatusOverlay::Paint() {
     if (!rt_ || !brush_ || !textFmt_) return;
 
     rt_->BeginDraw();
-    rt_->Clear(theme::Rgba(12, 15, 22));
+    rt_->Clear(theme::Rgba(18, 20, 24));
 
     if (!usesDwmCorners_) {
         brush_->SetColor(theme::kCardBorder);

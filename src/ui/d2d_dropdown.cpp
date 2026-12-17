@@ -124,7 +124,7 @@ void D2dDropdown::Paint() {
             rt_->FillRoundedRectangle(D2D1::RoundedRect(itemRc, 5.0f, 5.0f), brush_.Get());
         }
         if (isSel) {
-            brush_->SetColor(theme::kAccentBlue);
+            brush_->SetColor(theme::kAccentAmber);
             const D2D1_RECT_F bar{itemRc.left + 3.0f, itemRc.top + 5.0f, itemRc.left + 6.0f, itemRc.bottom - 5.0f};
             rt_->FillRoundedRectangle(D2D1::RoundedRect(bar, 1.5f, 1.5f), brush_.Get());
         }
@@ -175,7 +175,7 @@ LRESULT CALLBACK D2dDropdown::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 constexpr DWORD kDwmwaBorderCol = 34;
                 constexpr int kRoundSmall = 3;
                 if (SUCCEEDED(DwmSetWindowAttribute(hwnd, kDwmwaCornerPref, &kRoundSmall, sizeof(kRoundSmall)))) {
-                    const COLORREF bc = RGB(56, 66, 88);
+                    const COLORREF bc = RGB(52, 57, 68);
                     DwmSetWindowAttribute(hwnd, kDwmwaBorderCol, &bc, sizeof(bc));
                     self->usesDwmCorners_ = true;
                 } else {

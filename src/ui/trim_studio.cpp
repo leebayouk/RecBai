@@ -509,19 +509,32 @@ void TrimStudio::Paint() {
                   previewCardRc_, fmtSmall_.Get(), theme::kTextMuted, DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
-    // 2. Dual-Thumb Range Timeline + Audio Waveform
+    // 2. Dual-Thumb Range Timeline + Audio Waveform (Preview 3 Minimal Studio Style)
     drawCard(timelineCardRc_, 11.0f, theme::kCard, theme::kCardBorder);
-    drawCard(playBtnRc_, 8.0f, (hoveredBtn_ == 1) ? theme::kAccentBlue : theme::kSurface, theme::kCardBorder);
-    DrawLabel(playing_ ? L"\u275A\u275A" : L"\u25B6", playBtnRc_, fmtBold_.Get(), theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
+    drawCard(playBtnRc_, 8.0f, playing_ ? theme::Rgba(245, 166, 35, 0.20f) : ((hoveredBtn_ == 1) ? theme::kSurfaceHover : theme::kSurface),
+             playing_ ? theme::kAccentAmber : theme::kCardBorder);
+    DrawLabel(playing_ ? L"\u275A\u275A" : L"\u25B6", playBtnRc_, fmtBold_.Get(),
+              playing_ ? theme::kAccentAmberHi : theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
     const bool muted = audioMuted_.load(std::memory_order_relaxed);
     drawCard(muteBtnRc_, 8.0f, muted ? theme::Rgba(80, 28, 36) : ((hoveredBtn_ == 6) ? theme::kSurfaceHover : theme::kSurface),
              muted ? theme::kAccentRed : theme::kCardBorder);
     DrawLabel(muted ? L"M" : L"\u266A", muteBtnRc_, fmtBold_.Get(), muted ? theme::kAccentRedHi : theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
 
-    drawCard(timelineTrackRc_, 7.0f, theme::kWell, theme::kCardBorder);
+    drawCard(timelineTrackRc_, 8.0f, theme::kWell, theme::kCardBorder);
     const float sx = SecToDipX(startSec_);
     const float ex = SecToDipX(endSec_);
     const float px = SecToDipX(playheadSec_.load(std::memory_order_relaxed));
+
+    // Subtle timeline tick marks along top edge
+    {
+        brush_->SetColor(theme::Rgba(112, 118, 130, 0.28f));
+        const float trackW = timelineTrackRc_.right - timelineTrackRc_.left - 8.0f;
+        for (int t = 1; t < 16; ++t) {
+            const float tx = timelineTrackRc_.left + 4.0f + trackW * (static_cast<float>(t) / 16.0f);
+            const float th = ((t % 4) == 0) ? 5.0f : 3.0f;
+            rt_->DrawLine(D2D1::Point2F(tx, timelineTrackRc_.top + 1.0f), D2D1::Point2F(tx, timelineTrackRc_.top + 1.0f + th), brush_.Get(), 1.0f);
+        }
+    }
 
     // Draw audio amplitude waveform bars
     {
@@ -529,22 +542,24 @@ void TrimStudio::Paint() {
         if (!waveformPeaks_.empty()) {
             const float trackW = timelineTrackRc_.right - timelineTrackRc_.left - 8.0f;
             const float midY = (timelineTrackRc_.top + timelineTrackRc_.bottom) * 0.5f;
-            const float maxBarH = (timelineTrackRc_.bottom - timelineTrackRc_.top) * 0.40f;
+            const float maxBarH = (timelineTrackRc_.bottom - timelineTrackRc_.top) * 0.38f;
             const size_t n = waveformPeaks_.size();
             const float step = trackW / static_cast<float>(n);
             const float barW = std::max(1.5f, step - 1.5f);
+            brush_->SetColor(theme::Rgba(112, 118, 130, 0.22f));
+            rt_->DrawLine(D2D1::Point2F(timelineTrackRc_.left + 4.0f, midY), D2D1::Point2F(timelineTrackRc_.right - 4.0f, midY), brush_.Get(), 1.0f);
             for (size_t i = 0; i < n; ++i) {
                 const float bx = timelineTrackRc_.left + 4.0f + static_cast<float>(i) * step;
-                const float bh = std::max(2.0f, waveformPeaks_[i] * maxBarH);
+                const float bh = std::max(1.8f, waveformPeaks_[i] * maxBarH);
                 const bool inSel = (bx >= sx && bx <= ex);
-                brush_->SetColor(inSel ? theme::Rgba(96, 165, 250, 0.65f) : theme::Rgba(71, 85, 105, 0.35f));
-                rt_->FillRectangle(D2D1::RectF(bx, midY - bh, bx + barW, midY + bh), brush_.Get());
+                brush_->SetColor(inSel ? theme::Rgba(96, 178, 248, 0.80f) : theme::Rgba(112, 118, 130, 0.32f));
+                rt_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx, midY - bh, bx + barW, midY + bh), 1.0f, 1.0f), brush_.Get());
             }
         }
     }
 
     // Dim trimmed-out regions
-    brush_->SetColor(theme::Rgba(8, 10, 16, 0.55f));
+    brush_->SetColor(theme::Rgba(10, 12, 16, 0.58f));
     if (sx > timelineTrackRc_.left + 1.0f) {
         rt_->FillRectangle(D2D1::RectF(timelineTrackRc_.left + 1.0f, timelineTrackRc_.top + 1.0f, sx, timelineTrackRc_.bottom - 1.0f), brush_.Get());
     }
@@ -552,56 +567,61 @@ void TrimStudio::Paint() {
         rt_->FillRectangle(D2D1::RectF(ex, timelineTrackRc_.top + 1.0f, timelineTrackRc_.right - 1.0f, timelineTrackRc_.bottom - 1.0f), brush_.Get());
     }
 
-    // Highlighted selection border
-    brush_->SetColor(theme::kAccentBlue);
-    rt_->DrawRectangle(D2D1::RectF(sx, timelineTrackRc_.top + 1.0f, std::max(sx + 2.0f, ex), timelineTrackRc_.bottom - 1.0f), brush_.Get(), 1.5f);
+    // Warm Amber selection bracket & subtle amber tint
+    const D2D1_RECT_F selRc{sx, timelineTrackRc_.top + 1.0f, std::max(sx + 2.0f, ex), timelineTrackRc_.bottom - 1.0f};
+    brush_->SetColor(theme::Rgba(245, 166, 35, 0.08f));
+    rt_->FillRectangle(selRc, brush_.Get());
+    brush_->SetColor(theme::kAccentAmber);
+    rt_->DrawRoundedRectangle(D2D1::RoundedRect(selRc, 4.0f, 4.0f), brush_.Get(), 1.5f);
 
-    // Playhead needle (white)
+    // Playhead needle (white) with top circular cap
     brush_->SetColor(theme::kText);
-    rt_->DrawLine(D2D1::Point2F(px, timelineTrackRc_.top + 2.0f), D2D1::Point2F(px, timelineTrackRc_.bottom - 2.0f), brush_.Get(), 1.8f);
+    rt_->DrawLine(D2D1::Point2F(px, timelineTrackRc_.top), D2D1::Point2F(px, timelineTrackRc_.bottom), brush_.Get(), 1.6f);
+    rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(px, timelineTrackRc_.top), 3.2f, 3.2f), brush_.Get());
 
-    // Start handle (blue) and End handle (green)
-    auto drawHandle = [&](float hx, const D2D1_COLOR_F& col) {
-        const D2D1_RECT_F hRc{hx - 5.0f, timelineTrackRc_.top - 2.0f, hx + 5.0f, timelineTrackRc_.bottom + 2.0f};
-        brush_->SetColor(col);
+    // Amber Start & End trim handles with dark grip lines
+    auto drawHandle = [&](float hx) {
+        const D2D1_RECT_F hRc{hx - 5.0f, timelineTrackRc_.top - 1.0f, hx + 5.0f, timelineTrackRc_.bottom + 1.0f};
+        brush_->SetColor(theme::kAccentAmber);
         rt_->FillRoundedRectangle(D2D1::RoundedRect(hRc, 3.0f, 3.0f), brush_.Get());
-        brush_->SetColor(theme::kText);
-        rt_->DrawLine(D2D1::Point2F(hx, hRc.top + 12.0f), D2D1::Point2F(hx, hRc.bottom - 12.0f), brush_.Get(), 1.2f);
+        brush_->SetColor(theme::kDarkText);
+        rt_->DrawLine(D2D1::Point2F(hx - 1.4f, hRc.top + 12.0f), D2D1::Point2F(hx - 1.4f, hRc.bottom - 12.0f), brush_.Get(), 1.1f);
+        rt_->DrawLine(D2D1::Point2F(hx + 1.4f, hRc.top + 12.0f), D2D1::Point2F(hx + 1.4f, hRc.bottom - 12.0f), brush_.Get(), 1.1f);
     };
-    drawHandle(sx, theme::kAccentBlue);
-    drawHandle(ex, theme::kAccentGreen);
+    drawHandle(sx);
+    drawHandle(ex);
 
     // 3. Name & Timestamp Fields Card
     drawCard(fieldsCardRc_, 11.0f, theme::kCard, theme::kCardBorder);
     DrawLabel(L"Name:", D2D1::RectF(28.0f, 422.0f, 74.0f, 448.0f), fmtSmall_.Get(), theme::kTextSec);
-    drawCard(nameFieldRc_, 6.0f, theme::kSurface, (activeField_ == 1) ? theme::kAccentBlue : theme::kCardBorder);
+    drawCard(nameFieldRc_, 6.0f, theme::kWell, (activeField_ == 1) ? theme::kAccentAmber : theme::kCardBorder);
     const std::wstring nameDisp = (activeField_ == 1) ? (nameText_ + L"|") : nameText_;
     DrawLabel(nameDisp, D2D1::RectF(nameFieldRc_.left + 8.0f, nameFieldRc_.top, nameFieldRc_.right - 8.0f, nameFieldRc_.bottom),
               fmtSmall_.Get(), theme::kText);
     DrawLabel(origExt_, D2D1::RectF(nameFieldRc_.right + 6.0f, 422.0f, dipW_ - 26.0f, 448.0f), fmtCaption_.Get(), theme::kTextMuted);
 
-    DrawLabel(L"Start:", D2D1::RectF(28.0f, 456.0f, 74.0f, 482.0f), fmtSmall_.Get(), theme::kAccentBlueHi);
-    drawCard(startFieldRc_, 6.0f, theme::kSurface, (activeField_ == 2) ? theme::kAccentBlue : theme::kCardBorder);
+    DrawLabel(L"Start:", D2D1::RectF(28.0f, 456.0f, 74.0f, 482.0f), fmtSmall_.Get(), theme::kAccentAmberHi);
+    drawCard(startFieldRc_, 6.0f, theme::kWell, (activeField_ == 2) ? theme::kAccentAmber : theme::kCardBorder);
     DrawLabel((activeField_ == 2) ? (startText_ + L"|") : startText_, startFieldRc_, fmtSmall_.Get(), theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
 
-    DrawLabel(L"End:", D2D1::RectF(184.0f, 456.0f, 226.0f, 482.0f), fmtSmall_.Get(), theme::kAccentGreen);
-    drawCard(endFieldRc_, 6.0f, theme::kSurface, (activeField_ == 3) ? theme::kAccentGreen : theme::kCardBorder);
+    DrawLabel(L"End:", D2D1::RectF(184.0f, 456.0f, 226.0f, 482.0f), fmtSmall_.Get(), theme::kAccentAmberHi);
+    drawCard(endFieldRc_, 6.0f, theme::kWell, (activeField_ == 3) ? theme::kAccentAmber : theme::kCardBorder);
     DrawLabel((activeField_ == 3) ? (endText_ + L"|") : endText_, endFieldRc_, fmtSmall_.Get(), theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
 
-    DrawLabel(infoText_, infoRc_, fmtCaption_.Get(), theme::kTextMuted, DWRITE_TEXT_ALIGNMENT_TRAILING);
+    DrawLabel(infoText_, infoRc_, fmtCaption_.Get(), theme::kTextSec, DWRITE_TEXT_ALIGNMENT_TRAILING);
 
-    // 4. Bottom Action Bar
-    drawCard(delBtnRc_, 8.0f, (hoveredBtn_ == 2) ? theme::kAccentRedHi : theme::kAccentRed, theme::kAccentRed);
-    DrawLabel(L"Delete", delBtnRc_, fmtBold_.Get(), theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
+    // 4. Bottom Action Bar (Warm Amber Primary CTA matching Preview 3)
+    drawCard(delBtnRc_, 8.0f, (hoveredBtn_ == 2) ? theme::kAccentRed : theme::Rgba(52, 24, 30), theme::kAccentRed);
+    DrawLabel(L"Delete", delBtnRc_, fmtSmall_.Get(), theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
 
-    drawCard(saveCopyBtnRc_, 8.0f, (hoveredBtn_ == 7) ? theme::kSurfaceHover : theme::kSurface, theme::kAccentBlue);
-    DrawLabel(L"Save Copy", saveCopyBtnRc_, fmtSmall_.Get(), theme::kAccentBlueHi, DWRITE_TEXT_ALIGNMENT_CENTER);
+    drawCard(saveCopyBtnRc_, 8.0f, (hoveredBtn_ == 7) ? theme::kSurfaceHover : theme::kSurface, theme::kCardBorder);
+    DrawLabel(L"Save Copy", saveCopyBtnRc_, fmtSmall_.Get(), theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
 
-    drawCard(saveBtnRc_, 8.0f, (hoveredBtn_ == 3) ? theme::kAccentBlueHi : theme::kAccentBlue, theme::kAccentBlue);
-    DrawLabel(L"Save Trim", saveBtnRc_, fmtBold_.Get(), theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
+    drawCard(saveBtnRc_, 8.0f, (hoveredBtn_ == 3) ? theme::kAccentAmberHi : theme::kAccentAmber, theme::kAccentAmber);
+    DrawLabel(L"Save Trim", saveBtnRc_, fmtBold_.Get(), theme::kDarkText, DWRITE_TEXT_ALIGNMENT_CENTER);
 
     drawCard(cancelBtnRc_, 8.0f, (hoveredBtn_ == 4) ? theme::kSurfaceHover : theme::kSurface, theme::kCardBorder);
-    DrawLabel(L"Cancel", cancelBtnRc_, fmtSmall_.Get(), theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
+    DrawLabel(L"Cancel", cancelBtnRc_, fmtSmall_.Get(), theme::kTextSec, DWRITE_TEXT_ALIGNMENT_CENTER);
 
     if (rt_->EndDraw() == D2DERR_RECREATE_TARGET) {
         previewBmp_.Reset();

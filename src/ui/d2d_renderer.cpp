@@ -704,7 +704,7 @@ void D2dRenderer::DrawToggleSwitchAnimated(const D2D1_RECT_F& rc, float animT, b
     const float rad = h * 0.5f;
 
     const D2D1_COLOR_F offFill = hovered ? theme::kSurfaceHover : theme::kSurface;
-    const D2D1_COLOR_F onFill = hovered ? theme::kAccentBlueHi : theme::kAccentBlue;
+    const D2D1_COLOR_F onFill = hovered ? theme::kAccentAmberHi : theme::kAccentAmber;
     D2D1_COLOR_F trackFill = theme::LerpColor(offFill, onFill, t);
     D2D1_COLOR_F trackBorder = theme::LerpColor(theme::kCardBorder, onFill, t);
     if (disabled) {
@@ -787,7 +787,7 @@ void D2dRenderer::DrawSegmentedVuMeter(const D2D1_RECT_F& rc, float peakLevel, i
         const float x0 = rc.left + static_cast<float>(i) * (segW + gap);
         const D2D1_RECT_F segRc{x0, rc.top, std::min(rc.right, x0 + segW), rc.bottom};
         const float ratio = static_cast<float>(i + 1) / static_cast<float>(segments);
-        D2D1_COLOR_F col = theme::Rgba(24, 30, 42);
+        D2D1_COLOR_F col = theme::Rgba(28, 31, 38);
         if (i < litCount || i == holdIdx) {
             if (ratio > 0.88f) col = theme::kAccentRedHi;
             else if (ratio > 0.68f) col = theme::kAccentAmber;

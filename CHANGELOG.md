@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.4.0
+- **Minimal Studio UI Redesign (`src/ui/d2d_renderer.h/.cpp`, `src/app/win32_ui.cpp`, `src/ui/trim_studio.cpp`, `src/ui/status_overlay.cpp`, `src/ui/d2d_dropdown.cpp`, `src/ui/ui_utils.h`):**
+  - Switched palette to neutral dark charcoal (`#121418` / `#1A1D23`) with crisp 1px hairline borders (`#2C303A`) and warm amber/gold (`#F5A623`) primary highlights.
+  - Replaced the left navigation sidebar with a top **Transport Capsule** (live timer + REC/Stop + Pause always accessible from any tab) and a horizontal **Segmented Tab Bar** (`Record` | `Clips` | `Settings`) with smooth sliding pill animation.
+  - Rebuilt the Record workspace into a compact single-row Source Strip, larger edge-to-edge Live Preview stage, and symmetrical side-by-side **Game Audio** and **Microphone** mixer channels.
+  - Updated **Trim Studio** with timeline tick marks, warm amber trim brackets and dual-grip handles, capped white playhead needle, and amber `Save Trim` primary CTA.
+
 ## v2.3.1
 - **Audio Pipeline Hardening & Zero-Alloc Multi-Track (`src/audio/audio_mixer.h`, `src/mux/async_writer.h/.cpp`, `src/app/recorder_engine.cpp`):**
   - Fixed a consumer/control-thread data race in `AudioMixer::Clear()` on `lastMicOut_` and added `NotifyMuted()` to reset gate state cleanly while muted.

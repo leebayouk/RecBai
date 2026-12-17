@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.3.1"
+#define RECBAI_VERSION "2.4.0"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.3.1 (Latest)\n"
+    L"v2.4.0 (Latest)\n"
+    L"\u2022 Minimal Studio UI Redesign (Direct2D 1.1): deep neutral charcoal palette with warm amber accents, unified top transport bar (live timer + REC/Stop + Pause across all tabs), top segmented tab navigation replacing the left sidebar, single-row Source bar, symmetrical side-by-side Game & Mic mixer channels, and redesigned Trim Studio waveform timeline with amber selection brackets and handles.\n\n"
+    L"v2.3.1\n"
     L"\u2022 Deep engine hardening: fixed AudioMixer::Clear data race, eliminated separate-track WASAPI heap allocations with SPSC buffer recycling, disabled per-thumbnail D3D11 device creation in Clips, and upgraded Trim Studio with QPC-extrapolated IAudioClock sync, EOF audio drain, I/O/Home/End shortcuts, and live Mic Mute toggle.\n\n"
     L"v2.3.0\n"
     L"\u2022 Lock-free SPSC AudioMixer ring buffer + 3-band spectral/transient Clean Mic DSP (suppresses fan noise & keyboard clicks), Separate Audio Tracks (Mixed + Game + Mic), and Global Mic Mute / Push-to-Talk hotkey with Status Overlay MUTE indicator.\n"

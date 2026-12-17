@@ -24,28 +24,30 @@ inline D2D1_COLOR_F Rgba(uint8_t r, uint8_t g, uint8_t b, float a = 1.0f) noexce
     return D2D1::ColorF(r / 255.0f, g / 255.0f, b / 255.0f, a);
 }
 
-inline const D2D1_COLOR_F kBg           = Rgba(13, 16, 23);
-inline const D2D1_COLOR_F kSidebar      = Rgba(17, 21, 30);
-inline const D2D1_COLOR_F kCard         = Rgba(22, 27, 38);
-inline const D2D1_COLOR_F kCardHover    = Rgba(28, 34, 48);
-inline const D2D1_COLOR_F kCardBorder   = Rgba(42, 50, 68);
-inline const D2D1_COLOR_F kSurface      = Rgba(31, 38, 52);
-inline const D2D1_COLOR_F kSurfaceHover = Rgba(40, 49, 66);
-inline const D2D1_COLOR_F kSurfacePress = Rgba(25, 31, 43);
-inline const D2D1_COLOR_F kWell         = Rgba(12, 15, 22);
-inline const D2D1_COLOR_F kAccentBlue   = Rgba(59, 130, 246);
-inline const D2D1_COLOR_F kAccentBlueHi = Rgba(96, 165, 250);
-inline const D2D1_COLOR_F kAccentRed    = Rgba(225, 29, 72);
-inline const D2D1_COLOR_F kAccentRedHi  = Rgba(244, 63, 94);
-inline const D2D1_COLOR_F kAccentRedDk  = Rgba(159, 18, 57);
-inline const D2D1_COLOR_F kAccentGreen  = Rgba(16, 185, 129);
-inline const D2D1_COLOR_F kAccentAmber  = Rgba(245, 158, 11);
-inline const D2D1_COLOR_F kAccentPurple = Rgba(139, 92, 246);
-inline const D2D1_COLOR_F kText         = Rgba(241, 245, 249);
-inline const D2D1_COLOR_F kTextSec      = Rgba(160, 174, 196);
-inline const D2D1_COLOR_F kTextMuted    = Rgba(110, 125, 148);
-inline const D2D1_COLOR_F kDisabledBg   = Rgba(24, 29, 40);
-inline const D2D1_COLOR_F kDisabledText = Rgba(84, 96, 116);
+inline const D2D1_COLOR_F kBg           = Rgba(18, 20, 24);
+inline const D2D1_COLOR_F kSidebar      = Rgba(21, 23, 28);
+inline const D2D1_COLOR_F kCard         = Rgba(26, 29, 35);
+inline const D2D1_COLOR_F kCardHover    = Rgba(33, 37, 45);
+inline const D2D1_COLOR_F kCardBorder   = Rgba(44, 48, 58);
+inline const D2D1_COLOR_F kSurface      = Rgba(34, 38, 46);
+inline const D2D1_COLOR_F kSurfaceHover = Rgba(44, 49, 60);
+inline const D2D1_COLOR_F kSurfacePress = Rgba(28, 31, 38);
+inline const D2D1_COLOR_F kWell         = Rgba(14, 16, 20);
+inline const D2D1_COLOR_F kAccentBlue   = Rgba(56, 152, 236);
+inline const D2D1_COLOR_F kAccentBlueHi = Rgba(96, 178, 248);
+inline const D2D1_COLOR_F kAccentRed    = Rgba(225, 45, 68);
+inline const D2D1_COLOR_F kAccentRedHi  = Rgba(244, 72, 94);
+inline const D2D1_COLOR_F kAccentRedDk  = Rgba(168, 28, 48);
+inline const D2D1_COLOR_F kAccentGreen  = Rgba(34, 197, 132);
+inline const D2D1_COLOR_F kAccentAmber  = Rgba(245, 166, 35);
+inline const D2D1_COLOR_F kAccentAmberHi= Rgba(251, 191, 73);
+inline const D2D1_COLOR_F kAccentPurple = Rgba(139, 114, 246);
+inline const D2D1_COLOR_F kText         = Rgba(243, 244, 246);
+inline const D2D1_COLOR_F kTextSec      = Rgba(164, 170, 182);
+inline const D2D1_COLOR_F kTextMuted    = Rgba(112, 118, 130);
+inline const D2D1_COLOR_F kDisabledBg   = Rgba(23, 25, 31);
+inline const D2D1_COLOR_F kDisabledText = Rgba(82, 88, 100);
+inline const D2D1_COLOR_F kDarkText     = Rgba(16, 18, 22);
 
 inline D2D1_COLOR_F LerpColor(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b, float t) noexcept {
     const float u = (t < 0.0f) ? 0.0f : (t > 1.0f ? 1.0f : t);
