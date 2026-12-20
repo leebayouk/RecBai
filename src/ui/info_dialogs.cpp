@@ -162,7 +162,7 @@ void InfoDialog::Paint() {
 
         const D2D1_RECT_F howCard{18.0f, 150.0f, dipW_ - 18.0f, dipH_ - 56.0f};
         drawCard(howCard, 11.0f, theme::kCard, theme::kCardBorder);
-        DrawLabel(L"INSIDE RECBAI v2.1 STUDIO", D2D1::RectF(32.0f, 160.0f, dipW_ - 32.0f, 176.0f), fmtSection_.Get(), theme::kAccentBlueHi);
+        DrawLabel(L"INSIDE RECBAI v2.4 STUDIO", D2D1::RectF(32.0f, 160.0f, dipW_ - 32.0f, 176.0f), fmtSection_.Get(), theme::kAccentAmberHi);
         DrawLabel(
             L"\u2022 Pure Win32 + Direct2D 1.1 / D3D11: GPU-rendered Fluent Dark Mica studio with DirectWrite typography, keyboard navigation, and Per-Monitor DPI v2.\n"
             L"\u2022 Zero-Copy D3D11 Capture & Cross-GPU Preview: DXGI Desktop Duplication & WGC with multi-monitor Live Confidence Preview.\n"
@@ -179,11 +179,11 @@ void InfoDialog::Paint() {
         primaryBtnRc_ = D2D1::RectF(dipW_ - 104.0f, dipH_ - 44.0f, dipW_ - 18.0f, dipH_ - 14.0f);
         drawCard(secondaryBtnRc_, 8.0f, (hoveredBtn_ == 2) ? theme::kSurfaceHover : theme::kSurface, theme::kCardBorder);
         DrawLabel(L"What's New", secondaryBtnRc_, fmtSmall_.Get(), theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
-        drawCard(primaryBtnRc_, 8.0f, (hoveredBtn_ == 1) ? theme::kAccentBlueHi : theme::kAccentBlue, theme::kAccentBlue);
-        DrawLabel(L"Close", primaryBtnRc_, fmtBtnBold_.Get(), theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
+        drawCard(primaryBtnRc_, 8.0f, (hoveredBtn_ == 1) ? theme::kAccentAmberHi : theme::kAccentAmber, theme::kAccentAmber);
+        DrawLabel(L"Close", primaryBtnRc_, fmtBtnBold_.Get(), theme::kDarkText, DWRITE_TEXT_ALIGNMENT_CENTER);
     } else {
         DrawLabel(L"What's New in RecBai v" + verW, D2D1::RectF(62.0f, 14.0f, dipW_ - 20.0f, 36.0f), fmtTitle_.Get(), theme::kText);
-        DrawLabel(L"New Direct2D Trim Studio, Clips thumbnails, cross-GPU preview, and audio DSP",
+        DrawLabel(L"Minimal charcoal Direct2D studio, lock-free multi-track audio, and GPU-accelerated Trim Studio",
                   D2D1::RectF(62.0f, 36.0f, dipW_ - 20.0f, 52.0f), fmtSmall_.Get(), theme::kTextMuted);
 
         const D2D1_RECT_F card{18.0f, 64.0f, dipW_ - 18.0f, dipH_ - 56.0f};
@@ -196,8 +196,8 @@ void InfoDialog::Paint() {
 
         secondaryBtnRc_ = {};
         primaryBtnRc_ = D2D1::RectF(dipW_ - 104.0f, dipH_ - 44.0f, dipW_ - 18.0f, dipH_ - 14.0f);
-        drawCard(primaryBtnRc_, 8.0f, (hoveredBtn_ == 1) ? theme::kAccentBlueHi : theme::kAccentBlue, theme::kAccentBlue);
-        DrawLabel(L"Got It", primaryBtnRc_, fmtBtnBold_.Get(), theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
+        drawCard(primaryBtnRc_, 8.0f, (hoveredBtn_ == 1) ? theme::kAccentAmberHi : theme::kAccentAmber, theme::kAccentAmber);
+        DrawLabel(L"Got It", primaryBtnRc_, fmtBtnBold_.Get(), theme::kDarkText, DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
     if (rt_->EndDraw() == D2DERR_RECREATE_TARGET) {

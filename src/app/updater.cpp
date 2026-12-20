@@ -87,8 +87,8 @@ bool HttpGetToBuffer(const std::wstring& url,
     comps.lpszUrlPath = pathBuf;
     comps.dwUrlPathLength = static_cast<DWORD>(sizeof(pathBuf) / sizeof(pathBuf[0]));
 
-    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &comps)) {
-        outError = "Invalid update URL.";
+    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &comps) || comps.nScheme != INTERNET_SCHEME_HTTPS) {
+        outError = "Invalid or non-HTTPS update URL.";
         return false;
     }
 
@@ -156,6 +156,11 @@ bool HttpGetToBuffer(const std::wstring& url,
                                                     &contentLenSize,
                                                     WINHTTP_NO_HEADER_INDEX) != FALSE);
 
+    constexpr size_t kMaxUpdateBytes = 256ULL * 1024ULL * 1024ULL;
+    if (hasContentLen && static_cast<size_t>(contentLen) > kMaxUpdateBytes) {
+        outError = "Update archive exceeds safety size limit.";
+        return false;
+    }
     outData.clear();
     if (hasContentLen && contentLen > 0) {
         outData.reserve(contentLen);
@@ -180,6 +185,10 @@ bool HttpGetToBuffer(const std::wstring& url,
             break;
         }
         const size_t offset = outData.size();
+        if (offset + static_cast<size_t>(available) > kMaxUpdateBytes) {
+            outError = "Update archive exceeded safety size limit.";
+            return false;
+        }
         outData.resize(offset + available);
         DWORD bytesRead = 0;
         if (!WinHttpReadData(request, outData.data() + offset, available, &bytesRead)) {

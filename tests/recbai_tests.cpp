@@ -203,6 +203,38 @@ int main() {
         assert(fr::AudioMixer::ComputePeak(quiet.data(), quiet.size(), 1.0f) < 0.001f);
     }
 
+    // 8. AudioMixer 1:1 sample-rate fast path + denormal-free silence stability
+    {
+        assert(fr::AudioMixer::FlushDenormal(1e-30f) == 0.0f);
+        assert(fr::AudioMixer::FlushDenormal(-1e-25f) == 0.0f);
+        assert(fr::AudioMixer::FlushDenormal(0.01f) == 0.01f);
+
+        fr::AudioMixer mixer;
+        mixer.Configure(48000, 2, 48000, 2);
+        std::vector<float> stereoMic = {0.20f, -0.30f, 0.10f, 0.40f};
+        mixer.PushMicSamples(stereoMic.data(), 2, 48000, 2);
+        std::vector<float> sysStereo(4, 0.05f);
+        mixer.MixIntoSystem(sysStereo, 1.0f, 1.0f);
+        assert(std::fabs(sysStereo[0] - 0.25f) < 1e-5f);
+        assert(std::fabs(sysStereo[1] - (-0.25f)) < 1e-5f);
+        assert(std::fabs(sysStereo[2] - 0.15f) < 1e-5f);
+        assert(std::fabs(sysStereo[3] - 0.45f) < 1e-5f);
+
+        // Feed impulse followed by 200 blocks of pure silence; confirm zero subnormals/NaN
+        mixer.ResetCleanMic();
+        std::vector<float> blk(480, 0.0f);
+        blk[0] = 0.5f;
+        mixer.ProcessCleanMic(blk, 48000, 1, 2, 0);
+        for (int b = 0; b < 200; ++b) {
+            std::fill(blk.begin(), blk.end(), 0.0f);
+            mixer.ProcessCleanMic(blk, 48000, 1, 2, 0);
+            for (float s : blk) {
+                assert(std::isfinite(s));
+                assert(s == 0.0f || std::fabs(s) >= 1e-20f);
+            }
+        }
+    }
+
     std::cout << "ALL_RECBAI_TESTS_PASSED\n";
     return 0;
 }

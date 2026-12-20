@@ -37,6 +37,10 @@ public:
         clearRequested_.store(true, std::memory_order_release);
     }
 
+    static float FlushDenormal(float v) noexcept {
+        return (std::fabs(v) < 1e-20f) ? 0.0f : v;
+    }
+
     static float SoftLimit(float v) noexcept {
         constexpr float kKnee = 0.90f;
         const float a = std::fabs(v);
@@ -92,19 +96,30 @@ public:
             return;
         }
 
-        const double ratio = static_cast<double>(frameCount) / static_cast<double>(outFrames);
-        for (uint32_t i = 0; i < outFrames; ++i) {
-            const double srcPos = static_cast<double>(i) * ratio;
-            const uint32_t idx0 = std::min(frameCount - 1u, static_cast<uint32_t>(srcPos));
-            const uint32_t idx1 = std::min(frameCount - 1u, idx0 + 1u);
-            const float frac = static_cast<float>(srcPos - static_cast<double>(idx0));
+        if (curMicRate == tgtRate) {
+            // Fast 1:1 path (e.g. 48 kHz -> 48 kHz): zero interpolation overhead on WASAPI thread.
+            for (uint32_t i = 0; i < frameCount; ++i) {
+                const size_t base = static_cast<size_t>(i) * curMicCh;
+                for (uint16_t ch = 0; ch < tgtCh; ++ch) {
+                    micRing_[head] = data[base + ((ch < curMicCh) ? ch : 0u)];
+                    head = (head + 1u) & kMicRingMask;
+                }
+            }
+        } else {
+            const double ratio = static_cast<double>(frameCount) / static_cast<double>(outFrames);
+            for (uint32_t i = 0; i < outFrames; ++i) {
+                const double srcPos = static_cast<double>(i) * ratio;
+                const uint32_t idx0 = std::min(frameCount - 1u, static_cast<uint32_t>(srcPos));
+                const uint32_t idx1 = std::min(frameCount - 1u, idx0 + 1u);
+                const float frac = static_cast<float>(srcPos - static_cast<double>(idx0));
 
-            for (uint16_t ch = 0; ch < tgtCh; ++ch) {
-                const uint16_t srcCh = (ch < curMicCh) ? ch : 0;
-                const float s0 = data[static_cast<size_t>(idx0) * curMicCh + srcCh];
-                const float s1 = data[static_cast<size_t>(idx1) * curMicCh + srcCh];
-                micRing_[head] = s0 + (s1 - s0) * frac;
-                head = (head + 1u) & kMicRingMask;
+                for (uint16_t ch = 0; ch < tgtCh; ++ch) {
+                    const uint16_t srcCh = (ch < curMicCh) ? ch : 0;
+                    const float s0 = data[static_cast<size_t>(idx0) * curMicCh + srcCh];
+                    const float s1 = data[static_cast<size_t>(idx1) * curMicCh + srcCh];
+                    micRing_[head] = s0 + (s1 - s0) * frac;
+                    head = (head + 1u) & kMicRingMask;
+                }
             }
         }
         head_.store(head, std::memory_order_release);
@@ -144,7 +159,7 @@ public:
                 lastMicOut_[ch] = micSample;
             } else {
                 // Smoothly decay on brief clock-drift underrun instead of hard-stepping to 0 (prevents 100 Hz buzz).
-                lastMicOut_[ch] *= 0.90f;
+                lastMicOut_[ch] = FlushDenormal(lastMicOut_[ch] * 0.90f);
                 micSample = lastMicOut_[ch];
             }
             v += micSample * micGain;
@@ -187,7 +202,7 @@ public:
                 const size_t c = i % channels;
                 float x = samples[i];
                 if (c < chCount) {
-                    const float y = x - dcPrevX_[c] + 0.995f * dcPrevY_[c];
+                    const float y = FlushDenormal(x - dcPrevX_[c] + 0.995f * dcPrevY_[c]);
                     dcPrevX_[c] = x;
                     dcPrevY_[c] = y;
                     x = y;
@@ -215,7 +230,7 @@ public:
                     }
 
                     // 2. 3-band split: Low (<250 Hz), Mid (250-3200 Hz via 2nd-order Butterworth LP), High (>3200 Hz)
-                    lpLowState_[c] += lpLowAlpha_ * (x - lpLowState_[c]);
+                    lpLowState_[c] = FlushDenormal(lpLowState_[c] + lpLowAlpha_ * (x - lpLowState_[c]));
                     const float lpMid = lpMid_.Process(lpMidState_[c], x);
                     const float low = lpLowState_[c];
                     const float mid = lpMid - low;
@@ -225,9 +240,9 @@ public:
                     const float aLow = std::fabs(low);
                     const float aMid = std::fabs(mid);
                     const float aHigh = std::fabs(high);
-                    bandEnv_[c][0] += 0.05f * (aLow - bandEnv_[c][0]);
-                    bandEnv_[c][1] += 0.08f * (aMid - bandEnv_[c][1]);
-                    bandEnv_[c][2] += 0.12f * (aHigh - bandEnv_[c][2]);
+                    bandEnv_[c][0] = FlushDenormal(bandEnv_[c][0] + 0.05f * (aLow - bandEnv_[c][0]));
+                    bandEnv_[c][1] = FlushDenormal(bandEnv_[c][1] + 0.08f * (aMid - bandEnv_[c][1]));
+                    bandEnv_[c][2] = FlushDenormal(bandEnv_[c][2] + 0.12f * (aHigh - bandEnv_[c][2]));
 
                     for (int b = 0; b < 3; ++b) {
                         const float env = bandEnv_[c][b];
@@ -367,9 +382,9 @@ private:
 
         float Process(BiquadState& st, float x) const noexcept {
             const float y = b0 * x + st.z1;
-            st.z1 = b1 * x - a1 * y + st.z2;
-            st.z2 = b2 * x - a2 * y;
-            return y;
+            st.z1 = FlushDenormal(b1 * x - a1 * y + st.z2);
+            st.z2 = FlushDenormal(b2 * x - a2 * y);
+            return FlushDenormal(y);
         }
     };
 

@@ -199,7 +199,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
                           highFps        ? AMF_VIDEO_ENCODER_QUALITY_PRESET_SPEED
                           : (fpsNum >= 60) ? AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED
                                            : AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY);
-        comp->SetProperty(AMF_VIDEO_ENCODER_ENABLE_VBAQ, !ultraHighFps);
+        comp->SetProperty(AMF_VIDEO_ENCODER_ENABLE_VBAQ, !ultraHighFps && config_.rateControl != RateControlMode::CQP);
         comp->SetProperty(AMF_VIDEO_ENCODER_FILLER_DATA_ENABLE, false);
         comp->SetProperty(AMF_VIDEO_ENCODER_ENFORCE_HRD, false);
         comp->SetProperty(AMF_VIDEO_ENCODER_MOTION_HALF_PIXEL, true);
@@ -258,7 +258,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
                           highFps        ? AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_SPEED
                           : (fpsNum >= 60) ? AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_BALANCED
                                            : AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_QUALITY);
-        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_ENABLE_VBAQ, !ultraHighFps);
+        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_ENABLE_VBAQ, !ultraHighFps && config_.rateControl != RateControlMode::CQP);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_FILLER_DATA_ENABLE, false);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_ENFORCE_HRD, false);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_MOTION_HALF_PIXEL, true);

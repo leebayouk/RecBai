@@ -361,6 +361,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
 
     if (config.enableSystemAudio) {
         sysRunning = sysAudio.Start(true, [&](AudioChunk&& chunk) {
+            if (paused_.load(std::memory_order_acquire)) return;
             chunk.timestampUs = std::max<int64_t>(
                 0, chunk.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
             const float sg = systemGain_.load(std::memory_order_relaxed);
@@ -397,6 +398,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
 
     if (config.enableMic) {
         const bool micOk = micAudio.Start(false, [&](AudioChunk&& chunk) {
+            if (paused_.load(std::memory_order_acquire)) return;
             const AudioFormat mf = micAudio.Format();
             const bool muted = micMuted_.load(std::memory_order_acquire);
             if (muted) {
@@ -489,12 +491,16 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         sysAudio.SetPaused(isPaused);
         micAudio.SetPaused(isPaused);
         if (isPaused) {
+            if (!wasLoopPaused) {
+                mixer.Clear();
+            }
             wasLoopPaused = true;
             Sleep(15);
             continue;
         }
         if (wasLoopPaused) {
             wasLoopPaused = false;
+            mixer.Clear();
             lastRateSampleUs = NowMicroseconds();
             lastRateBytes = writer.BytesWritten();
         }

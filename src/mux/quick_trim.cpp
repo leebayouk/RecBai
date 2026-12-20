@@ -1050,13 +1050,7 @@ bool ExtractAudioWaveformPeaks(const std::string& inputPath,
     outPeaks.assign(static_cast<size_t>(numBins), 0.0f);
     const AVStream* st = fc->streams[aIdx];
     const double tb = av_q2d(st->time_base);
-    int packetsDecoded = 0;
-    constexpr int kMaxAudioPackets = 4000;
-
-    auto accumulateFrame = [&](const AVFrame* frame) {
-        const int64_t ts = (frame->best_effort_timestamp != AV_NOPTS_VALUE) ? frame->best_effort_timestamp : frame->pts;
-        const double sec = (ts != AV_NOPTS_VALUE) ? (static_cast<double>(ts) * tb) : 0.0;
-        const int bin = std::clamp(static_cast<int>((sec / durSec) * static_cast<double>(numBins)), 0, numBins - 1);
+    auto measureFramePeak = [](const AVFrame* frame) noexcept -> float {
         float peak = 0.0f;
         const int nb = frame->nb_samples;
         const int ch = std::max(1, frame->ch_layout.nb_channels);
@@ -1064,46 +1058,78 @@ bool ExtractAudioWaveformPeaks(const std::string& inputPath,
 
         if (frame->format == AV_SAMPLE_FMT_FLTP && frame->data[0]) {
             const auto* d0 = reinterpret_cast<const float*>(frame->data[0]);
-            for (int i = 0; i < nb; i += step) {
-                peak = std::max(peak, std::fabs(d0[i]));
-            }
+            for (int i = 0; i < nb; i += step) peak = std::max(peak, std::fabs(d0[i]));
         } else if (frame->format == AV_SAMPLE_FMT_FLT && frame->data[0]) {
             const auto* d0 = reinterpret_cast<const float*>(frame->data[0]);
-            for (int i = 0; i < nb * ch; i += step * ch) {
-                peak = std::max(peak, std::fabs(d0[i]));
-            }
+            for (int i = 0; i < nb * ch; i += step * ch) peak = std::max(peak, std::fabs(d0[i]));
         } else if (frame->format == AV_SAMPLE_FMT_S16P && frame->data[0]) {
             const auto* d0 = reinterpret_cast<const int16_t*>(frame->data[0]);
-            for (int i = 0; i < nb; i += step) {
-                peak = std::max(peak, std::fabs(static_cast<float>(d0[i]) / 32768.0f));
-            }
+            for (int i = 0; i < nb; i += step) peak = std::max(peak, std::fabs(static_cast<float>(d0[i]) / 32768.0f));
         } else if (frame->format == AV_SAMPLE_FMT_S16 && frame->data[0]) {
             const auto* d0 = reinterpret_cast<const int16_t*>(frame->data[0]);
-            for (int i = 0; i < nb * ch; i += step * ch) {
-                peak = std::max(peak, std::fabs(static_cast<float>(d0[i]) / 32768.0f));
-            }
+            for (int i = 0; i < nb * ch; i += step * ch) peak = std::max(peak, std::fabs(static_cast<float>(d0[i]) / 32768.0f));
         }
-        outPeaks[static_cast<size_t>(bin)] = std::max(outPeaks[static_cast<size_t>(bin)], std::min(1.0f, peak));
+        return std::min(1.0f, peak);
     };
 
-    while (av_read_frame(fc, p) >= 0 && packetsDecoded < kMaxAudioPackets) {
-        if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
-            av_packet_unref(p);
-            cleanup();
-            outPeaks.clear();
-            return false;
-        }
-        if (p->stream_index != aIdx) {
-            av_packet_unref(p);
-            continue;
-        }
-        ++packetsDecoded;
-        if (avcodec_send_packet(dc, p) >= 0) {
-            while (avcodec_receive_frame(dc, f) == 0) {
-                accumulateFrame(f);
+    if (durSec <= 180.0) {
+        // Full sequential scan for clips up to 3 minutes (~10k packets max).
+        int packetsDecoded = 0;
+        constexpr int kMaxAudioPackets = 10000;
+        while (av_read_frame(fc, p) >= 0 && packetsDecoded < kMaxAudioPackets) {
+            if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
+                av_packet_unref(p);
+                cleanup();
+                outPeaks.clear();
+                return false;
             }
+            if (p->stream_index != aIdx) {
+                av_packet_unref(p);
+                continue;
+            }
+            ++packetsDecoded;
+            if (avcodec_send_packet(dc, p) >= 0) {
+                while (avcodec_receive_frame(dc, f) == 0) {
+                    const int64_t ts = (f->best_effort_timestamp != AV_NOPTS_VALUE) ? f->best_effort_timestamp : f->pts;
+                    const double sec = (ts != AV_NOPTS_VALUE) ? (static_cast<double>(ts) * tb) : 0.0;
+                    const int bin = std::clamp(static_cast<int>((sec / durSec) * static_cast<double>(numBins)), 0, numBins - 1);
+                    outPeaks[static_cast<size_t>(bin)] = std::max(outPeaks[static_cast<size_t>(bin)], measureFramePeak(f));
+                }
+            }
+            av_packet_unref(p);
         }
-        av_packet_unref(p);
+    } else {
+        // Long recordings (>3 min): sample evenly across all bins via fast index seeks.
+        for (int b = 0; b < numBins; ++b) {
+            if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
+                cleanup();
+                outPeaks.clear();
+                return false;
+            }
+            const double targetSec = ((static_cast<double>(b) + 0.5) / static_cast<double>(numBins)) * durSec;
+            const int64_t seekTs = av_rescale_q(static_cast<int64_t>(targetSec * 1'000'000.0),
+                                                AVRational{1, 1'000'000}, st->time_base);
+            if (av_seek_frame(fc, aIdx, seekTs, AVSEEK_FLAG_BACKWARD) < 0) continue;
+            avcodec_flush_buffers(dc);
+            int gotAudioPkts = 0;
+            int readLimit = 0;
+            float binPeak = 0.0f;
+            while (gotAudioPkts < 4 && readLimit < 64 && av_read_frame(fc, p) >= 0) {
+                ++readLimit;
+                if (p->stream_index != aIdx) {
+                    av_packet_unref(p);
+                    continue;
+                }
+                ++gotAudioPkts;
+                if (avcodec_send_packet(dc, p) >= 0) {
+                    while (avcodec_receive_frame(dc, f) == 0) {
+                        binPeak = std::max(binPeak, measureFramePeak(f));
+                    }
+                }
+                av_packet_unref(p);
+            }
+            outPeaks[static_cast<size_t>(b)] = binPeak;
+        }
     }
 
     cleanup();

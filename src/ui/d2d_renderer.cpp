@@ -96,6 +96,13 @@ bool D2dRenderer::CreateDeviceResources() {
         return false;
     }
 
+    {
+        Microsoft::WRL::ComPtr<IDXGIDevice1> dxgiDev1;
+        if (uiGpu_.DxgiDevice() && SUCCEEDED(uiGpu_.DxgiDevice()->QueryInterface(IID_PPV_ARGS(&dxgiDev1))) && dxgiDev1) {
+            dxgiDev1->SetMaximumFrameLatency(1);
+        }
+    }
+
     hr = d2dFactory_->CreateDevice(uiGpu_.DxgiDevice(), &d2dDevice_);
     if (FAILED(hr) || !d2dDevice_) {
         LogLine("ERROR", "D2dRenderer: CreateDevice failed (0x%08X).", static_cast<unsigned>(hr));
@@ -678,7 +685,7 @@ void D2dRenderer::DrawCard(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR
 
 void D2dRenderer::DrawFocusRing(const D2D1_RECT_F& rc, float radius) {
     const D2D1_RECT_F out{rc.left - 1.5f, rc.top - 1.5f, rc.right + 1.5f, rc.bottom + 1.5f};
-    StrokeRoundRect(out, radius + 1.5f, theme::kAccentBlueHi, 1.6f);
+    StrokeRoundRect(out, radius + 1.5f, theme::kAccentAmberHi, 1.6f);
 }
 
 void D2dRenderer::DrawButton(const D2D1_RECT_F& rc,
@@ -725,12 +732,12 @@ void D2dRenderer::DrawToggleSwitchAnimated(const D2D1_RECT_F& rc, float animT, b
 
 void D2dRenderer::DrawCheckbox(const D2D1_RECT_F& rc, bool checked, bool hovered) {
     if (!d2dCtx_ || !brush_) return;
-    const D2D1_COLOR_F fill = checked ? (hovered ? theme::kAccentBlueHi : theme::kAccentBlue)
+    const D2D1_COLOR_F fill = checked ? (hovered ? theme::kAccentAmberHi : theme::kAccentAmber)
                                       : (hovered ? theme::kSurfaceHover : theme::kWell);
-    const D2D1_COLOR_F border = checked ? fill : (hovered ? theme::kAccentBlue : theme::kCardBorder);
+    const D2D1_COLOR_F border = checked ? fill : (hovered ? theme::kAccentAmber : theme::kCardBorder);
     DrawCard(rc, 4.0f, fill, border);
     if (checked) {
-        brush_->SetColor(theme::kText);
+        brush_->SetColor(theme::kDarkText);
         const float w = rc.right - rc.left;
         const float h = rc.bottom - rc.top;
         d2dCtx_->DrawLine(D2D1::Point2F(rc.left + w * 0.24f, rc.top + h * 0.52f),
@@ -803,7 +810,7 @@ void D2dRenderer::DrawDropdownField(const D2D1_RECT_F& rc,
                                     bool open,
                                     bool disabled) {
     const D2D1_COLOR_F fill = disabled ? theme::kDisabledBg : (open || hovered ? theme::kSurfaceHover : theme::kSurface);
-    const D2D1_COLOR_F border = disabled ? theme::kCardBorder : (open ? theme::kAccentBlue : theme::kCardBorder);
+    const D2D1_COLOR_F border = disabled ? theme::kCardBorder : (open ? theme::kAccentAmber : theme::kCardBorder);
     DrawCard(rc, 7.0f, fill, border);
 
     const D2D1_RECT_F txtRc{rc.left + 10.0f, rc.top, rc.right - 24.0f, rc.bottom};
@@ -885,7 +892,7 @@ void D2dRenderer::DrawLabel(const std::wstring& text,
         } else {
             auto layout = buildLayout();
             if (!layout) return;
-            if (layoutCache_.size() >= 160) {
+            if (layoutCache_.size() >= 256) {
                 layoutCache_.clear();
             }
             layoutPtr = layout.Get();

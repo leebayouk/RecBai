@@ -231,7 +231,12 @@ struct AudioTrackState {
                 Drain(fmtCtx, avPkt, bytesWritten);
             }
         }
-        if (fifoOffset >= 4096) {
+        if (fifoOffset > 0 && fifoOffset >= fifo[0].size()) {
+            for (size_t c = 0; c < chCount; ++c) {
+                fifo[c].clear();
+            }
+            fifoOffset = 0;
+        } else if (fifoOffset >= 4096) {
             for (size_t c = 0; c < chCount; ++c) {
                 fifo[c].erase(fifo[c].begin(), fifo[c].begin() + static_cast<ptrdiff_t>(fifoOffset));
             }
@@ -548,6 +553,16 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             av_buffer_unref(&slot);
         }
         cleanup();
+        if (!headerWritten && !config_.outputPath.empty()) {
+            const int wn = MultiByteToWideChar(CP_UTF8, 0, config_.outputPath.data(),
+                                               static_cast<int>(config_.outputPath.size()), nullptr, 0);
+            if (wn > 0) {
+                std::wstring wp(static_cast<size_t>(wn), L'\0');
+                MultiByteToWideChar(CP_UTF8, 0, config_.outputPath.data(),
+                                    static_cast<int>(config_.outputPath.size()), wp.data(), wn);
+                DeleteFileW(wp.c_str());
+            }
+        }
 #else
         std::ofstream out(config_.outputPath, std::ios::binary | std::ios::trunc);
         if (!out.is_open()) {

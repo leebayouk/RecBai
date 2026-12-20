@@ -1,5 +1,19 @@
 # Changelog
 
+## v2.4.1
+- **Gameplay & UI Performance Optimizations (`src/ui/status_overlay.h/.cpp`, `src/ui/d2d_renderer.cpp`, `src/ui/info_dialogs.cpp`, `src/app/win32_ui.cpp`):**
+  - Cached `StatusOverlay` position, size, and visual state so `SetWindowPos` and `ID2D1HwndRenderTarget::Resize` only run when geometry changes (eliminates 10 Hz backbuffer reallocation during games).
+  - Set `IDXGIDevice1::SetMaximumFrameLatency(1)` on the Direct2D UI swapchain and raised the DirectWrite layout cache cap to 256.
+  - Preserved `UiLayout` vector capacities across paint frames (`ResetPreservingCapacity`), fixed minimum-width (840 DIP) header layout with active update progress bar, removed unused `headerH` warning and duplicate `HitTest` branches, and completed Tab focus order across global top-bar controls and FPS pills.
+  - Unified `DrawFocusRing`, `DrawCheckbox`, `DrawDropdownField`, and `InfoDialog` (`About` / `What's New`) to the v2.4 charcoal + warm amber theme.
+- **Audio, Encoder, Muxer & Trim Studio Hardening (`src/audio/audio_mixer.h`, `src/app/recorder_engine.cpp`, `src/mux/async_writer.cpp`, `src/encode/amf_encoder.cpp`, `src/mux/quick_trim.cpp`, `src/app/updater.cpp`):**
+  - Added `FlushDenormal` protection to all Clean Mic IIR biquads, DC blocker, and 3-band envelopes to prevent x86/x64 subnormal FPU stalls during silence, plus a zero-interpolation 1:1 sample-rate fast path in `PushMicSamples`.
+  - Added immediate `paused_` atomic gating inside WASAPI system/mic callbacks and `mixer.Clear()` on pause/resume so stale pre-pause mic audio never bleeds after unpausing.
+  - Added zero-`memmove` audio FIFO clear when drained and automatic cleanup of empty 0-byte files in `AsyncWriter` if stopped before receiving a keyframe.
+  - Scoped AMD AMF `ENABLE_VBAQ` to non-CQP modes to avoid wasted shader overhead on Polaris/RX 580 and newer GPUs.
+  - Upgraded `ExtractAudioWaveformPeaks` with adaptive full-length sampling (>3 min recordings seek evenly across all timeline bins instead of stopping at ~85 seconds).
+  - Enforced HTTPS-only update URLs and a 256 MB download size cap in `updater.cpp`.
+
 ## v2.4.0
 - **Minimal Studio UI Redesign (`src/ui/d2d_renderer.h/.cpp`, `src/app/win32_ui.cpp`, `src/ui/trim_studio.cpp`, `src/ui/status_overlay.cpp`, `src/ui/d2d_dropdown.cpp`, `src/ui/ui_utils.h`):**
   - Switched palette to neutral dark charcoal (`#121418` / `#1A1D23`) with crisp 1px hairline borders (`#2C303A`) and warm amber/gold (`#F5A623`) primary highlights.

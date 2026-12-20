@@ -13,7 +13,7 @@ Zero-copy GPU capture, tiny razor-sharp recordings, 0% idle CPU overhead, and a 
 
 <br />
 
-<img src="assets/screenshot.png" alt="RecBai v2.1.0 Fluent Direct2D Studio" width="840" />
+<img src="assets/screenshot.png" alt="RecBai v2.4 Minimal Direct2D Studio" width="840" />
 
 </div>
 
@@ -30,7 +30,7 @@ Zero-copy GPU capture, tiny razor-sharp recordings, 0% idle CPU overhead, and a 
 ## Key Features
 
 ### Fluent Direct2D Studio UI
-- **Left Navigation Sidebar:** Instant switching between **Record**, **Clips Library**, and **Settings** (`Ctrl+1`, `Ctrl+2`, `Ctrl+3`) with live drive free-space monitoring.
+- **Top Transport & Segmented Tabs:** Always-accessible top transport capsule (live timer, `REC`/`Stop`, `Pause`) and segmented **Record**, **Clips**, and **Settings** tabs (`Ctrl+1`, `Ctrl+2`, `Ctrl+3`) with live drive free-space monitoring.
 - **Custom Direct2D Controls:** GPU-rendered sliders, segmented LED VU meters, toggle switches, borderless Fluent dropdowns, and full keyboard focus navigation (`Tab`, `Space`/`Enter`, `Left`/`Right`).
 - **On-Demand Live Confidence Preview:** Toggle on while idle to verify your capture target at 15 FPS — works across **multi-monitor and cross-GPU (Optimus)** displays and automatically pauses the moment recording starts or the window minimizes.
 

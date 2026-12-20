@@ -157,6 +157,16 @@ struct UiLayout {
     int clipsVisibleRows = 1;
     std::vector<int> filteredClipIndices;
     std::vector<ClipRowHit> clipRows;
+
+    void ResetPreservingCapacity() noexcept {
+        auto savedFiltered = std::move(filteredClipIndices);
+        auto savedRows = std::move(clipRows);
+        *this = UiLayout{};
+        filteredClipIndices = std::move(savedFiltered);
+        clipRows = std::move(savedRows);
+        filteredClipIndices.clear();
+        clipRows.clear();
+    }
 };
 
 struct TrimCallbackPayload {
@@ -1954,16 +1964,15 @@ void OpenVideosFolder(const UiState& st) {
 
 void ComputeLayout(UiState& st) {
     UiLayout& L = st.layout;
-    L = UiLayout{};
+    L.ResetPreservingCapacity();
 
     const float W = std::max(kMinDipWidth, st.renderer.DipWidth());
     const float H = std::max(kMinDipHeight, st.renderer.DipHeight());
-    const float headerH = 54.0f;
     const float tabBarT = 62.0f;
     const float tabBarH = 34.0f;
     const float footerH = 26.0f;
 
-    // 1. Top Transport Header Bar (Preview 3 Style)
+    // 1. Top Transport Header Bar (Preview 3 Style, guaranteed zero overlap at 840+ DIP)
     L.logoRc = D2D1::RectF(14.0f, 13.0f, 114.0f, 41.0f);
     L.verRc = D2D1::RectF(118.0f, 16.0f, 170.0f, 38.0f);
 
@@ -1978,14 +1987,17 @@ void ComputeLayout(UiState& st) {
     }
 
     // Centered Transport Capsule (Timer + REC/Stop + Pause) always accessible across tabs
-    const float transW = std::clamp(W * 0.30f, 248.0f, 290.0f);
-    const float transL = std::max(L.verRc.right + 12.0f, (W - transW) * 0.5f - 28.0f);
+    const float minTransL = L.verRc.right + 12.0f;
+    const float minGpuW = 128.0f;
+    const float transW = std::clamp(W * 0.30f, 244.0f, 290.0f);
+    const float maxTransL = std::max(minTransL, gpuRight - minGpuW - 10.0f - transW);
+    const float transL = std::clamp((W - transW) * 0.5f - 28.0f, minTransL, maxTransL);
     L.transportPillRc = D2D1::RectF(transL, 10.0f, transL + transW, 44.0f);
-    L.timerRc = D2D1::RectF(L.transportPillRc.left + 12.0f, 12.0f, L.transportPillRc.left + 114.0f, 42.0f);
-    L.pauseBtnRc = D2D1::RectF(L.transportPillRc.right - 56.0f, 14.0f, L.transportPillRc.right - 6.0f, 40.0f);
+    L.timerRc = D2D1::RectF(L.transportPillRc.left + 12.0f, 12.0f, L.transportPillRc.left + 112.0f, 42.0f);
+    L.pauseBtnRc = D2D1::RectF(L.transportPillRc.right - 54.0f, 14.0f, L.transportPillRc.right - 6.0f, 40.0f);
     L.recordBtnRc = D2D1::RectF(L.timerRc.right + 8.0f, 14.0f, L.pauseBtnRc.left - 6.0f, 40.0f);
 
-    const float gpuAvail = std::max(110.0f, gpuRight - (L.transportPillRc.right + 10.0f));
+    const float gpuAvail = std::max(minGpuW, gpuRight - (L.transportPillRc.right + 10.0f));
     const float gpuW = std::min(216.0f, gpuAvail);
     L.gpuPillRc = D2D1::RectF(gpuRight - gpuW, 14.0f, gpuRight, 40.0f);
 
@@ -2242,6 +2254,9 @@ bool GetRectForHit(const UiState& st, HitId id, D2D1_RECT_F& outRc, float& outRa
         case HitId::SizeDrop: outRc = L.sizeDropRc; return true;
         case HitId::FormatMp4: outRc = L.formatMp4Rc; outRad = 6.0f; return true;
         case HitId::FormatMkv: outRc = L.formatMkvRc; outRad = 6.0f; return true;
+        case HitId::Fps0: case HitId::Fps1: case HitId::Fps2: case HitId::Fps3:
+        case HitId::Fps4: case HitId::Fps5: case HitId::Fps6: case HitId::Fps7:
+            outRc = L.fpsRc[static_cast<int>(id) - static_cast<int>(HitId::Fps0)]; outRad = 5.0f; return true;
         case HitId::QualPresetDrop: outRc = L.qualPresetDropRc; return true;
         case HitId::QualSlider: outRc = L.qualSliderRc; outRad = 6.0f; return true;
         case HitId::AudioQualDrop: outRc = L.audioQualDropRc; return true;
@@ -2314,10 +2329,6 @@ HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClip
         if (!st.settings.livePreview && !st.engine.IsRecording() && PtInDipRect(x, y, L.enablePreviewBtnRc)) {
             return HitId::EnablePreviewBtn;
         }
-        if (PtInDipRect(x, y, L.recordBtnRc)) return HitId::RecordBtn;
-        if (PtInDipRect(x, y, L.pauseBtnRc)) return HitId::PauseBtn;
-        if (PtInDipRect(x, y, L.trimBtnRc)) return HitId::TrimBtn;
-        if (PtInDipRect(x, y, L.openDirBtnRc)) return HitId::OpenDirBtn;
         if (PtInDipRect(x, y, L.savePathPillRc)) return HitId::SavePathPill;
 
         if (PtInDipRect(x, y, L.codecRc[0])) return HitId::CodecHevc;
@@ -2435,22 +2446,26 @@ std::vector<HitId> GetFocusableOrder(const UiState& st) {
     std::vector<HitId> candidates;
     if (st.activeTab == 0) {
         candidates = {
-            HitId::NavRecord, HitId::NavClips, HitId::NavSettings,
+            HitId::RecordBtn, HitId::PauseBtn, HitId::NavRecord, HitId::NavClips, HitId::NavSettings,
+            HitId::OpenDirBtn, HitId::TrimBtn,
             HitId::ModeScreen, HitId::ModeGame, HitId::ModeWindow, HitId::TargetDrop, HitId::RefreshTargetBtn,
-            HitId::PreviewToggle, HitId::RecordBtn, HitId::PauseBtn, HitId::TrimBtn, HitId::OpenDirBtn, HitId::SavePathPill,
-            HitId::CodecHevc, HitId::CodecH264, HitId::CodecAv1, HitId::SizeDrop, HitId::FormatMp4, HitId::FormatMkv,
-            HitId::QualPresetDrop, HitId::QualSlider,
+            HitId::PreviewToggle,
             HitId::AudioQualDrop, HitId::SysDevDrop, HitId::SysVolSlider,
             HitId::MicToggle, HitId::CleanMicModeBtn, HitId::MicBoostBtn, HitId::MicDevDrop, HitId::MicVolSlider,
-            HitId::AutoStopDrop, HitId::CursorToggle, HitId::OverlayCornerBtn, HitId::OverlayToggle, HitId::PostPopupToggle
+            HitId::CodecHevc, HitId::CodecH264, HitId::CodecAv1, HitId::SizeDrop, HitId::FormatMp4, HitId::FormatMkv,
+            HitId::Fps0, HitId::Fps1, HitId::Fps2, HitId::Fps3, HitId::Fps4, HitId::Fps5, HitId::Fps6, HitId::Fps7,
+            HitId::QualPresetDrop, HitId::QualSlider,
+            HitId::AutoStopDrop, HitId::CursorToggle, HitId::OverlayCornerBtn, HitId::OverlayToggle, HitId::PostPopupToggle, HitId::SavePathPill
         };
     } else if (st.activeTab == 1) {
-        candidates = {HitId::NavRecord, HitId::NavClips, HitId::NavSettings,
+        candidates = {HitId::RecordBtn, HitId::PauseBtn, HitId::NavRecord, HitId::NavClips, HitId::NavSettings,
+                      HitId::OpenDirBtn, HitId::TrimBtn,
                       HitId::ClipsSearchBox, HitId::ClipsSelectAllBtn, HitId::ClipsBulkDeleteBtn,
                       HitId::ClipsSortBtn, HitId::ClipsRefreshBtn, HitId::ClipsOpenDirBtn};
     } else {
         candidates = {
-            HitId::NavRecord, HitId::NavClips, HitId::NavSettings,
+            HitId::RecordBtn, HitId::PauseBtn, HitId::NavRecord, HitId::NavClips, HitId::NavSettings,
+            HitId::OpenDirBtn, HitId::TrimBtn,
             HitId::SetHkRecBtn, HitId::SetHkPauseBtn, HitId::SetHkMicBtn, HitId::SetBrowseBtn, HitId::SetOpenDirBtn,
             HitId::SetCursorToggle, HitId::SetBeepToggle, HitId::SetHideToggle,
             HitId::SetOverlayCornerBtn, HitId::SetOverlayToggle, HitId::SetPostPopupToggle, HitId::SetPreviewToggle,

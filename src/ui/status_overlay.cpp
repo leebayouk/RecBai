@@ -208,10 +208,15 @@ void StatusOverlay::ShowOrUpdate(bool enabled,
     if (nextDpi != dpi_ && rt_) {
         rt_->SetDpi(static_cast<float>(nextDpi), static_cast<float>(nextDpi));
     }
+    const int clampedCorner = std::clamp(corner, 0, 3);
+    const bool visualChanged = (nextDpi != dpi_) || (clampedCorner != corner_) ||
+                               (text != text_) || (micMuted != micMuted_) ||
+                               (pulseDot != pulseDot_) ||
+                               (dotCol.r != dotCol_.r || dotCol.g != dotCol_.g || dotCol.b != dotCol_.b);
     dpi_ = nextDpi;
     d2dFactory_ = d2dFactory;
     dwriteFactory_ = dwriteFactory;
-    corner_ = std::clamp(corner, 0, 3);
+    corner_ = clampedCorner;
     text_ = text;
     dotCol_ = dotCol;
     pulseDot_ = pulseDot;
@@ -239,6 +244,8 @@ void StatusOverlay::ShowOrUpdate(bool enabled,
     const int x = isRight ? (monitorRect.right - ow - margin) : (monitorRect.left + margin);
     const int y = isBottom ? (monitorRect.bottom - oh - margin) : (monitorRect.top + margin);
 
+    bool created = false;
+    bool geomChanged = false;
     if (!hwnd_ || !IsWindow(hwnd_)) {
         hwnd_ = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
@@ -246,20 +253,30 @@ void StatusOverlay::ShowOrUpdate(bool enabled,
             WS_POPUP,
             x, y, ow, oh,
             nullptr, nullptr, hInst, this);
-    } else {
+        lastX_ = x; lastY_ = y; lastW_ = ow; lastH_ = oh;
+        created = true;
+    } else if (x != lastX_ || y != lastY_ || ow != lastW_ || oh != lastH_) {
+        const bool sizeChanged = (ow != lastW_ || oh != lastH_);
+        lastX_ = x; lastY_ = y; lastW_ = ow; lastH_ = oh;
+        geomChanged = true;
         SetWindowPos(hwnd_, HWND_TOPMOST, x, y, ow, oh, SWP_NOACTIVATE);
-        if (rt_) {
+        if (sizeChanged && rt_) {
             rt_->Resize(D2D1::SizeU(static_cast<UINT32>(std::max(1, ow)), static_cast<UINT32>(std::max(1, oh))));
         }
     }
 
     if (hwnd_) {
-        ui::SetWindowCaptureExcluded(hwnd_, true);
-        if (!IsWindowVisible(hwnd_)) {
-            ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+        const bool wasHidden = !IsWindowVisible(hwnd_);
+        if (created || wasHidden) {
             ui::SetWindowCaptureExcluded(hwnd_, true);
+            if (wasHidden) {
+                ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+                ui::SetWindowCaptureExcluded(hwnd_, true);
+            }
         }
-        InvalidateRect(hwnd_, nullptr, FALSE);
+        if (created || wasHidden || geomChanged || visualChanged || pulseDot_) {
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
     }
 }
 
