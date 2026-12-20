@@ -33,15 +33,12 @@ inline const D2D1_COLOR_F kSurface      = Rgba(34, 38, 46);
 inline const D2D1_COLOR_F kSurfaceHover = Rgba(44, 49, 60);
 inline const D2D1_COLOR_F kSurfacePress = Rgba(28, 31, 38);
 inline const D2D1_COLOR_F kWell         = Rgba(14, 16, 20);
-inline const D2D1_COLOR_F kAccentBlue   = Rgba(56, 152, 236);
-inline const D2D1_COLOR_F kAccentBlueHi = Rgba(96, 178, 248);
 inline const D2D1_COLOR_F kAccentRed    = Rgba(225, 45, 68);
 inline const D2D1_COLOR_F kAccentRedHi  = Rgba(244, 72, 94);
 inline const D2D1_COLOR_F kAccentRedDk  = Rgba(168, 28, 48);
 inline const D2D1_COLOR_F kAccentGreen  = Rgba(34, 197, 132);
 inline const D2D1_COLOR_F kAccentAmber  = Rgba(245, 166, 35);
 inline const D2D1_COLOR_F kAccentAmberHi= Rgba(251, 191, 73);
-inline const D2D1_COLOR_F kAccentPurple = Rgba(139, 114, 246);
 inline const D2D1_COLOR_F kText         = Rgba(243, 244, 246);
 inline const D2D1_COLOR_F kTextSec      = Rgba(164, 170, 182);
 inline const D2D1_COLOR_F kTextMuted    = Rgba(112, 118, 130);
@@ -67,7 +64,6 @@ enum class TextStyle : uint8_t {
     SmallBold,
     Caption,
     Timer,
-    ButtonBold,
 };
 
 enum class VectorIcon : uint8_t {
@@ -78,7 +74,6 @@ enum class VectorIcon : uint8_t {
     StopSquare,
     Scissors,
     Folder,
-    Gear,
     Film,
     Refresh,
     ChevronDown,
@@ -221,7 +216,6 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtSmallBold_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtCaption_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtTimer_;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> fmtButtonBold_;
     std::unordered_map<LayoutKey, Microsoft::WRL::ComPtr<IDWriteTextLayout>, LayoutKeyHash> layoutCache_;
 
     // Zero-copy D3D11 -> D2D1 Live Preview surface & cached rounded clip geometry

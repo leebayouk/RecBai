@@ -496,7 +496,7 @@ void TrimStudio::Paint() {
         // Live playhead time pill in bottom-right of video canvas
         const D2D1_RECT_F pill{previewCardRc_.right - 84.0f, previewCardRc_.bottom - 28.0f,
                                previewCardRc_.right - 10.0f, previewCardRc_.bottom - 8.0f};
-        brush_->SetColor(theme::Rgba(10, 14, 22, 0.82f));
+        brush_->SetColor(theme::Rgba(14, 16, 20, 0.86f));
         rt_->FillRoundedRectangle(D2D1::RoundedRect(pill, 5.0f, 5.0f), brush_.Get());
         DrawLabel(ui::FormatSecondsTenth(playheadSec_.load(std::memory_order_relaxed)), pill, fmtCaption_.Get(), theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
     } else {
@@ -552,7 +552,7 @@ void TrimStudio::Paint() {
                 const float bx = timelineTrackRc_.left + 4.0f + static_cast<float>(i) * step;
                 const float bh = std::max(1.8f, waveformPeaks_[i] * maxBarH);
                 const bool inSel = (bx >= sx && bx <= ex);
-                brush_->SetColor(inSel ? theme::Rgba(96, 178, 248, 0.80f) : theme::Rgba(112, 118, 130, 0.32f));
+                brush_->SetColor(inSel ? theme::Rgba(245, 166, 35, 0.78f) : theme::Rgba(112, 118, 130, 0.32f));
                 rt_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(bx, midY - bh, bx + barW, midY + bh), 1.0f, 1.0f), brush_.Get());
             }
         }
@@ -987,6 +987,10 @@ LRESULT CALLBACK TrimStudio::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             if (wParam == 'I' && self->activeField_ == 0) {
                 const double ph = self->playheadSec_.load(std::memory_order_relaxed);
                 self->startSec_ = std::clamp(ph, 0.0, std::max(0.0, self->endSec_ - 0.1));
+                {
+                    std::lock_guard<std::mutex> lock(self->previewMutex_);
+                    self->playRangeStart_ = self->startSec_;
+                }
                 self->SyncTimestampStrings();
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
@@ -994,6 +998,10 @@ LRESULT CALLBACK TrimStudio::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             if (wParam == 'O' && self->activeField_ == 0) {
                 const double ph = self->playheadSec_.load(std::memory_order_relaxed);
                 self->endSec_ = std::clamp(ph, std::min(self->durationSec_, self->startSec_ + 0.1), self->durationSec_);
+                {
+                    std::lock_guard<std::mutex> lock(self->previewMutex_);
+                    self->playRangeEnd_ = self->endSec_;
+                }
                 self->SyncTimestampStrings();
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
@@ -1104,6 +1112,8 @@ bool TrimStudio::Open(HWND ownerHwnd,
     d2dFactory_ = d2dFactory;
     dwriteFactory_ = dwriteFactory;
     dpi_ = (dpi > 0) ? dpi : 96u;
+    previewMaxW_ = std::clamp(ui::DipToPx(540.0f, dpi_), 540, 1080);
+    previewMaxH_ = std::clamp(ui::DipToPx(270.0f, dpi_), 270, 560);
     trackingLeave_ = false;
     callbacks_ = std::move(callbacks);
     sourcePath_ = sourcePath;

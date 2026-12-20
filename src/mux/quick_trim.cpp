@@ -443,6 +443,28 @@ float4 PSNv12(VSOut i) : SV_Target {
 };
 #endif
 
+bool ConvertPreviewFrame(const AVFrame* f,
+                         bool useGpuScaler,
+                         void*& gpuScalerSlot,
+                         int maxW,
+                         int maxH,
+                         std::vector<uint8_t>& outBgra,
+                         int& outW,
+                         int& outH) {
+#ifdef _WIN32
+    if (useGpuScaler) {
+        if (!gpuScalerSlot) gpuScalerSlot = new GpuPreviewScaler();
+        if (static_cast<GpuPreviewScaler*>(gpuScalerSlot)->Convert(f, maxW, maxH, outBgra, outW, outH)) {
+            return true;
+        }
+    }
+#else
+    (void)useGpuScaler;
+    (void)gpuScalerSlot;
+#endif
+    return ConvertFrameToBgraScaled(f, maxW, maxH, outBgra, outW, outH);
+}
+
 #endif
 
 }  // namespace
@@ -613,8 +635,18 @@ bool LosslessTrimVideo(const std::string& inputPath,
     }
 
     std::vector<int64_t> lastDts(static_cast<size_t>(outIdx), INT64_MIN);
+    std::vector<int64_t> baseInTbCache(inCtx->nb_streams, 0);
     bool gotVideoStart = (videoStreamIdx < 0);
     double baseSec = startSec;
+    auto refreshBaseCache = [&]() {
+        const int64_t baseUs = static_cast<int64_t>(baseSec * 1'000'000.0);
+        for (unsigned s = 0; s < inCtx->nb_streams; ++s) {
+            if (streamMap[s] >= 0 && inCtx->streams[s]) {
+                baseInTbCache[s] = av_rescale_q(baseUs, AVRational{1, 1'000'000}, inCtx->streams[s]->time_base);
+            }
+        }
+    };
+    if (gotVideoStart) refreshBaseCache();
     uint64_t writtenPackets = 0;
 
     while (av_read_frame(inCtx, pkt) >= 0) {
@@ -641,6 +673,7 @@ bool LosslessTrimVideo(const std::string& inputPath,
             }
             gotVideoStart = true;
             baseSec = pktSec;
+            refreshBaseCache();
         } else if (pktSec < baseSec - 0.005) {
             av_packet_unref(pkt);
             continue;
@@ -655,10 +688,7 @@ bool LosslessTrimVideo(const std::string& inputPath,
             continue;
         }
 
-        const int64_t baseInTb = av_rescale_q(
-            static_cast<int64_t>(baseSec * 1'000'000.0),
-            AVRational{1, 1'000'000},
-            inSt->time_base);
+        const int64_t baseInTb = baseInTbCache[static_cast<size_t>(inIdx)];
 
         if (pkt->pts != AV_NOPTS_VALUE) {
             pkt->pts = std::max<int64_t>(0, pkt->pts - baseInTb);
@@ -862,13 +892,7 @@ bool VideoFramePreviewer::SeekAndDecode(double targetSec,
             const double frameSec = (ts != AV_NOPTS_VALUE) ? (static_cast<double>(ts) * av_q2d(st->time_base)) : targetSec;
             outFrameSec = frameSec;
             if (frameSec >= targetSec - 0.02 || decodedCount >= kMaxDecodeSteps) {
-                #ifdef _WIN32
-                if (useGpuScaler_) {
-                    if (!gpuScaler_) gpuScaler_ = new GpuPreviewScaler();
-                    if (static_cast<GpuPreviewScaler*>(gpuScaler_)->Convert(f, maxW, maxH, outBgra, outW, outH)) return true;
-                }
-#endif
-                return ConvertFrameToBgraScaled(f, maxW, maxH, outBgra, outW, outH);
+                return ConvertPreviewFrame(f, useGpuScaler_, gpuScaler_, maxW, maxH, outBgra, outW, outH);
             }
         }
     }
@@ -880,13 +904,7 @@ bool VideoFramePreviewer::SeekAndDecode(double targetSec,
         if (ts != AV_NOPTS_VALUE) outFrameSec = static_cast<double>(ts) * av_q2d(st->time_base);
     }
     if (gotAnyFrame) {
-        #ifdef _WIN32
-                if (useGpuScaler_) {
-                    if (!gpuScaler_) gpuScaler_ = new GpuPreviewScaler();
-                    if (static_cast<GpuPreviewScaler*>(gpuScaler_)->Convert(f, maxW, maxH, outBgra, outW, outH)) return true;
-                }
-#endif
-                return ConvertFrameToBgraScaled(f, maxW, maxH, outBgra, outW, outH);
+        return ConvertPreviewFrame(f, useGpuScaler_, gpuScaler_, maxW, maxH, outBgra, outW, outH);
     }
     return false;
 #else
@@ -919,13 +937,7 @@ bool VideoFramePreviewer::DecodeNextFrame(double minTargetSec,
         const double frameSec = (ts != AV_NOPTS_VALUE) ? (static_cast<double>(ts) * tb) : minTargetSec;
         outFrameSec = frameSec;
         if (frameSec >= minTargetSec - 0.008) {
-            #ifdef _WIN32
-                if (useGpuScaler_) {
-                    if (!gpuScaler_) gpuScaler_ = new GpuPreviewScaler();
-                    if (static_cast<GpuPreviewScaler*>(gpuScaler_)->Convert(f, maxW, maxH, outBgra, outW, outH)) return true;
-                }
-#endif
-                return ConvertFrameToBgraScaled(f, maxW, maxH, outBgra, outW, outH);
+            return ConvertPreviewFrame(f, useGpuScaler_, gpuScaler_, maxW, maxH, outBgra, outW, outH);
         }
     }
 
@@ -947,13 +959,7 @@ bool VideoFramePreviewer::DecodeNextFrame(double minTargetSec,
             const double frameSec = (ts != AV_NOPTS_VALUE) ? (static_cast<double>(ts) * tb) : minTargetSec;
             outFrameSec = frameSec;
             if (frameSec >= minTargetSec - 0.008 || steps >= kMaxSeqSteps) {
-                #ifdef _WIN32
-                if (useGpuScaler_) {
-                    if (!gpuScaler_) gpuScaler_ = new GpuPreviewScaler();
-                    if (static_cast<GpuPreviewScaler*>(gpuScaler_)->Convert(f, maxW, maxH, outBgra, outW, outH)) return true;
-                }
-#endif
-                return ConvertFrameToBgraScaled(f, maxW, maxH, outBgra, outW, outH);
+                return ConvertPreviewFrame(f, useGpuScaler_, gpuScaler_, maxW, maxH, outBgra, outW, outH);
             }
         }
     }
@@ -1376,16 +1382,25 @@ void ClipAudioPlayer::Start(const std::string& inputPath, double startSec, doubl
                     return 0.0f;
                 };
 
-                const double ratio = static_cast<double>(srcFrames) / static_cast<double>(dstFrames);
-                for (uint32_t i = 0; i < dstFrames; ++i) {
-                    const double pos = static_cast<double>(i) * ratio;
-                    const uint32_t i0 = std::min(srcFrames - 1u, static_cast<uint32_t>(pos));
-                    const uint32_t i1 = std::min(srcFrames - 1u, i0 + 1u);
-                    const float frac = static_cast<float>(pos - static_cast<double>(i0));
-                    for (uint16_t c = 0; c < outCh; ++c) {
-                        const float s0 = sampleAt(i0, static_cast<int>(c));
-                        const float s1 = sampleAt(i1, static_cast<int>(c));
-                        interBuf[static_cast<size_t>(i) * outCh + c] = std::clamp(s0 + (s1 - s0) * frac, -1.0f, 1.0f);
+                if (srcRate == outRate) {
+                    for (uint32_t i = 0; i < srcFrames; ++i) {
+                        const size_t row = static_cast<size_t>(i) * outCh;
+                        for (uint16_t c = 0; c < outCh; ++c) {
+                            interBuf[row + c] = std::clamp(sampleAt(i, static_cast<int>(c)), -1.0f, 1.0f);
+                        }
+                    }
+                } else {
+                    const double ratio = static_cast<double>(srcFrames) / static_cast<double>(dstFrames);
+                    for (uint32_t i = 0; i < dstFrames; ++i) {
+                        const double pos = static_cast<double>(i) * ratio;
+                        const uint32_t i0 = std::min(srcFrames - 1u, static_cast<uint32_t>(pos));
+                        const uint32_t i1 = std::min(srcFrames - 1u, i0 + 1u);
+                        const float frac = static_cast<float>(pos - static_cast<double>(i0));
+                        for (uint16_t c = 0; c < outCh; ++c) {
+                            const float s0 = sampleAt(i0, static_cast<int>(c));
+                            const float s1 = sampleAt(i1, static_cast<int>(c));
+                            interBuf[static_cast<size_t>(i) * outCh + c] = std::clamp(s0 + (s1 - s0) * frac, -1.0f, 1.0f);
+                        }
                     }
                 }
             }

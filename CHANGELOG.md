@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.4.2
+- **Build, Icon & Release Hardening (`src/app/RecBai.manifest`, `src/app/RecBai.rc`, `src/app/RecBai.ico`, `tests/recbai_tests.cpp`):**
+  - Bundled `RecBai.manifest` (PerMonitorV2 + Common Controls v6), `RecBai.rc`, and a multi-size uncompressed 32-bit BGRA DIB `RecBai.ico` (16/32/48/64 px) so MSVC `rc.exe` builds cleanly with zero `RC2176` errors.
+  - Replaced `assert()` in `tests/recbai_tests.cpp` with an always-active `RECBAI_CHECK()` macro so Release `ctest` enforces every check with zero MSVC `C4189` warnings, and added Suite 9.
+- **UI, Tray & Trim Studio Fixes (`src/app/win32_ui.cpp`, `src/ui/trim_studio.cpp`, `src/ui/d2d_renderer.h/.cpp`, `src/ui/info_dialogs.cpp`):**
+  - Added a native system tray right-click menu (`Show RecBai`, `Start/Stop Recording`, `Pause/Resume`, `Open Videos Folder`, `Exit`).
+  - Fixed Clips thumbnail restoration on `SIZE_RESTORED` and `FinalizeStoppedSession`, and synced `animClipsScroll` reset when filtering Clips.
+  - Scaled Trim Studio preview decode resolution by monitor DPI (up to 1080x560 px), synced `I`/`O` trim hotkeys live into active playback loop bounds, and unified the Game Audio slider, Trim Studio waveform/pill, and InfoDialog accents to the v2.4 charcoal + warm amber theme.
+  - Improved vertical distribution of the 8 Settings preference rows and removed dead renderer palette constants, unused `TextStyle::ButtonBold` (`fmtButtonBold_`), and unused `VectorIcon::Gear`.
+- **Trim & Audio Performance (`src/mux/quick_trim.cpp`):**
+  - Deduplicated 4 repeated `GpuPreviewScaler` fallback blocks into `ConvertPreviewFrame`, cached per-stream `baseInTb` in `LosslessTrimVideo`, and added a zero-interpolation 1:1 sample-rate fast path to `ClipAudioPlayer`.
+
 ## v2.4.1
 - **Gameplay & UI Performance Optimizations (`src/ui/status_overlay.h/.cpp`, `src/ui/d2d_renderer.cpp`, `src/ui/info_dialogs.cpp`, `src/app/win32_ui.cpp`):**
   - Cached `StatusOverlay` position, size, and visual state so `SetWindowPos` and `ID2D1HwndRenderTarget::Resize` only run when geometry changes (eliminates 10 Hz backbuffer reallocation during games).

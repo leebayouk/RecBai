@@ -13,6 +13,7 @@ Zero-copy GPU capture, tiny razor-sharp recordings, 0% idle CPU overhead, and a 
 
 <br />
 
+<img src="assets/screenshot.png" alt="RecBai v2.4 Minimal Direct2D Studio" width="840" />
 
 </div>
 

@@ -155,7 +155,7 @@ void InfoDialog::Paint() {
 
         const D2D1_RECT_F credCard{18.0f, 64.0f, dipW_ - 18.0f, 140.0f};
         drawCard(credCard, 11.0f, theme::kCard, theme::kCardBorder);
-        DrawLabel(L"CREATED BY", D2D1::RectF(32.0f, 72.0f, dipW_ - 32.0f, 88.0f), fmtSection_.Get(), theme::kAccentPurple);
+        DrawLabel(L"CREATED BY", D2D1::RectF(32.0f, 72.0f, dipW_ - 32.0f, 88.0f), fmtSection_.Get(), theme::kAccentAmberHi);
         DrawLabel(L"leebayouk  -  Creator, Vision & Hardware Testing\nGemini  -  Co-Developer & Systems Architecture",
                   D2D1::RectF(32.0f, 92.0f, dipW_ - 32.0f, 134.0f), fmtBody_.Get(), theme::kText,
                   DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
@@ -164,10 +164,10 @@ void InfoDialog::Paint() {
         drawCard(howCard, 11.0f, theme::kCard, theme::kCardBorder);
         DrawLabel(L"INSIDE RECBAI v2.4 STUDIO", D2D1::RectF(32.0f, 160.0f, dipW_ - 32.0f, 176.0f), fmtSection_.Get(), theme::kAccentAmberHi);
         DrawLabel(
-            L"\u2022 Pure Win32 + Direct2D 1.1 / D3D11: GPU-rendered Fluent Dark Mica studio with DirectWrite typography, keyboard navigation, and Per-Monitor DPI v2.\n"
+            L"\u2022 Pure Win32 + Direct2D 1.1 / D3D11: Minimal dark charcoal studio with 1-frame DXGI latency, DirectWrite typography, full keyboard navigation, and Per-Monitor DPI v2.\n"
             L"\u2022 Zero-Copy D3D11 Capture & Cross-GPU Preview: DXGI Desktop Duplication & WGC with multi-monitor Live Confidence Preview.\n"
             L"\u2022 Direct Hardware Encoding: Async NVENC (Direct + Optimus Shared-Handle), AMD AMF, and Intel QSV/MFT for HEVC, H.264, and AV1 up to 165 FPS.\n"
-            L"\u2022 Audio Mixer & Clean Mic DSP: 10 ms WASAPI loopback + tunable Clean Mic gate (Off/Light/Strong) and +6/+12 dB mic boost.\n"
+            L"\u2022 Lock-Free Audio & Clean Mic DSP: 10 ms WASAPI loopback, 3-band spectral noise/hum/click removal, +6/+12 dB boost, PTT, and 3-track recording.\n"
             L"\u2022 Clips Library & Direct2D Review/Trim Studio: Thumbnails, search filter, dual-thumb range timeline, audio waveform, and lossless FFmpeg trim.",
             D2D1::RectF(32.0f, 182.0f, dipW_ - 32.0f, dipH_ - 64.0f), fmtSmall_.Get(), theme::kText,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);

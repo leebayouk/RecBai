@@ -43,7 +43,6 @@ void D2dRenderer::Shutdown() {
     fmtSmallBold_.Reset();
     fmtCaption_.Reset();
     fmtTimer_.Reset();
-    fmtButtonBold_.Reset();
     ellipsisSign_.Reset();
     dwriteFactory_.Reset();
     d2dFactory_.Reset();
@@ -162,8 +161,7 @@ bool D2dRenderer::CreateTextFormats() {
         !makeFmt(11.5f, DWRITE_FONT_WEIGHT_NORMAL, fmtSmall_) ||
         !makeFmt(11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, fmtSmallBold_) ||
         !makeFmt(10.5f, DWRITE_FONT_WEIGHT_NORMAL, fmtCaption_) ||
-        !makeFmt(16.5f, DWRITE_FONT_WEIGHT_BOLD, fmtTimer_) ||
-        !makeFmt(13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, fmtButtonBold_)) {
+        !makeFmt(16.5f, DWRITE_FONT_WEIGHT_BOLD, fmtTimer_)) {
         return false;
     }
 
@@ -832,7 +830,6 @@ IDWriteTextFormat* D2dRenderer::GetTextFormat(TextStyle style) const noexcept {
         case TextStyle::SmallBold:  return fmtSmallBold_.Get();
         case TextStyle::Caption:    return fmtCaption_.Get();
         case TextStyle::Timer:      return fmtTimer_.Get();
-        case TextStyle::ButtonBold: return fmtButtonBold_.Get();
     }
     return fmtBody_.Get();
 }
@@ -962,13 +959,6 @@ void D2dRenderer::DrawIcon(VectorIcon icon, const D2D1_RECT_F& rc, const D2D1_CO
             d2dCtx_->DrawRoundedRectangle(D2D1::RoundedRect(body, 2.0f, 2.0f), brush_.Get(), strokeWidth);
             d2dCtx_->DrawLine(D2D1::Point2F(rc.left + 2.0f, rc.top + h * 0.28f),
                               D2D1::Point2F(rc.left + w * 0.45f, rc.top + h * 0.14f), brush_.Get(), strokeWidth);
-            break;
-        }
-        case VectorIcon::Gear: {
-            const float outerR = std::min(w, h) * 0.36f;
-            const float innerR = outerR * 0.48f;
-            d2dCtx_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), outerR, outerR), brush_.Get(), strokeWidth);
-            d2dCtx_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), innerR, innerR), brush_.Get(), strokeWidth);
             break;
         }
         case VectorIcon::Film: {

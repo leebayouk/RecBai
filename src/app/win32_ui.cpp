@@ -1715,11 +1715,11 @@ void FinalizeStoppedSession(UiState& st, const RecorderStats& stats, bool always
     st.outputPathText = MakeTimestampedPath(
         st.settings.outputDir, L"RecBai", st.settings.outputFormat, CodecIndexToEnum(st.settings.codec));
     UpdateStorageFreeText(st);
-    if (st.activeTab == 1) RefreshClipsList(st);
     if (st.autoMinimizedForRec) {
         st.autoMinimizedForRec = false;
         ShowWindow(st.hwnd, SW_RESTORE);
     }
+    if (st.activeTab == 1) RefreshClipsList(st);
     RestartLivePreviewIfEnabled(st);
     if (stats.bytesWritten > 0) QueueOrShowPostRecordReview(st);
     ApplyPendingUpdateIfAny(st);
@@ -2213,7 +2213,7 @@ void ComputeLayout(UiState& st) {
 
         const float pR = L.setPrefsCardRc.right - 16.0f;
         float py = L.setPrefsCardRc.top + 38.0f;
-        const float step = std::min(44.0f, (contentH - 52.0f) / 8.0f);
+        const float step = std::clamp((contentH - 52.0f) / 8.0f, 40.0f, 52.0f);
         L.setCursorTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
         L.setBeepTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
         L.setHideTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
@@ -2690,7 +2690,7 @@ void PaintMainWindowD2d(UiState& st) {
         R.DrawDropdownField(L.audioQualDropRc, AudioPresetLabel(st.settings.audioQualityPreset), isHov(HitId::AudioQualDrop), st.openDropdownId == HitId::AudioQualDrop, rec);
         R.DrawDropdownField(L.sysDevDropRc, SelectedAudioDeviceLabel(st.sysDevices, st.settings.sysAudioDeviceId, L"Default Output"), isHov(HitId::SysDevDrop), st.openDropdownId == HitId::SysDevDrop, rec || !sysAudioOn);
         R.DrawLabel(L"Vol", D2D1::RectF(gL, L.sysVolSliderRc.top, gL + 28.0f, L.sysVolSliderRc.bottom), TextStyle::Caption, sysAudioOn ? theme::kTextSec : theme::kDisabledText);
-        R.DrawSlider(L.sysVolSliderRc, static_cast<float>(st.settings.systemVolumePct) / 150.0f, theme::kAccentBlue, isHov(HitId::SysVolSlider) || st.draggingSlider == HitId::SysVolSlider, !sysAudioOn);
+        R.DrawSlider(L.sysVolSliderRc, static_cast<float>(st.settings.systemVolumePct) / 150.0f, theme::kAccentAmber, isHov(HitId::SysVolSlider) || st.draggingSlider == HitId::SysVolSlider, !sysAudioOn);
         wchar_t volBuf[16]{};
         std::swprintf(volBuf, 16, L"%d%%", st.settings.systemVolumePct);
         R.DrawLabel(volBuf, L.sysVolValRc, TextStyle::Caption, sysAudioOn ? theme::kTextSec : theme::kDisabledText,
@@ -3791,6 +3791,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     if (!st->clipsSearchQuery.empty()) {
                         st->clipsSearchQuery.clear();
                         st->clipsScrollOffset = 0;
+                        st->animClipsScroll = 0.0f;
                     } else {
                         st->clipsSearchFocused = false;
                     }
@@ -3843,11 +3844,13 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     if (!st->clipsSearchQuery.empty()) {
                         st->clipsSearchQuery.pop_back();
                         st->clipsScrollOffset = 0;
+                        st->animClipsScroll = 0.0f;
                         RequestRepaint(*st);
                     }
                 } else if (ch >= 32 && st->clipsSearchQuery.size() < 48) {
                     st->clipsSearchQuery.push_back(ch);
                     st->clipsScrollOffset = 0;
+                    st->animClipsScroll = 0.0f;
                     RequestRepaint(*st);
                 }
                 return 0;
@@ -4000,6 +4003,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                         ComputeLayout(*st);
                         if (st->wasMinimized && wParam == SIZE_RESTORED) {
                             st->wasMinimized = false;
+                            if (st->activeTab == 1) RefreshClipsList(*st);
                             RestartLivePreviewIfEnabled(*st);
                         }
                         RequestRepaint(*st);
@@ -4042,6 +4046,43 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     if (st->activeTab == 1) RefreshClipsList(*st);
                     RestartLivePreviewIfEnabled(*st);
                     if (st->engine.IsRecording() && !st->engine.IsPaused()) StartUiAnimation(*st);
+                }
+            } else if (lParam == WM_RBUTTONUP && st) {
+                HMENU menu = CreatePopupMenu();
+                if (menu) {
+                    const bool rec = st->engine.IsRecording();
+                    const bool paused = st->engine.IsPaused();
+                    AppendMenuW(menu, MF_STRING, 1, L"Show RecBai");
+                    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                    AppendMenuW(menu, MF_STRING, 2, rec ? L"Stop Recording" : L"Start Recording");
+                    if (rec) {
+                        AppendMenuW(menu, MF_STRING, 3, paused ? L"Resume Recording" : L"Pause Recording");
+                    }
+                    AppendMenuW(menu, MF_STRING, 4, L"Open Videos Folder");
+                    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                    AppendMenuW(menu, MF_STRING, 5, L"Exit");
+                    POINT pt{};
+                    GetCursorPos(&pt);
+                    SetForegroundWindow(hwnd);
+                    const UINT cmd = static_cast<UINT>(TrackPopupMenu(
+                        menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, nullptr));
+                    DestroyMenu(menu);
+                    if (cmd == 1) {
+                        st->wasMinimized = false;
+                        ShowWindow(hwnd, SW_RESTORE);
+                        SetForegroundWindow(hwnd);
+                        if (st->activeTab == 1) RefreshClipsList(*st);
+                        RestartLivePreviewIfEnabled(*st);
+                        if (st->engine.IsRecording() && !st->engine.IsPaused()) StartUiAnimation(*st);
+                    } else if (cmd == 2) {
+                        ToggleRecording(*st);
+                    } else if (cmd == 3) {
+                        HandlePauseToggle(*st);
+                    } else if (cmd == 4) {
+                        OpenVideosFolder(*st);
+                    } else if (cmd == 5) {
+                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    }
                 }
             }
             return 0;
