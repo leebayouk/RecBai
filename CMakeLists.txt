@@ -40,7 +40,6 @@ add_executable(RecBai WIN32
     src/ui/trim_studio.h
     src/ui/trim_studio.cpp
     src/app/RecBai.manifest
-    src/app/RecBai.rc
     src/gpu/d3d_context.h
     src/gpu/d3d_context.cpp
     src/gpu/color_convert.h
