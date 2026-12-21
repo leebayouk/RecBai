@@ -174,6 +174,7 @@ public:
                               float pulsePhase,
                               float ripplePhase);
     void DrawMiniBarMeter(const D2D1_RECT_F& rc, float level, const D2D1_COLOR_F& color);
+    void DrawWinterSnowOverlay(float timeSec);
 
     IDWriteTextFormat* GetTextFormat(TextStyle style) const noexcept;
 

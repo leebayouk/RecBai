@@ -89,7 +89,7 @@ enum class HitId {
     SetSepTracksToggle, SetPttToggle,
     // Settings -> General & Hotkeys
     SetHkRecBtn, SetHkPauseBtn, SetHkMicBtn, SetBrowseBtn, SetOpenDirBtn,
-    SetCursorToggle, SetBeepToggle, SetHideToggle, SetOverlayToggle, SetOverlayCornerBtn, SetPostPopupToggle, SetPreviewToggle,
+    SetCursorToggle, SetBeepToggle, SetHideToggle, SetOverlayToggle, SetOverlayCornerBtn, SetPostPopupToggle, SetPreviewToggle, SetWinterToggle,
     SetCheckUpdateBtn, SetWhatsNewBtn, SetAboutBtn,
     // Library (Clips) Tab
     ClipsSearchBox, ClipsSortBtn, ClipsSelectAllBtn, ClipsBulkDeleteBtn, ClipsRefreshBtn, ClipsOpenDirBtn,
@@ -162,7 +162,7 @@ struct UiLayout {
     D2D1_RECT_F setSepTracksTogRc{}, setPttTogRc{};
     // General sub-tab
     D2D1_RECT_F setHotkeysCardRc{}, setHkRecRc{}, setHkPauseRc{}, setHkMicRc{}, setSavePathRc{}, setBrowseRc{}, setOpenDirRc{};
-    D2D1_RECT_F setPrefsCardRc{}, setCursorTogRc{}, setBeepTogRc{}, setHideTogRc{}, setOverlayTogRc{}, setOverlayCornerRc{}, setPostPopupTogRc{}, setPreviewTogRc{};
+    D2D1_RECT_F setPrefsCardRc{}, setCursorTogRc{}, setBeepTogRc{}, setHideTogRc{}, setOverlayTogRc{}, setOverlayCornerRc{}, setPostPopupTogRc{}, setPreviewTogRc{}, setWinterTogRc{};
     D2D1_RECT_F setAboutCardRc{}, setCheckUpdRc{}, setWhatsNewRc{}, setAboutRc{};
 
     // Library (Clips) Tab
@@ -237,6 +237,7 @@ struct UiState {
     std::unique_ptr<ICaptureSource> previewCapture;
     D3DContext previewCrossGpu;
     bool previewIsCrossGpu = false;
+    bool previewUsingDxgiFallback = false;
     std::wstring previewNotice;
 
     // Async clip thumbnail & duration worker
@@ -285,6 +286,7 @@ struct UiState {
     float animTogHide = 0.0f;
     float animTogSepTracks = 0.0f;
     float animTogPtt = 0.0f;
+    float animTogWinter = 1.0f;
 
     std::vector<AdapterInfo> gpus;
     size_t selectedGpuListIdx = 0;
@@ -492,6 +494,7 @@ void SyncAnimationTargetsImmediate(UiState& st) {
     st.animTogHide = st.settings.minimizeOnRecord ? 1.0f : 0.0f;
     st.animTogSepTracks = st.settings.separateAudioTracks ? 1.0f : 0.0f;
     st.animTogPtt = st.settings.pushToTalk ? 1.0f : 0.0f;
+    st.animTogWinter = st.settings.winterTheme ? 1.0f : 0.0f;
     st.animClipsScroll = static_cast<float>(st.clipsScrollOffset);
     st.animHover.clear();
     st.animPress.clear();
@@ -561,6 +564,8 @@ void TickUiAnimation(UiState& st) {
     approach(st.animTogHide, st.settings.minimizeOnRecord ? 1.0f : 0.0f, 0.28f);
     approach(st.animTogSepTracks, st.settings.separateAudioTracks ? 1.0f : 0.0f, 0.28f);
     approach(st.animTogPtt, st.settings.pushToTalk ? 1.0f : 0.0f, 0.28f);
+    approach(st.animTogWinter, st.settings.winterTheme ? 1.0f : 0.0f, 0.28f);
+    if (st.settings.winterTheme && st.windowActive) moving = true;
     if (st.activeTab == 1) {
         approach(st.animClipsScroll, static_cast<float>(st.clipsScrollOffset), 0.30f);
     }
@@ -1401,9 +1406,12 @@ void ApplyPendingUpdateIfAny(UiState& st) {
 
 void UpdateMainWindowCaptureExclusion(UiState& st) noexcept {
     if (!st.hwnd || !IsWindow(st.hwnd)) return;
-    // Keep the main RecBai window screenshotable (WDA_NONE) across all capture modes.
-    // The click-through in-game StatusOverlay remains excluded from capture separately.
-    ui::SetWindowCaptureExcluded(st.hwnd, false);
+    // Keep the main RecBai window screenshotable (WDA_NONE) by default.
+    // Only exclude RecBai temporarily if Active Game Live Preview had to fall back to DXGI monitor capture
+    // (e.g., anti-cheat games that block WGC), so RecBai never creates a hall-of-mirrors inside the game preview.
+    const bool exclude = (!st.engine.IsRecording() && st.settings.livePreview &&
+                          st.settings.captureMode == 1 && st.previewUsingDxgiFallback);
+    ui::SetWindowCaptureExcluded(st.hwnd, exclude);
 }
 
 void StopLivePreview(UiState& st) {
@@ -1415,8 +1423,10 @@ void StopLivePreview(UiState& st) {
     st.renderer.ClearPreviewFrame();
     st.previewCrossGpu.Reset();
     st.previewIsCrossGpu = false;
+    st.previewUsingDxgiFallback = false;
     st.previewedGameHwnd = nullptr;
     st.previewedGameFullscreen = false;
+    UpdateMainWindowCaptureExclusion(st);
 }
 
 void StartLivePreview(UiState& st) {
@@ -1466,11 +1476,13 @@ void StartLivePreview(UiState& st) {
         }
         HWND gameHwnd = st.detectedGameHwnd;
         st.previewedGameHwnd = gameHwnd;
-        const bool isFsOrIconic = gameHwnd && IsWindow(gameHwnd) &&
-                                  (IsIconic(gameHwnd) || IsWindowBorderlessFullscreen(gameHwnd));
-        st.previewedGameFullscreen = isFsOrIconic;
+        const bool isIconic = gameHwnd && IsWindow(gameHwnd) && IsIconic(gameHwnd);
+        st.previewedGameFullscreen = isIconic;
         if (gameHwnd && IsWindow(gameHwnd) && IsWindowVisible(gameHwnd)) {
-            if (!isFsOrIconic) {
+            // Always try WGC Window Capture first (even for borderless fullscreen games) so Live Preview
+            // captures ONLY the game surface — zero RecBai window hall-of-mirrors and zero taskbar,
+            // while keeping RecBai itself 100% screenshotable.
+            if (!isIconic) {
                 (void)tryStartIsolatedWgcPreview(gameHwnd);
             }
             if (!st.previewCapture) {
@@ -1541,6 +1553,8 @@ void StartLivePreview(UiState& st) {
             return;
         }
         st.previewCapture = std::move(dxgi);
+        st.previewUsingDxgiFallback = (st.settings.captureMode == 1);
+        UpdateMainWindowCaptureExclusion(st);
     }
 
     SetTimer(st.hwnd, kPreviewTimerId, 66, nullptr);
@@ -1571,8 +1585,7 @@ void TickLivePreview(UiState& st) {
             const bool found = FindBestGameWindow(bestGame);
             const HWND nextHwnd = found ? bestGame.hwnd : nullptr;
             const std::wstring nextTitle = found ? (bestGame.title + (bestGame.isMinimized ? L" (Minimized)" : L"")) : L"";
-            const bool nextFs = nextHwnd && IsWindow(nextHwnd) &&
-                                (IsIconic(nextHwnd) || IsWindowBorderlessFullscreen(nextHwnd));
+            const bool nextFs = nextHwnd && IsWindow(nextHwnd) && IsIconic(nextHwnd);
             const bool titleChanged = (nextTitle != st.detectedGameTitle);
             st.detectedGameHwnd = nextHwnd;
             st.detectedGameTitle = nextTitle;
@@ -2395,15 +2408,16 @@ void ComputeLayout(UiState& st) {
             L.setAboutRc = D2D1::RectF(L.setWhatsNewRc.right + 8.0f, aB - 30.0f, std::min(L.setAboutCardRc.right - 16.0f, L.setWhatsNewRc.right + 78.0f), aB);
 
             const float pR = L.setPrefsCardRc.right - 16.0f;
-            float py = L.setPrefsCardRc.top + 40.0f;
-            const float step = std::clamp((bodyH - 56.0f) / 6.0f, 44.0f, 58.0f);
+            float py = L.setPrefsCardRc.top + 38.0f;
+            const float step = std::clamp((bodyH - 52.0f) / 7.0f, 38.0f, 52.0f);
             L.setCursorTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
             L.setBeepTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
             L.setHideTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
             L.setOverlayTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f);
             L.setOverlayCornerRc = D2D1::RectF(L.setOverlayTogRc.left - 88.0f, py - 2.0f, L.setOverlayTogRc.left - 8.0f, py + 20.0f); py += step;
             L.setPostPopupTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
-            L.setPreviewTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f);
+            L.setPreviewTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
+            L.setWinterTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f);
         }
     }
 }
@@ -2473,8 +2487,15 @@ bool GetRectForHit(const UiState& st, HitId id, D2D1_RECT_F& outRc, float& outRa
         case HitId::SetHideToggle: outRc = L.setHideTogRc; outRad = 10.0f; return true;
         case HitId::SetOverlayToggle: outRc = L.setOverlayTogRc; outRad = 10.0f; return true;
         case HitId::SetOverlayCornerBtn: outRc = L.setOverlayCornerRc; outRad = 6.0f; return true;
+        case HitId::SetWinterToggle:
+            st.settings.winterTheme = !st.settings.winterTheme;
+            SaveAppSettings(st.settings);
+            StartUiAnimation(st);
+            SetUiStatus(st, st.settings.winterTheme ? L"Winter snow theme enabled." : L"Winter snow theme disabled.");
+            return;
         case HitId::SetPostPopupToggle: outRc = L.setPostPopupTogRc; outRad = 10.0f; return true;
         case HitId::SetPreviewToggle: outRc = L.setPreviewTogRc; outRad = 10.0f; return true;
+        case HitId::SetWinterToggle: outRc = L.setWinterTogRc; outRad = 10.0f; return true;
         case HitId::SetSepTracksToggle: outRc = L.setSepTracksTogRc; outRad = 9.0f; return true;
         case HitId::SetPttToggle: outRc = L.setPttTogRc; outRad = 9.0f; return true;
         case HitId::SetCheckUpdateBtn: outRc = L.setCheckUpdRc; return true;
@@ -2585,6 +2606,7 @@ HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClip
             if (PtInDipRect(x, y, L.setOverlayCornerRc)) return HitId::SetOverlayCornerBtn;
             if (PtInDipRect(x, y, L.setPostPopupTogRc)) return HitId::SetPostPopupToggle;
             if (PtInDipRect(x, y, L.setPreviewTogRc)) return HitId::SetPreviewToggle;
+            if (PtInDipRect(x, y, L.setWinterTogRc)) return HitId::SetWinterToggle;
             if (PtInDipRect(x, y, L.setCheckUpdRc)) return HitId::SetCheckUpdateBtn;
             if (PtInDipRect(x, y, L.setWhatsNewRc)) return HitId::SetWhatsNewBtn;
             if (PtInDipRect(x, y, L.setAboutRc)) return HitId::SetAboutBtn;
@@ -2601,7 +2623,7 @@ bool IsHitInteractive(const UiState& st, HitId id) noexcept {
         case HitId::NavRecord: case HitId::NavClips: case HitId::NavSettings:
         case HitId::SetSubVideo: case HitId::SetSubAudio: case HitId::SetSubGeneral:
         case HitId::RecordBtn: case HitId::SetOpenDirBtn:
-        case HitId::SetWhatsNewBtn: case HitId::SetAboutBtn:
+        case HitId::SetWhatsNewBtn: case HitId::SetAboutBtn: case HitId::SetWinterToggle:
         case HitId::RecentShowAllBtn:
         case HitId::ClipsSearchBox: case HitId::ClipsSortBtn: case HitId::ClipsSelectAllBtn:
         case HitId::ClipsRefreshBtn: case HitId::ClipsOpenDirBtn:
@@ -2678,7 +2700,7 @@ std::vector<HitId> GetFocusableOrder(const UiState& st) {
         } else {
             for (HitId id : {HitId::SetHkRecBtn, HitId::SetHkPauseBtn, HitId::SetHkMicBtn,
                              HitId::SetCursorToggle, HitId::SetBeepToggle, HitId::SetHideToggle,
-                             HitId::SetOverlayCornerBtn, HitId::SetOverlayToggle, HitId::SetPostPopupToggle, HitId::SetPreviewToggle,
+                             HitId::SetOverlayCornerBtn, HitId::SetOverlayToggle, HitId::SetPostPopupToggle, HitId::SetPreviewToggle, HitId::SetWinterToggle,
                              HitId::SetCheckUpdateBtn, HitId::SetWhatsNewBtn, HitId::SetAboutBtn}) {
                 candidates.push_back(id);
             }
@@ -3295,6 +3317,7 @@ void PaintMainWindowD2d(UiState& st) {
                          theme::kCardBorder, theme::kText, TextStyle::Caption, rec || !st.settings.showOverlay);
             drawPrefRow(L.setPostPopupTogRc, HitId::SetPostPopupToggle, L"Review & Trim After Recording", L"Open Direct2D Trim Studio when you switch back after stopping", st.animTogPostPopup);
             drawPrefRow(L.setPreviewTogRc, HitId::SetPreviewToggle, L"Live Confidence Preview", L"15 FPS background preview on the Record screen (auto-pauses on record)", st.animTogPreview);
+            drawPrefRow(L.setWinterTogRc, HitId::SetWinterToggle, L"Winter Snow Theme", L"Frosted winter atmosphere with gentle 60 FPS falling snow across the UI", st.animTogWinter);
         }
     }
 
@@ -3318,6 +3341,11 @@ void PaintMainWindowD2d(UiState& st) {
                    (st.settings.pushToTalk ? L" PTT" : L" Mic");
     }
     R.DrawLabel(hkBadge, L.footerRightRc, TextStyle::Caption, theme::kTextMuted, DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+    if (st.settings.winterTheme) {
+        const float snowSec = static_cast<float>(GetTickCount64() % 3600000ULL) * 0.001f;
+        R.DrawWinterSnowOverlay(snowSec);
+    }
 
     if (!st.usesDwmCorners) {
         R.StrokeRoundRect(D2D1::RectF(0.0f, 0.0f, W, H), static_cast<float>(ui::kWindowRadiusDip), theme::kCardBorder, 1.0f);
@@ -4496,7 +4524,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                             st->wasMinimized = false;
                             RefreshClipsList(*st);
                             RestartLivePreviewIfEnabled(*st);
-                            if (st->activeTab == 0 || (st->engine.IsRecording() && !st->engine.IsPaused())) StartUiAnimation(*st);
+                            if (st->activeTab == 0 || st->settings.winterTheme || (st->engine.IsRecording() && !st->engine.IsPaused())) StartUiAnimation(*st);
                         }
                         RequestRepaint(*st);
                     }
@@ -4507,7 +4535,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case WM_ACTIVATE:
             if (st) {
                 st->windowActive = (LOWORD(wParam) != WA_INACTIVE);
-                if (st->windowActive && st->activeTab == 0) {
+                if (st->windowActive && (st->activeTab == 0 || st->settings.winterTheme)) {
                     StartUiAnimation(*st);
                 }
             }
@@ -4516,8 +4544,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 if (st->activeTab == 0) {
                     PopulateSourcesAndDevices(*st, false);
                     if (st->settings.livePreview && st->settings.captureMode == 1) {
-                        const bool nextFs = st->detectedGameHwnd && IsWindow(st->detectedGameHwnd) &&
-                                            (IsIconic(st->detectedGameHwnd) || IsWindowBorderlessFullscreen(st->detectedGameHwnd));
+                        const bool nextFs = st->detectedGameHwnd && IsWindow(st->detectedGameHwnd) && IsIconic(st->detectedGameHwnd);
                         if (st->detectedGameHwnd != st->previewedGameHwnd || nextFs != st->previewedGameFullscreen) {
                             StartLivePreview(*st);
                         }
@@ -4543,7 +4570,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 if (st) {
                     RefreshClipsList(*st);
                     RestartLivePreviewIfEnabled(*st);
-                    if (st->activeTab == 0 || (st->engine.IsRecording() && !st->engine.IsPaused())) StartUiAnimation(*st);
+                    if (st->activeTab == 0 || st->settings.winterTheme || (st->engine.IsRecording() && !st->engine.IsPaused())) StartUiAnimation(*st);
                 }
             } else if (lParam == WM_RBUTTONUP && st) {
                 HMENU menu = CreatePopupMenu();
@@ -4571,7 +4598,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                         SetForegroundWindow(hwnd);
                         RefreshClipsList(*st);
                         RestartLivePreviewIfEnabled(*st);
-                        if (st->activeTab == 0 || (st->engine.IsRecording() && !st->engine.IsPaused())) StartUiAnimation(*st);
+                        if (st->activeTab == 0 || st->settings.winterTheme || (st->engine.IsRecording() && !st->engine.IsPaused())) StartUiAnimation(*st);
                     } else if (cmd == 2) {
                         ToggleRecording(*st);
                     } else if (cmd == 3) {

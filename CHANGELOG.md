@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.5.6
+- **Fixed Active Game Live Preview Hall-of-Mirrors (`src/app/win32_ui.cpp`):**
+  - Updated `StartLivePreview` to use isolated `WgcCapture::InitializeForWindow` for all non-minimized games in Active Game mode (including borderless fullscreen games like SilverPalace), eliminating the RecBai window and Windows taskbar from the game preview while keeping RecBai screenshotable (`WDA_NONE`).
+  - Added scoped DXGI-fallback capture exclusion (`previewUsingDxgiFallback`) only when WGC is blocked by anti-cheat, restoring `WDA_NONE` immediately when preview stops.
+- **Winter Snow Theme (`src/ui/d2d_renderer.h/.cpp`, `src/app/settings.h/.cpp`, `src/app/win32_ui.cpp`):**
+  - Added a GPU-rendered 3-layer falling snow overlay (`DrawWinterSnowOverlay`, 48 deterministic snowflakes with sinusoidal wind drift and soft frosted header glow, zero per-frame allocations) that automatically pauses when unfocused for 0% background GPU usage while gaming.
+  - Added a **Winter Snow Theme** toggle in `Settings -> General` persisted in `recbai.ini` (`WinterTheme=1`).
+
 ## v2.5.5
 - **Crisp Water-Drop Bubble Sound Engine (`src/ui/ui_utils.h`, `src/app/win32_ui.cpp`):**
   - Replaced `BuildSineChimeWav` with a pre-cached, zero-allocation **Crisp Water-Drop Bubble** synthesizer (`UiSoundCue` + `BuildBubbleCueWav` + `GetCachedBubbleCueWav`) featuring raised-cosine attacks, curved liquid pitch glides (`440 -> 960 Hz` Start, `820 -> 400 Hz` Stop, plus tailored Pause/Resume/Mic/Trim cues), and click-free tails.

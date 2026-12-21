@@ -1227,4 +1227,56 @@ void D2dRenderer::DrawMiniBarMeter(const D2D1_RECT_F& rc, float level, const D2D
     }
 }
 
+void D2dRenderer::DrawWinterSnowOverlay(float timeSec) {
+    if (!d2dCtx_ || !brush_ || dipW_ <= 1.0f || dipH_ <= 1.0f) return;
+
+    // Subtle frosted icy-blue atmosphere along top edge
+    brush_->SetColor(theme::Rgba(147, 197, 253, 0.045f));
+    d2dCtx_->FillRectangle(D2D1::RectF(0.0f, 0.0f, dipW_, 50.0f), brush_.Get());
+    brush_->SetColor(theme::Rgba(186, 230, 253, 0.14f));
+    d2dCtx_->FillRectangle(D2D1::RectF(0.0f, 49.0f, dipW_, 50.0f), brush_.Get());
+
+    // 48 deterministic multi-depth falling snowflakes (zero heap allocations per frame)
+    constexpr int kFlakes = 48;
+    const float spanH = dipH_ + 24.0f;
+    for (int i = 0; i < kFlakes; ++i) {
+        // Deterministic pseudo-random seeds per flake
+        const uint32_t h1 = static_cast<uint32_t>(i * 2654435761u + 1013904223u);
+        const uint32_t h2 = static_cast<uint32_t>(h1 * 1664525u + 1013904223u);
+        const uint32_t h3 = static_cast<uint32_t>(h2 * 1664525u + 1013904223u);
+
+        const float uX = static_cast<float>(h1 & 0xFFFFu) / 65535.0f;
+        const float uY = static_cast<float>((h1 >> 16) & 0xFFFFu) / 65535.0f;
+        const float uS = static_cast<float>(h2 & 0xFFFFu) / 65535.0f;
+        const float uPhase = static_cast<float>(h3 & 0xFFFFu) / 65535.0f * 6.2831853f;
+
+        // 3 depth layers: far (0), mid (1), near (2)
+        const int layer = (i % 6 == 0) ? 2 : ((i % 2 == 0) ? 1 : 0);
+        const float speedY = (layer == 2) ? (38.0f + 14.0f * uS)
+                           : (layer == 1) ? (24.0f + 10.0f * uS)
+                                          : (13.0f + 7.0f * uS);
+        const float radius = (layer == 2) ? (2.2f + 0.7f * uS)
+                           : (layer == 1) ? (1.5f + 0.5f * uS)
+                                          : (1.0f + 0.35f * uS);
+        const float swayAmp = (layer == 2) ? 18.0f : (layer == 1 ? 12.0f : 7.0f);
+        const float swayFreq = (layer == 2) ? 0.95f : (layer == 1 ? 0.72f : 0.50f);
+        const float alpha = (layer == 2) ? (0.36f + 0.14f * uS)
+                          : (layer == 1) ? (0.24f + 0.10f * uS)
+                                         : (0.14f + 0.08f * uS);
+
+        float y = std::fmod(uY * spanH + timeSec * speedY, spanH) - 12.0f;
+        float x = uX * dipW_ + std::sin(timeSec * swayFreq + uPhase) * swayAmp + timeSec * (layer == 2 ? 5.0f : 2.5f);
+        x = std::fmod(x, dipW_ + 20.0f);
+        if (x < 0.0f) x += (dipW_ + 20.0f);
+        x -= 10.0f;
+
+        if (layer == 2) {
+            brush_->SetColor(theme::Rgba(186, 230, 253, alpha * 0.28f));
+            d2dCtx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), radius * 2.2f, radius * 2.2f), brush_.Get());
+        }
+        brush_->SetColor(theme::Rgba(232, 244, 255, alpha));
+        d2dCtx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), radius, radius), brush_.Get());
+    }
+}
+
 }  // namespace fr

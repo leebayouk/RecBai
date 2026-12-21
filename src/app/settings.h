@@ -35,6 +35,7 @@ struct AppSettings {
     bool minimizeOnRecord = false;
     bool postRecordPopup = false; // Auto-open Review & Trim popup when returning to RecBai
     bool livePreview = false;     // On-demand zero-copy D3D11 Live Confidence Preview (off by default)
+    bool winterTheme = true;      // Subtle frosted winter accents & 60 FPS falling snow overlay
 
     int autoStopMode = 0;         // 0=Off, 1=30s, 2=60s, 3=90s, 4=120s, 5=20MB, 6=25MB, 7=50MB, 8=100MB, 9=1GB
 

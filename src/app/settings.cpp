@@ -95,6 +95,7 @@ AppSettings LoadAppSettings() {
     s.minimizeOnRecord = GetPrivateProfileIntW(kSec, L"MinimizeOnRecord", 0, ini.c_str()) != 0;
     s.postRecordPopup = GetPrivateProfileIntW(kSec, L"PostRecordPopup", 0, ini.c_str()) != 0;
     s.livePreview = GetPrivateProfileIntW(kSec, L"LivePreview", 0, ini.c_str()) != 0;
+    s.winterTheme = GetPrivateProfileIntW(kSec, L"WinterTheme", 1, ini.c_str()) != 0;
 
     s.autoStopMode = std::clamp<int>(GetPrivateProfileIntW(kSec, L"AutoStopMode", 0, ini.c_str()), 0, 9);
 
@@ -174,6 +175,7 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"MinimizeOnRecord", s.minimizeOnRecord ? 1 : 0, ini);
     WriteInt(kSec, L"PostRecordPopup", s.postRecordPopup ? 1 : 0, ini);
     WriteInt(kSec, L"LivePreview", s.livePreview ? 1 : 0, ini);
+    WriteInt(kSec, L"WinterTheme", s.winterTheme ? 1 : 0, ini);
 
     WriteInt(kSec, L"AutoStopMode", s.autoStopMode, ini);
 
