@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.5.6"
+#define RECBAI_VERSION "2.5.7"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.5.6 (Latest)\n"
+    L"v2.5.7 (Latest)\n"
+    L"\u2022 Zero Yellow Border & Native VSync Engine: Active Game recording now prioritizes zero-copy DXGI Desktop Duplication so Windows never draws a yellow WGC capture border around your game (with borderless WGC request hardened for Window mode too); replaced legacy 16 ms WM_TIMER UI animations with a native DXGI Waitable-Object VSync loop using QPC delta-time smoothing (silky 60/75/120/144/165 Hz lock with 0% unfocused idle); and optimized pause/resume pacing and AMD AMF surface pool texture lookups.\n\n"
+    L"v2.5.6\n"
     L"\u2022 Clean Active Game Live Preview & Winter Snow Theme: Active Game preview now captures borderless fullscreen games directly via isolated WGC window capture so the RecBai window and taskbar never appear inside the preview (while keeping RecBai 100% screenshotable), plus a new toggleable Winter Snow Theme (Settings -> General) with subtle frosted top accents and 60 FPS multi-layer falling snow across the entire UI.\n\n"
     L"v2.5.5\n"
     L"\u2022 Crisp Water-Drop Bubble Sound Effects & Deep App Optimization: replaced the sine beep with pre-cached Option 1 water-drop bubble cues (zero per-click heap allocation or trig math) across Start, Stop, Pause, Resume, Mic Mute/Unmute, and Trim Save; auto-paused idle 60 FPS UI animations when RecBai is unfocused so background GPU overhead drops to 0% while gaming; fixed 4-corner rounding on dropdowns, context menus, and the status overlay; widened context menus to 204 DIP so every label reads cleanly; and added Suite 10 unit tests.\n\n"

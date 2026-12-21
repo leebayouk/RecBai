@@ -104,6 +104,8 @@ public:
     bool BeginDraw();
     // Returns false if the device was lost and recreated (caller should schedule a repaint).
     bool EndDraw();
+    // Blocks until the DXGI flip-model swapchain signals the next VSync frame slot.
+    void WaitForVSync(DWORD timeoutMs = 17) const noexcept;
 
     bool IsReady() const noexcept { return d2dCtx_ != nullptr && (targetBitmap_ != nullptr || suspended_); }
     ID2D1Factory1* Factory() const noexcept { return d2dFactory_.Get(); }
@@ -218,6 +220,8 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Device> d2dDevice_;
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> d2dCtx_;
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain_;
+    HANDLE frameLatencyWaitable_ = nullptr;
+    bool waitableSwapChain_ = false;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> targetBitmap_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
     Microsoft::WRL::ComPtr<ID2D1StrokeStyle> dashedStroke_;

@@ -159,36 +159,27 @@ void GameCaptureSource::CheckActiveTarget() {
 
     const uint32_t targetOutput = target ? ResolveOutputIndexForWindow(target) : monitorIndex_;
 
-    // Use DXGI Desktop Duplication (zero yellow border, lowest latency, works under Riot Vanguard) for:
-    // 1. Exclusive fullscreen games
-    // 2. Borderless fullscreen games covering the monitor
-    // 3. Minimized / Alt-Tabbed games (ready on the game's monitor as soon as the user tabs back)
-    // 4. Windows 10 where WGC does not support IsBorderRequired(false)
-    if (IsExclusiveFullscreenActive() || !WgcCapture::SupportsBorderless() ||
-        (target && (IsWindowBorderlessFullscreen(target) || IsIconic(target)))) {
-        SwitchToDxgi(targetOutput);
+    // Prefer DXGI Desktop Duplication for Active Game recording so Windows NEVER draws a yellow
+    // WGC capture border around the game, while keeping zero-copy lowest latency and full
+    // exclusive/borderless/anti-cheat compatibility. Fall back to WGC only if DXGI fails.
+    if (SwitchToDxgi(targetOutput)) {
         return;
     }
 
-    if (target) {
-        if (target == failedWgcHwnd_ && now < failedWgcUntilUs_) {
-            SwitchToDxgi(targetOutput);
-            return;
-        }
-        if (usingDxgi_ || target != currentHwnd_) {
-            if (!SwitchToWgc(target)) {
-                LogLine("WARN", "GameCapture: WGC failed for HWND 0x%p; falling back to DXGI output %u.",
-                        static_cast<void*>(target), targetOutput);
-                failedWgcHwnd_ = target;
-                failedWgcUntilUs_ = now + 3'000'000LL;
-                SwitchToDxgi(targetOutput);
-            } else {
-                failedWgcHwnd_ = nullptr;
-                failedWgcUntilUs_ = 0;
+    if (target && !IsExclusiveFullscreenActive() && !IsIconic(target)) {
+        if (target != failedWgcHwnd_ || now >= failedWgcUntilUs_) {
+            if (usingDxgi_ || target != currentHwnd_) {
+                if (!SwitchToWgc(target)) {
+                    LogLine("WARN", "GameCapture: DXGI and WGC both failed for HWND 0x%p.",
+                            static_cast<void*>(target));
+                    failedWgcHwnd_ = target;
+                    failedWgcUntilUs_ = now + 3'000'000LL;
+                } else {
+                    failedWgcHwnd_ = nullptr;
+                    failedWgcUntilUs_ = 0;
+                }
             }
         }
-    } else if (!active_) {
-        SwitchToDxgi(monitorIndex_);
     }
 }
 

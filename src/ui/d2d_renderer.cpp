@@ -3,6 +3,7 @@
 #include "util/logger.h"
 
 #include <d3d11_1.h>
+#include <dwmapi.h>
 #include <dxgi1_3.h>
 
 #include <algorithm>
@@ -36,6 +37,11 @@ void D2dRenderer::Shutdown() {
     if (d2dCtx_) {
         d2dCtx_->SetTarget(nullptr);
     }
+    if (frameLatencyWaitable_) {
+        CloseHandle(frameLatencyWaitable_);
+        frameLatencyWaitable_ = nullptr;
+    }
+    waitableSwapChain_ = false;
     swapChain_.Reset();
     d2dCtx_.Reset();
     d2dDevice_.Reset();
@@ -238,9 +244,13 @@ bool D2dRenderer::CreateSwapChainResources(uint32_t physWidth, uint32_t physHeig
         scDesc.Scaling = DXGI_SCALING_NONE;
         scDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         scDesc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        scDesc.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
+        waitableSwapChain_ = true;
         hr = factory2->CreateSwapChainForHwnd(uiGpu_.Device(), hwnd_, &scDesc, nullptr, nullptr, &swapChain_);
         if (FAILED(hr) || !swapChain_) {
+            waitableSwapChain_ = false;
+            scDesc.Flags = 0;
             scDesc.Scaling = DXGI_SCALING_STRETCH;
             scDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
             hr = factory2->CreateSwapChainForHwnd(uiGpu_.Device(), hwnd_, &scDesc, nullptr, nullptr, &swapChain_);
@@ -249,9 +259,17 @@ bool D2dRenderer::CreateSwapChainResources(uint32_t physWidth, uint32_t physHeig
             LogLine("ERROR", "D2dRenderer: CreateSwapChainForHwnd failed (0x%08X).", static_cast<unsigned>(hr));
             return false;
         }
+        if (waitableSwapChain_) {
+            Microsoft::WRL::ComPtr<IDXGISwapChain2> sc2;
+            if (SUCCEEDED(swapChain_.As(&sc2)) && sc2) {
+                sc2->SetMaximumFrameLatency(1);
+                frameLatencyWaitable_ = sc2->GetFrameLatencyWaitableObject();
+            }
+        }
         factory2->MakeWindowAssociation(hwnd_, DXGI_MWA_NO_ALT_ENTER);
     } else {
-        const HRESULT rHr = swapChain_->ResizeBuffers(0, physWidth, physHeight, DXGI_FORMAT_UNKNOWN, 0);
+        const UINT scFlags = waitableSwapChain_ ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0u;
+        const HRESULT rHr = swapChain_->ResizeBuffers(0, physWidth, physHeight, DXGI_FORMAT_UNKNOWN, scFlags);
         if (FAILED(rHr)) {
             LogLine("WARN", "D2dRenderer: ResizeBuffers(%ux%u) failed (0x%08X).",
                     physWidth, physHeight, static_cast<unsigned>(rHr));
@@ -291,6 +309,11 @@ void D2dRenderer::SuspendForHidden() noexcept {
     if (d2dCtx_) {
         d2dCtx_->SetTarget(nullptr);
     }
+    if (frameLatencyWaitable_) {
+        CloseHandle(frameLatencyWaitable_);
+        frameLatencyWaitable_ = nullptr;
+    }
+    waitableSwapChain_ = false;
     swapChain_.Reset();
     if (uiGpu_.DxgiDevice()) {
         Microsoft::WRL::ComPtr<IDXGIDevice3> dxgi3;
@@ -351,6 +374,16 @@ bool D2dRenderer::EndDraw() {
         return false;
     }
     return SUCCEEDED(endHr);
+}
+
+void D2dRenderer::WaitForVSync(DWORD timeoutMs) const noexcept {
+    if (frameLatencyWaitable_) {
+        WaitForSingleObjectEx(frameLatencyWaitable_, timeoutMs, TRUE);
+    } else {
+        if (FAILED(DwmFlush())) {
+            Sleep(16);
+        }
+    }
 }
 
 void D2dRenderer::RecreateLogoBitmapFromPixels() {

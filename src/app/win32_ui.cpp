@@ -14,6 +14,7 @@
 #include "ui/status_overlay.h"
 #include "ui/trim_studio.h"
 #include "ui/ui_utils.h"
+#include "util/clock.h"
 #include "util/logger.h"
 #include "util/window_finder.h"
 
@@ -53,7 +54,6 @@ constexpr UINT kWmClipThumbReady = WM_APP + 8;
 
 constexpr UINT_PTR kStatsTimerId = 1;
 constexpr UINT_PTR kPreviewTimerId = 2;
-constexpr UINT_PTR kAnimTimerId = 3;
 
 constexpr int kHotkeyIdRecord = 1001;
 constexpr int kHotkeyIdPause = 1002;
@@ -265,6 +265,7 @@ struct UiState {
     float sysPeakHold = 0.0f;
     float micPeakHold = 0.0f;
     bool animTimerActive = false;
+    int64_t lastAnimTickUs = 0;
     float animNavX = 0.0f;
     bool animNavInit = false;
     float animModeX = 0.0f;
@@ -467,15 +468,13 @@ void StartUiAnimation(UiState& st) {
     if (!st.hwnd || !IsWindow(st.hwnd) || !IsWindowVisible(st.hwnd) || IsIconic(st.hwnd)) return;
     if (!st.animTimerActive) {
         st.animTimerActive = true;
-        SetTimer(st.hwnd, kAnimTimerId, 16, nullptr);
+        st.lastAnimTickUs = NowMicroseconds();
     }
 }
 
 void StopUiAnimation(UiState& st) {
-    if (st.animTimerActive) {
-        st.animTimerActive = false;
-        if (st.hwnd && IsWindow(st.hwnd)) KillTimer(st.hwnd, kAnimTimerId);
-    }
+    st.animTimerActive = false;
+    st.lastAnimTickUs = 0;
 }
 
 void SyncAnimationTargetsImmediate(UiState& st) {
@@ -501,18 +500,23 @@ void SyncAnimationTargetsImmediate(UiState& st) {
     st.animClipRowHover.clear();
 }
 
-void TickUiAnimation(UiState& st) {
+void TickUiAnimation(UiState& st, float dtSec) {
     if (!st.hwnd || !IsWindowVisible(st.hwnd) || IsIconic(st.hwnd)) {
         StopUiAnimation(st);
         return;
     }
+    // Frame-rate-independent exponential smoothing calibrated to 60 Hz so 60/75/120/144/165 Hz
+    // VSync monitors all feel identically crisp and fluid.
+    const float clampedDt = std::clamp(dtSec, 0.001f, 0.05f);
+    const float frameScale = clampedDt * 60.0f;
     bool moving = false;
-    auto approach = [&](float& cur, float target, float speed) {
+    auto approach = [&](float& cur, float target, float speedAt60Hz) {
         const float diff = target - cur;
-        if (std::fabs(diff) <= 0.004f) {
+        if (std::fabs(diff) <= 0.003f) {
             cur = target;
         } else {
-            cur += diff * speed;
+            const float factor = 1.0f - std::pow(1.0f - std::clamp(speedAt60Hz, 0.01f, 0.99f), frameScale);
+            cur += diff * factor;
             moving = true;
         }
     };
@@ -606,16 +610,15 @@ void TickUiAnimation(UiState& st) {
 
     const bool recVis = st.engine.IsRecording() && !st.engine.IsPaused();
     if (recVis) {
-        st.sysPeakHold = std::max(st.sysPeak, std::max(0.0f, st.sysPeakHold - 0.008f));
-        st.micPeakHold = std::max(st.micPeak, std::max(0.0f, st.micPeakHold - 0.008f));
+        st.sysPeakHold = std::max(st.sysPeak, std::max(0.0f, st.sysPeakHold - 0.008f * frameScale));
+        st.micPeakHold = std::max(st.micPeak, std::max(0.0f, st.micPeakHold - 0.008f * frameScale));
         moving = true;
     } else if (st.sysPeakHold > 0.001f || st.micPeakHold > 0.001f) {
-        st.sysPeakHold = std::max(0.0f, st.sysPeakHold - 0.03f);
-        st.micPeakHold = std::max(0.0f, st.micPeakHold - 0.03f);
+        st.sysPeakHold = std::max(0.0f, st.sysPeakHold - 0.03f * frameScale);
+        st.micPeakHold = std::max(0.0f, st.micPeakHold - 0.03f * frameScale);
         moving = true;
     }
 
-    RequestRepaint(st);
     if (!moving) {
         StopUiAnimation(st);
     }
@@ -3311,7 +3314,7 @@ void PaintMainWindowD2d(UiState& st) {
                          theme::kCardBorder, theme::kText, TextStyle::Caption, rec || !st.settings.showOverlay);
             drawPrefRow(L.setPostPopupTogRc, HitId::SetPostPopupToggle, L"Review & Trim After Recording", L"Open Direct2D Trim Studio when you switch back after stopping", st.animTogPostPopup);
             drawPrefRow(L.setPreviewTogRc, HitId::SetPreviewToggle, L"Live Confidence Preview", L"15 FPS background preview on the Record screen (auto-pauses on record)", st.animTogPreview);
-            drawPrefRow(L.setWinterTogRc, HitId::SetWinterToggle, L"Winter Snow Theme", L"Frosted winter atmosphere with gentle 60 FPS falling snow across the UI", st.animTogWinter);
+            drawPrefRow(L.setWinterTogRc, HitId::SetWinterToggle, L"Winter Snow Theme", L"Frosted winter atmosphere with smooth VSync falling snow across the UI", st.animTogWinter);
         }
     }
 
@@ -4434,10 +4437,6 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             return 0;
         case WM_TIMER: {
             if (!st) break;
-            if (wParam == kAnimTimerId) {
-                TickUiAnimation(*st);
-                return 0;
-            }
             if (wParam == kPreviewTimerId) {
                 TickLivePreview(*st);
                 return 0;
@@ -4712,16 +4711,17 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow, bool startMinimized) {
         WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 
     MSG msg{};
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        if (state.listeningHotkey != 0 && (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)) {
-            const UINT vk = static_cast<UINT>(msg.wParam);
+    bool runningLoop = true;
+    auto dispatchOne = [&](const MSG& m) {
+        if (state.listeningHotkey != 0 && (m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN)) {
+            const UINT vk = static_cast<UINT>(m.wParam);
             if (vk == VK_ESCAPE) {
                 state.listeningHotkey = 0;
                 RegisterConfiguredHotkeys(state);
                 SetUiStatus(state, L"Hotkey capture cancelled.");
-                continue;
+                return;
             }
-            if (IsModifierVk(vk)) continue;
+            if (IsModifierVk(vk)) return;
             if (vk >= 0x08u && vk <= 0xFEu) {
                 UINT mod = 0;
                 if (GetKeyState(VK_CONTROL) & 0x8000) mod |= MOD_CONTROL;
@@ -4757,11 +4757,37 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow, bool startMinimized) {
                 } else {
                     SetUiStatus(state, L"Hotkey set to " + keyName + L".");
                 }
-                continue;
+                return;
             }
         }
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    };
+
+    while (runningLoop) {
+        const bool vsyncAnim = state.animTimerActive && IsWindowVisible(hwnd) && !IsIconic(hwnd);
+        if (vsyncAnim) {
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) { runningLoop = false; break; }
+                dispatchOne(msg);
+            }
+            if (!runningLoop) break;
+            if (state.animTimerActive && IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
+                state.renderer.WaitForVSync(17);
+                const int64_t nowUs = NowMicroseconds();
+                const float dtSec = (state.lastAnimTickUs > 0)
+                                        ? static_cast<float>(nowUs - state.lastAnimTickUs) * 1e-6f
+                                        : (1.0f / 60.0f);
+                state.lastAnimTickUs = nowUs;
+                TickUiAnimation(state, dtSec);
+                PaintMainWindowD2d(state);
+                ValidateRect(hwnd, nullptr);
+            }
+        } else {
+            const BOOL gm = GetMessageW(&msg, nullptr, 0, 0);
+            if (gm <= 0) break;
+            dispatchOne(msg);
+        }
     }
 
     if (winEventHook) {

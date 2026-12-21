@@ -491,19 +491,22 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
 
     while (!stopRequested_.load(std::memory_order_acquire)) {
         const bool isPaused = paused_.load(std::memory_order_acquire);
-        sysAudio.SetPaused(isPaused);
-        micAudio.SetPaused(isPaused);
         if (isPaused) {
             if (!wasLoopPaused) {
+                sysAudio.SetPaused(true);
+                micAudio.SetPaused(true);
                 mixer.Clear();
+                wasLoopPaused = true;
             }
-            wasLoopPaused = true;
             Sleep(15);
             continue;
         }
         if (wasLoopPaused) {
             wasLoopPaused = false;
             mixer.Clear();
+            sysAudio.SetPaused(false);
+            micAudio.SetPaused(false);
+            nextFrameDueUs = 0;
             lastRateSampleUs = NowMicroseconds();
             lastRateBytes = writer.BytesWritten();
         }

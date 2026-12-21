@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <chrono>
 #include <memory>
+#include <mutex>
+#include <thread>
 
 namespace fr {
 namespace {
@@ -88,15 +90,32 @@ bool WgcCapture::InitializeFromItem() {
 
     try {
         if (SupportsBorderless()) {
-            APTTYPE aptType = APTTYPE_CURRENT;
-            APTTYPEQUALIFIER aptQual = APTTYPEQUALIFIER_NONE;
-            const bool isSta = SUCCEEDED(CoGetApartmentType(&aptType, &aptQual)) &&
-                               (aptType == APTTYPE_STA || aptType == APTTYPE_MAINSTA);
-            if (!isSta && winrt::Windows::Foundation::Metadata::ApiInformation::IsMethodPresent(
-                    L"Windows.Graphics.Capture.GraphicsCaptureAccess", L"RequestAccessAsync")) {
-                (void)wgc::GraphicsCaptureAccess::RequestAccessAsync(
-                    wgc::GraphicsCaptureAccessKind::Borderless).get();
-            }
+            static std::once_flag sBorderlessAccessOnce;
+            std::call_once(sBorderlessAccessOnce, []() {
+                try {
+                    if (!winrt::Windows::Foundation::Metadata::ApiInformation::IsMethodPresent(
+                            L"Windows.Graphics.Capture.GraphicsCaptureAccess", L"RequestAccessAsync")) {
+                        return;
+                    }
+                    APTTYPE aptType = APTTYPE_CURRENT;
+                    APTTYPEQUALIFIER aptQual = APTTYPEQUALIFIER_NONE;
+                    const bool isSta = SUCCEEDED(CoGetApartmentType(&aptType, &aptQual)) &&
+                                       (aptType == APTTYPE_STA || aptType == APTTYPE_MAINSTA);
+                    if (!isSta) {
+                        (void)wgc::GraphicsCaptureAccess::RequestAccessAsync(
+                            wgc::GraphicsCaptureAccessKind::Borderless).get();
+                    } else {
+                        std::thread([]() {
+                            winrt::init_apartment(winrt::apartment_type::multi_threaded);
+                            try {
+                                (void)wgc::GraphicsCaptureAccess::RequestAccessAsync(
+                                    wgc::GraphicsCaptureAccessKind::Borderless).get();
+                            } catch (...) {}
+                            winrt::uninit_apartment();
+                        }).join();
+                    }
+                } catch (...) {}
+            });
             session_.IsBorderRequired(false);
         }
     } catch (...) {}

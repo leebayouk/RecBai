@@ -103,6 +103,7 @@ AmfEncoder::~AmfEncoder() {
         }
     }
     surfacePool_.clear();
+    surfaceTexes_.clear();
 
     if (component_) {
         auto* comp = static_cast<amf::AMFComponent*>(component_);
@@ -138,6 +139,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         if (p) static_cast<amf::AMFSurface*>(p)->Release();
     }
     surfacePool_.clear();
+    surfaceTexes_.clear();
     surfacePoolIdx_ = 0;
 
     dll_ = LoadLibraryW(L"amfrt64.dll");
@@ -390,12 +392,19 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     // Pre-allocate an 8-surface DX11 ring pool to eliminate per-frame AllocSurface() overhead.
     constexpr size_t kAmfPoolSize = 8;
     surfacePool_.reserve(kAmfPoolSize);
+    surfaceTexes_.reserve(kAmfPoolSize);
     for (size_t i = 0; i < kAmfPoolSize; ++i) {
         amf::AMFSurface* s = nullptr;
         if (ctx->AllocSurface(amf::AMF_MEMORY_DX11, amf::AMF_SURFACE_NV12,
                               static_cast<amf_int32>(config_.width),
                               static_cast<amf_int32>(config_.height), &s) == AMF_OK && s) {
-            surfacePool_.push_back(s);
+            auto* nativeTex = static_cast<ID3D11Texture2D*>(s->GetPlaneAt(0)->GetNative());
+            if (nativeTex) {
+                surfacePool_.push_back(s);
+                surfaceTexes_.push_back(nativeTex);
+            } else {
+                s->Release();
+            }
         }
     }
 
@@ -418,6 +427,7 @@ bool AmfEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     // Acquire a free pre-allocated surface from the ring pool (refcount == 1 means GPU is done with it).
     // Skip the pool on Frame 0 so FORCE_PICTURE_TYPE_IDR / INSERT_HEADER never lingers on a reused pool surface!
     amf::AMFSurface* surface = nullptr;
+    ID3D11Texture2D* dstTex = nullptr;
     bool fromPool = false;
     if (!firstFrame_) {
         for (size_t i = 0; i < surfacePool_.size(); ++i) {
@@ -428,6 +438,7 @@ bool AmfEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
                 const amf_long rc = cand->Release();
                 if (rc == 1) {
                     surface = cand;
+                    dstTex = surfaceTexes_[idx];
                     surfacePoolIdx_ = (idx + 1) % surfacePool_.size();
                     fromPool = true;
                     break;
@@ -445,9 +456,8 @@ bool AmfEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
             LogLine("ERROR", "AmfEncoder: AllocSurface failed (%d).", static_cast<int>(allocRes));
             return false;
         }
+        dstTex = static_cast<ID3D11Texture2D*>(surface->GetPlaneAt(0)->GetNative());
     }
-
-    auto* dstTex = static_cast<ID3D11Texture2D*>(surface->GetPlaneAt(0)->GetNative());
     if (!dstTex) {
         if (!fromPool) surface->Release();
         return false;

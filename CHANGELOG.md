@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.5.7
+- **Removed Yellow Capture Border in Active Game Mode (`src/capture/game_watcher.cpp`, `src/capture/wgc_capture.cpp`):**
+  - Prioritized zero-copy DXGI Desktop Duplication in `GameCaptureSource` so Active Game recordings never display the Windows yellow WGC border (falling back to WGC only if DXGI fails).
+  - Hardened `WgcCapture::InitializeFromItem` to request `GraphicsCaptureAccessKind::Borderless` once via an MTA helper when called from STA threads (so Window mode and Live Preview also stay borderless on Windows 11).
+- **True DXGI VSync UI Render Loop (`src/ui/d2d_renderer.h/.cpp`, `src/app/win32_ui.cpp`):**
+  - Enabled `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT` (`IDXGISwapChain2`) with `SetMaximumFrameLatency(1)` and `WaitForVSync()` (`DwmFlush()` fallback).
+  - Replaced legacy 16 ms `WM_TIMER` animations with a VSync-paced QPC delta-time (`dtSec`) render loop so all hover/click springs, snow particles, and REC button ripples run tear-free at your monitor's exact refresh rate (60/75/120/144/165 Hz) while dropping to 0% CPU/GPU when unfocused or idle.
+- **Recording & AMD AMF Encoder Optimizations (`src/app/recorder_engine.cpp`, `src/encode/amf_encoder.h/.cpp`):**
+  - Eliminated redundant per-frame `SetPaused()` atomic writes in `RecorderEngine::WorkerMain` and reset `nextFrameDueUs` on unpause for immediate first-frame capture after resuming.
+  - Cached native `ID3D11Texture2D*` plane pointers alongside `AmfEncoder::surfacePool_` to remove per-frame virtual `GetPlaneAt(0)->GetNative()` lookups.
+
 ## v2.5.6
 - **Fixed Active Game Live Preview Hall-of-Mirrors (`src/app/win32_ui.cpp`):**
   - Updated `StartLivePreview` to use isolated `WgcCapture::InitializeForWindow` for all non-minimized games in Active Game mode (including borderless fullscreen games like SilverPalace), eliminating the RecBai window and Windows taskbar from the game preview while keeping RecBai screenshotable (`WDA_NONE`).

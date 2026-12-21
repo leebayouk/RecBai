@@ -36,7 +36,8 @@ private:
     bool firstFrame_ = true;
     bool bFramesActive_ = false;
     std::deque<int64_t> dtsQueue_;
-    std::vector<void*> surfacePool_;  // Pre-allocated amf::AMFSurface* ring pool
+    std::vector<void*> surfacePool_;              // Pre-allocated amf::AMFSurface* ring pool
+    std::vector<ID3D11Texture2D*> surfaceTexes_;  // Cached native DX11 textures for surfacePool_
     size_t surfacePoolIdx_ = 0;
 };
 
