@@ -2042,10 +2042,6 @@ void ToggleRecording(UiState& st) {
             StopUiAnimation(st);
             ClearClipThumbnails(st);
             st.renderer.SuspendForHidden();
-            if (!rec) {
-                ui::SetProcessEcoQos(true);
-                ui::TrimIdleWorkingSet();
-            }
             ShowWindow(st.hwnd, SW_HIDE);
         }
     } else {
@@ -3528,9 +3524,9 @@ void OpenControlDropdown(UiState& st, HitId id) {
             RequestRepaint(st);
         };
     } else if (id == HitId::EncPresetDrop) {
-        fieldRc = st.layout.encPresetDropRc;
+        anchor = st.layout.encPresetDropRc;
         for (int i = 0; i < 4; ++i) items.emplace_back(EncoderPresetLabel(i));
-        curSel = st.settings.encoderPreset;
+        sel = st.settings.encoderPreset;
         onSel = [&st](int idx) {
             st.settings.encoderPreset = std::clamp(idx, 0, 3);
             SaveAppSettings(st.settings);
@@ -3717,6 +3713,10 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             StopUiAnimation(st);
             ClearClipThumbnails(st);
             st.renderer.SuspendForHidden();
+            if (!rec) {
+                ui::SetProcessEcoQos(true);
+                ui::TrimIdleWorkingSet();
+            }
             ShowWindow(st.hwnd, SW_HIDE);
             return;
         case HitId::CloseBtn:
