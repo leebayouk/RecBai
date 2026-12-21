@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.5.3"
+#define RECBAI_VERSION "2.5.4"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.5.3 (Latest)\n"
+    L"v2.5.4 (Latest)\n"
+    L"\u2022 Interactive Recent Captures & 60 FPS Smooth Animations: left-click any Recent Capture card to play immediately (with smooth hover thumbnail zoom and circular Play overlay), right-click any Recent Capture or Library clip for a dark Direct2D context menu (Play Video, Trim & Rename, Copy Video File for instant Discord/Explorer paste, Copy File Path, Show in Explorer, Delete Clip), and added smooth 60 FPS per-control hover fades and tactile click-press animations across every button, pill, and card.\n\n"
+    L"v2.5.3\n"
     L"\u2022 Side-by-Side Minimal Studio Preview: large exact 16:9 Live Preview stage on the left paired with a unified right control column (Active Game / Entire Screen / Custom Window switcher, detected target + refresh row, and large animated crimson REC button with stacked dot + REC label), dashed empty slots in Recent Captures, and resize-safe pill animations.\n\n"
     L"v2.5.2\n"
     L"\u2022 Unified Minimal Preview & Full 4-Corner Rounding: replaced the split-view Live Preview with a centered single-column layout (single-row source bar, exact 16:9 zero-letterbox preview stage, and centered animated crimson REC capsule below), fixed all 4 rounded window corners on Windows 10/11 (DwmExtendFrameIntoClientArea + true ellipse diameter fallback), upgraded Recent Captures to edge-to-edge aspect-fill thumbnails, and centered the REC glyph.\n\n"

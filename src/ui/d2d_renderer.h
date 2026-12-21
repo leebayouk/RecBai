@@ -130,7 +130,7 @@ public:
 
     // Clip thumbnail bitmap creation & rounded drawing.
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> CreateBitmapFromBgra(const uint8_t* bgra, uint32_t w, uint32_t h);
-    void DrawClipThumbnail(ID2D1Bitmap1* bmp, const D2D1_RECT_F& destRect, float radius, bool aspectFill = false);
+    void DrawClipThumbnail(ID2D1Bitmap1* bmp, const D2D1_RECT_F& destRect, float radius, bool aspectFill = false, float zoom = 1.0f);
 
     // Core Fluent drawing primitives (all coordinates in DIPs)
     void Clear(const D2D1_COLOR_F& col);

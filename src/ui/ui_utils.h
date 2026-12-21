@@ -3,12 +3,15 @@
 #include <Windows.h>
 #include <dwmapi.h>
 #include <mmsystem.h>
+#include <shellapi.h>
+#include <shlobj.h>
 #include <shobjidl.h>
 #include <wrl/client.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <cstdint>
 #include <cwchar>
 #include <string>
@@ -342,6 +345,61 @@ inline void PlayCueBeepAsync(bool enabled, DWORD freqHz, DWORD durationMs, bool 
             PlaySoundW(reinterpret_cast<LPCWSTR>(wav2.data()), nullptr, SND_MEMORY | SND_SYNC | SND_NODEFAULT);
         }
     }).detach();
+}
+
+
+inline bool CopyTextToClipboard(HWND hwnd, const std::wstring& text) noexcept {
+    if (text.empty() || !OpenClipboard(hwnd)) return false;
+    EmptyClipboard();
+    const size_t bytes = (text.size() + 1u) * sizeof(wchar_t);
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!hMem) {
+        CloseClipboard();
+        return false;
+    }
+    if (void* ptr = GlobalLock(hMem)) {
+        std::memcpy(ptr, text.c_str(), bytes);
+        GlobalUnlock(hMem);
+    }
+    if (!SetClipboardData(CF_UNICODETEXT, hMem)) {
+        GlobalFree(hMem);
+        CloseClipboard();
+        return false;
+    }
+    CloseClipboard();
+    return true;
+}
+
+inline bool CopyFileToClipboard(HWND hwnd, const std::wstring& filePath) noexcept {
+    if (filePath.empty() || !OpenClipboard(hwnd)) return false;
+    EmptyClipboard();
+    const size_t pathBytes = (filePath.size() + 2u) * sizeof(wchar_t);  // Double null-terminated
+    const size_t totalBytes = sizeof(DROPFILES) + pathBytes;
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, totalBytes);
+    if (!hMem) {
+        CloseClipboard();
+        return false;
+    }
+    if (auto* df = static_cast<DROPFILES*>(GlobalLock(hMem))) {
+        df->pFiles = sizeof(DROPFILES);
+        df->fWide = TRUE;
+        auto* dst = reinterpret_cast<wchar_t*>(reinterpret_cast<uint8_t*>(df) + sizeof(DROPFILES));
+        std::memcpy(dst, filePath.c_str(), filePath.size() * sizeof(wchar_t));
+        GlobalUnlock(hMem);
+    }
+    if (!SetClipboardData(CF_HDROP, hMem)) {
+        GlobalFree(hMem);
+        CloseClipboard();
+        return false;
+    }
+    CloseClipboard();
+    return true;
+}
+
+inline void RevealFileInExplorer(const std::wstring& filePath) noexcept {
+    if (filePath.empty()) return;
+    const std::wstring args = L"/select,"" + filePath + L""";
+    ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
 }
 
 }  // namespace fr::ui

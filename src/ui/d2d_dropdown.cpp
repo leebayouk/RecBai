@@ -119,8 +119,10 @@ void D2dDropdown::Paint() {
         const bool isSel = (idx == selectedIndex_);
         const bool isHov = (idx == hoveredIndex_);
 
+        const auto& itemText = items_[static_cast<size_t>(idx)];
+        const bool isDestructive = (itemText.rfind(L"Delete", 0) == 0);
         if (isHov || isSel) {
-            brush_->SetColor(isHov ? theme::kSurfaceHover : theme::kSurface);
+            brush_->SetColor(isHov ? (isDestructive ? theme::Rgba(120, 30, 38) : theme::kSurfaceHover) : theme::kSurface);
             rt_->FillRoundedRectangle(D2D1::RoundedRect(itemRc, 5.0f, 5.0f), brush_.Get());
         }
         if (isSel) {
@@ -130,9 +132,8 @@ void D2dDropdown::Paint() {
         }
 
         if (textFmt_ && dwriteFactory_) {
-            brush_->SetColor((isSel || isHov) ? theme::kText : theme::kTextSec);
+            brush_->SetColor(isDestructive ? (isHov ? theme::kText : theme::kAccentRedHi) : ((isSel || isHov) ? theme::kText : theme::kTextSec));
             const D2D1_RECT_F txtRc{itemRc.left + 12.0f, itemRc.top, itemRc.right - 8.0f, itemRc.bottom};
-            const auto& itemText = items_[static_cast<size_t>(idx)];
             Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
             if (SUCCEEDED(dwriteFactory_->CreateTextLayout(
                     itemText.c_str(), static_cast<UINT32>(itemText.size()), textFmt_.Get(),

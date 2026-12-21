@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.5.4
+- **Recent Captures Left-Click Play & Right-Click Context Menu (`src/app/win32_ui.cpp`, `src/ui/ui_utils.h`, `src/ui/d2d_dropdown.cpp`):**
+  - Left-clicking any `Recent Captures` card now immediately plays the video (even while recording), with a smooth translucent circular Play badge and subtle `1.055x` thumbnail zoom on hover.
+  - Right-clicking any `Recent Captures` card (or any row in `Library`) opens a dark Direct2D context menu with **Play Video**, **Trim & Rename...**, **Copy Video File** (`CF_HDROP` for direct `Ctrl+V` into Discord/Explorer), **Copy File Path**, **Show in Explorer** (`explorer.exe /select`), and **Delete Clip** (with red destructive hover styling).
+- **60 FPS Smooth Hover & Tactile Click Animations (`src/app/win32_ui.cpp`, `src/ui/d2d_renderer.h/.cpp`):**
+  - Added per-control `animHover`, `animPress`, and `animClipRowHover` animation maps that smoothly interpolate colors, borders, and tactile click depression across every header control, tab, mode pill, quick-toggle pill, Recent Capture card, Library row, and Settings button, auto-pruning converged entries so idle CPU/GPU usage stays minimal.
+
 ## v2.5.3
 - **Left-Preview / Right-Controls Minimal Studio (`src/app/win32_ui.cpp`, `src/ui/d2d_renderer.h/.cpp`):**
   - Implemented the balanced two-column Hero Card when Live Preview is enabled: exact 16:9 Live Preview frame on the left with `LIVE 15 FPS` badge, and a clean right-hand control column stacking the `Active Game | Entire Screen | Custom Window` mode switcher, target selector + refresh row, and the large animated crimson REC button (`Click to Record / or press F11`).

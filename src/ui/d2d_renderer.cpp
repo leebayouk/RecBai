@@ -596,7 +596,7 @@ Microsoft::WRL::ComPtr<ID2D1Bitmap1> D2dRenderer::CreateBitmapFromBgra(const uin
     return bmp;
 }
 
-void D2dRenderer::DrawClipThumbnail(ID2D1Bitmap1* bmp, const D2D1_RECT_F& destRect, float radius, bool aspectFill) {
+void D2dRenderer::DrawClipThumbnail(ID2D1Bitmap1* bmp, const D2D1_RECT_F& destRect, float radius, bool aspectFill, float zoom) {
     if (!d2dCtx_ || !bmp) return;
     const D2D1_SIZE_F sz = bmp->GetSize();
     if (sz.width <= 0.0f || sz.height <= 0.0f) return;
@@ -605,9 +605,10 @@ void D2dRenderer::DrawClipThumbnail(ID2D1Bitmap1* bmp, const D2D1_RECT_F& destRe
     const float boxH = destRect.bottom - destRect.top;
     if (boxW <= 1.0f || boxH <= 1.0f) return;
 
-    const float scale = aspectFill
-                            ? std::max(boxW / sz.width, boxH / sz.height)
-                            : std::min(boxW / sz.width, boxH / sz.height);
+    const float baseScale = aspectFill
+                                ? std::max(boxW / sz.width, boxH / sz.height)
+                                : std::min(boxW / sz.width, boxH / sz.height);
+    const float scale = baseScale * std::clamp(zoom, 1.0f, 1.25f);
     const float drawW = sz.width * scale;
     const float drawH = sz.height * scale;
     const float x = destRect.left + (boxW - drawW) * 0.5f;
