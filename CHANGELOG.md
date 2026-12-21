@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.5.1
+- **Screenshotable Main Window (`src/app/win32_ui.cpp`):** Kept the main RecBai window and owned dialogs on `WDA_NONE` across all capture modes so Windows screenshots (`Win+Shift+S`, `PrintScreen`) always capture the app cleanly, while keeping the click-through in-game `StatusOverlay` excluded from recordings.
+- **Fixed Live Preview + Red REC Button Glitch (`src/app/win32_ui.cpp`):** Isolated DXGI Live Preview onto its own dedicated `D3DContext` so `DxgiCapture`'s D3D11 cursor-compositing shaders never mutate `D2dRenderer`'s shared `ID3D11DeviceContext` state, clipped the hero glow to the Hero card, and switched active Live Preview to a clean non-overlapping split-view layout (preview stage on the left, animated crimson REC button on the right).
+
 ## v2.5.0
 - **Minimalist Single-Action Studio UI (`src/app/win32_ui.cpp`, `src/ui/d2d_renderer.h/.cpp`):**
   - Rebuilt the Record workspace around a spacious dark canvas (`#0E0F12` / `#16181C`) with centered `Record | Library | Settings` navigation, a right-aligned live status pill, an `Active Game | Entire Screen | Custom Window` mode switcher, 4 flat quick-toggle pills (`Mic`, `Game Audio`, `Preview`, `Quality`), and a 3-card `Recent Captures` shelf with instant Trim Studio access.

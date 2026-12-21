@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.5.0"
+#define RECBAI_VERSION "2.5.1"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.5.0 (Latest)\n"
+    L"v2.5.1 (Latest)\n"
+    L"\u2022 Screenshotable Main Window & Preview Fix: removed WDA_EXCLUDEFROMCAPTURE from the main RecBai window so screenshots always include the app (while keeping the in-game Status Overlay hidden from recordings), isolated DXGI Live Preview onto its own D3D11 device so cursor shaders never corrupt Direct2D or the red REC button, and upgraded Live Preview to a clean split-view layout inside the Hero card.\n\n"
+    L"v2.5.0\n"
     L"\u2022 Minimalist Single-Action Studio Redesign: spacious dark canvas with centered Record | Library | Settings pill navigation, Active Game / Entire Screen / Custom Window mode switcher, centerpiece animated crimson REC button (60 FPS radial breathing aura, tactile hover/press spring, dot-to-square morph, and dual expanding radar ripples while recording), 4 flat quick-toggle pills (Mic, Game Audio, Live Preview, Quality), Recent Captures thumbnail shelf on the Record screen, and organized 3-sub-tab Settings (Video & Output, Audio Mixer, General).\n"
     L"\u2022 Bug Fixes & Hardening: added WM_DPICHANGED support to Trim Studio, reset live bitrate telemetry cleanly on Stop, preserved previous Game Audio preset when toggling mute, and refreshed Recent Captures immediately at startup and after recording/trimming.\n\n"
     L"v2.4.2\n"

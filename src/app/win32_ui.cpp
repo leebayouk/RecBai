@@ -141,7 +141,7 @@ struct UiLayout {
     D2D1_RECT_F footerRc{}, statusTextRc{}, footerRightRc{};
 
     // Record Tab (Concept 1: Minimalist Single-Action Studio)
-    D2D1_RECT_F heroCardRc{}, modeGroupRc{}, modeGameRc{}, modeScreenRc{}, modeWindowRc{};
+    D2D1_RECT_F heroCardRc{}, previewStageRc{}, modeGroupRc{}, modeGameRc{}, modeScreenRc{}, modeWindowRc{};
     D2D1_RECT_F targetDropRc{}, refreshTargetRc{};
     D2D1_POINT_2F recCenter{};
     float recRadius = 46.0f;
@@ -1358,10 +1358,9 @@ void ApplyPendingUpdateIfAny(UiState& st) {
 
 void UpdateMainWindowCaptureExclusion(UiState& st) noexcept {
     if (!st.hwnd || !IsWindow(st.hwnd)) return;
-    // Exclude RecBai's own UI from DWM capture in Active Game and Window modes so RecBai
-    // never appears on top of the game in Live Preview or recorded videos.
-    const bool exclude = (st.settings.captureMode != 0);
-    ui::SetWindowCaptureExcluded(st.hwnd, exclude);
+    // Keep the main RecBai window screenshotable (WDA_NONE) across all capture modes.
+    // The click-through in-game StatusOverlay remains excluded from capture separately.
+    ui::SetWindowCaptureExcluded(st.hwnd, false);
 }
 
 void StopLivePreview(UiState& st) {
@@ -1476,18 +1475,20 @@ void StartLivePreview(UiState& st) {
                 }
             }
         }
+        uint32_t targetAdapter = uiGpu.Info().adapterIndex;
         if (targetMonIdx >= 0 && static_cast<size_t>(targetMonIdx) < st.monitors.size()) {
             const auto& m = st.monitors[static_cast<size_t>(targetMonIdx)];
             outIdx = m.outputIndex;
-            if (m.adapterIndex != uiGpu.Info().adapterIndex) {
-                if (st.previewCrossGpu.Initialize(m.adapterIndex)) {
-                    capGpu = &st.previewCrossGpu;
-                    st.previewIsCrossGpu = true;
-                } else {
-                    st.previewNotice = L"Secondary GPU preview failed to initialize";
-                    return;
-                }
-            }
+            targetAdapter = m.adapterIndex;
+        }
+        // Always isolate DXGI Live Preview onto its own D3DContext so DxgiCapture's D3D11 cursor
+        // shader pass never corrupts D2dRenderer's Direct2D device context state.
+        if (st.previewCrossGpu.Initialize(targetAdapter)) {
+            capGpu = &st.previewCrossGpu;
+            st.previewIsCrossGpu = true;
+        } else if (targetAdapter != uiGpu.Info().adapterIndex) {
+            st.previewNotice = L"Secondary GPU preview failed to initialize";
+            return;
         }
         auto dxgi = std::make_unique<DxgiCapture>();
         if (!dxgi->Initialize(*capGpu, outIdx, st.settings.captureCursor)) {
@@ -2102,21 +2103,42 @@ void ComputeLayout(UiState& st) {
         L.targetDropRc = D2D1::RectF(tgtL, tgtT, tgtL + tgtW, tgtT + 24.0f);
         L.refreshTargetRc = D2D1::RectF(L.targetDropRc.right + 6.0f, tgtT, L.targetDropRc.right + 30.0f, tgtT + 24.0f);
 
-        L.recRadius = (heroH < 282.0f) ? 42.0f : 47.0f;
-        const float availTop = L.targetDropRc.bottom + 4.0f;
-        const float availBot = heroB - 50.0f;
-        L.recCenter = D2D1::Point2F(contentL + contentW * 0.5f, availTop + (availBot - availTop) * 0.5f);
-        const float hitR = L.recRadius + 10.0f;
-        L.recordBtnRc = D2D1::RectF(L.recCenter.x - hitR, L.recCenter.y - hitR,
-                                    L.recCenter.x + hitR, L.recCenter.y + hitR);
+        const bool previewSplit = (!st.engine.IsRecording() && st.settings.livePreview);
+        const float availTop = L.targetDropRc.bottom + 10.0f;
+        if (previewSplit) {
+            const float stageL = contentL + 16.0f;
+            const float stageR = contentL + contentW * 0.58f;
+            L.previewStageRc = D2D1::RectF(stageL, availTop, stageR, heroB - 14.0f);
 
-        L.pauseBtnRc = D2D1::RectF(L.recCenter.x + L.recRadius + 24.0f, L.recCenter.y - 17.0f,
-                                   L.recCenter.x + L.recRadius + 106.0f, L.recCenter.y + 17.0f);
+            const float actionL = stageR + 12.0f;
+            const float actionR = contentR - 16.0f;
+            const float actionCx = (actionL + actionR) * 0.5f;
+            L.recRadius = (heroH < 286.0f) ? 38.0f : 44.0f;
+            const float availBot = heroB - 48.0f;
+            L.recCenter = D2D1::Point2F(actionCx, availTop + (availBot - availTop) * 0.5f);
+            const float hitR = L.recRadius + 10.0f;
+            L.recordBtnRc = D2D1::RectF(L.recCenter.x - hitR, L.recCenter.y - hitR,
+                                        L.recCenter.x + hitR, L.recCenter.y + hitR);
+            L.heroTitleRc = D2D1::RectF(actionL, L.recCenter.y + L.recRadius + 10.0f,
+                                        actionR, L.recCenter.y + L.recRadius + 28.0f);
+            L.heroSubRc = D2D1::RectF(actionL, L.heroTitleRc.bottom + 1.0f,
+                                      actionR, L.heroTitleRc.bottom + 17.0f);
+        } else {
+            L.recRadius = (heroH < 282.0f) ? 42.0f : 47.0f;
+            const float availBot = heroB - 50.0f;
+            L.recCenter = D2D1::Point2F(contentL + contentW * 0.5f, (L.targetDropRc.bottom + 4.0f) + (availBot - (L.targetDropRc.bottom + 4.0f)) * 0.5f);
+            const float hitR = L.recRadius + 10.0f;
+            L.recordBtnRc = D2D1::RectF(L.recCenter.x - hitR, L.recCenter.y - hitR,
+                                        L.recCenter.x + hitR, L.recCenter.y + hitR);
 
-        L.heroTitleRc = D2D1::RectF(contentL + 24.0f, L.recCenter.y + L.recRadius + 11.0f,
-                                    contentR - 24.0f, L.recCenter.y + L.recRadius + 31.0f);
-        L.heroSubRc = D2D1::RectF(contentL + 24.0f, L.heroTitleRc.bottom + 1.0f,
-                                  contentR - 24.0f, L.heroTitleRc.bottom + 18.0f);
+            L.pauseBtnRc = D2D1::RectF(L.recCenter.x + L.recRadius + 24.0f, L.recCenter.y - 17.0f,
+                                       L.recCenter.x + L.recRadius + 106.0f, L.recCenter.y + 17.0f);
+
+            L.heroTitleRc = D2D1::RectF(contentL + 24.0f, L.recCenter.y + L.recRadius + 11.0f,
+                                        contentR - 24.0f, L.recCenter.y + L.recRadius + 31.0f);
+            L.heroSubRc = D2D1::RectF(contentL + 24.0f, L.heroTitleRc.bottom + 1.0f,
+                                      contentR - 24.0f, L.heroTitleRc.bottom + 18.0f);
+        }
 
         const float pGap = 8.0f;
         const float pillW = (contentW - pGap * 3.0f) / 4.0f;
@@ -2702,18 +2724,7 @@ void PaintMainWindowD2d(UiState& st) {
     if (st.activeTab == 0) {
         R.DrawCard(L.heroCardRc, 14.0f, theme::kCard, theme::kCardBorder);
 
-        if (!rec && st.settings.livePreview && R.HasPreviewFrame()) {
-            const D2D1_RECT_F stageIn{L.heroCardRc.left + 2.0f, L.heroCardRc.top + 2.0f,
-                                      L.heroCardRc.right - 2.0f, L.heroCardRc.bottom - 2.0f};
-            R.DrawPreviewFrame(stageIn, 12.0f);
-            R.FillRoundRect(stageIn, 12.0f, theme::Rgba(14, 15, 18, 0.56f));
-            const D2D1_RECT_F liveBadge{L.heroCardRc.left + 12.0f, L.heroCardRc.top + 12.0f,
-                                        L.heroCardRc.left + 106.0f, L.heroCardRc.top + 32.0f};
-            R.FillRoundRect(liveBadge, 6.0f, theme::Rgba(12, 13, 16, 0.84f));
-            R.FillRoundRect(D2D1::RectF(liveBadge.left + 8.0f, liveBadge.top + 7.0f, liveBadge.left + 14.0f, liveBadge.top + 13.0f), 3.0f, theme::kAccentGreen);
-            R.DrawLabel(L"LIVE 15 FPS", D2D1::RectF(liveBadge.left + 19.0f, liveBadge.top, liveBadge.right - 6.0f, liveBadge.bottom),
-                        TextStyle::Caption, theme::kText);
-        }
+
 
         R.DrawCard(L.modeGroupRc, 8.0f, theme::kWell, theme::kCardBorder);
         const float modePillX = st.animModeInit ? st.animModeX
@@ -2744,12 +2755,32 @@ void PaintMainWindowD2d(UiState& st) {
         R.DrawIcon(VectorIcon::Refresh, D2D1::RectF(L.refreshTargetRc.left + 5.0f, L.refreshTargetRc.top + 5.0f, L.refreshTargetRc.right - 5.0f, L.refreshTargetRc.bottom - 5.0f),
                    rec ? theme::kDisabledText : theme::kTextSec, 1.35f);
 
+        if (!rec && st.settings.livePreview && L.previewStageRc.right > L.previewStageRc.left) {
+            R.DrawCard(L.previewStageRc, 10.0f, theme::kWell, theme::kCardBorder);
+            if (R.HasPreviewFrame()) {
+                const D2D1_RECT_F stageIn{L.previewStageRc.left + 2.0f, L.previewStageRc.top + 2.0f,
+                                          L.previewStageRc.right - 2.0f, L.previewStageRc.bottom - 2.0f};
+                R.DrawPreviewFrame(stageIn, 8.0f);
+                const D2D1_RECT_F liveBadge{L.previewStageRc.left + 10.0f, L.previewStageRc.top + 10.0f,
+                                            L.previewStageRc.left + 102.0f, L.previewStageRc.top + 30.0f};
+                R.FillRoundRect(liveBadge, 6.0f, theme::Rgba(12, 13, 16, 0.86f));
+                R.FillRoundRect(D2D1::RectF(liveBadge.left + 8.0f, liveBadge.top + 7.0f, liveBadge.left + 14.0f, liveBadge.top + 13.0f), 3.0f, theme::kAccentGreen);
+                R.DrawLabel(L"LIVE 15 FPS", D2D1::RectF(liveBadge.left + 19.0f, liveBadge.top, liveBadge.right - 6.0f, liveBadge.bottom),
+                            TextStyle::Caption, theme::kText);
+            } else {
+                const std::wstring waitMsg = st.previewNotice.empty() ? L"Starting live preview..." : st.previewNotice;
+                R.DrawLabel(waitMsg, L.previewStageRc, TextStyle::Small, theme::kTextMuted, DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
+        }
+
         const ULONGLONG nowMs = GetTickCount64();
         const float pulsePhase = static_cast<float>(nowMs % (rec ? 1300ULL : 2600ULL)) / (rec ? 1300.0f : 2600.0f);
         const float ripplePhase = static_cast<float>(nowMs % 1500ULL) / 1500.0f;
+        R.PushClip(L.heroCardRc);
         R.DrawHeroRecordButton(L.recCenter, L.recRadius, rec, paused,
                                st.animRecHover, st.animRecPress, st.animRecMorph,
                                pulsePhase, ripplePhase);
+        R.PopClip();
 
         if (rec) {
             const D2D1_COLOR_F pFill = paused ? theme::Rgba(245, 166, 35, 0.22f)
@@ -2770,7 +2801,8 @@ void PaintMainWindowD2d(UiState& st) {
             R.DrawLabel(st.telemetryText, L.heroSubRc, TextStyle::Caption, theme::kTextSec,
                         DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true, false, false);
         } else {
-            R.DrawLabel(L"Click to Record Screen & Game", L.heroTitleRc, TextStyle::BodyBold, theme::kText,
+            R.DrawLabel(st.settings.livePreview ? L"Click to Record" : L"Click to Record Screen & Game",
+                        L.heroTitleRc, TextStyle::BodyBold, theme::kText,
                         DWRITE_TEXT_ALIGNMENT_CENTER);
             const std::wstring hkHint = L"or press " + FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord);
             R.DrawLabel(hkHint, L.heroSubRc, TextStyle::Caption, theme::kTextMuted,
