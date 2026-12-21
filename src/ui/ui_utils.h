@@ -485,4 +485,33 @@ inline void RevealFileInExplorer(const std::wstring& filePath) noexcept {
     ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
 }
 
+
+inline void SetProcessEcoQos(bool enable) noexcept {
+    // Windows 10 1709+ / Windows 11 EcoQoS: shifts idle tray process to efficiency cores & lower clock,
+    // and restores full Normal QoS immediately on window restore or recording start.
+    struct LocalPowerThrottlingState {
+        ULONG Version;
+        ULONG ControlMask;
+        ULONG StateMask;
+    };
+    constexpr ULONG kVersion = 1;
+    constexpr ULONG kExecSpeed = 0x1;
+    LocalPowerThrottlingState state{};
+    state.Version = kVersion;
+    state.ControlMask = kExecSpeed;
+    state.StateMask = enable ? kExecSpeed : 0u;
+    using SetProcInfoFn = BOOL(WINAPI*)(HANDLE, PROCESS_INFORMATION_CLASS, LPVOID, DWORD);
+    HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+    if (k32) {
+        if (auto fn = reinterpret_cast<SetProcInfoFn>(GetProcAddress(k32, "SetProcessInformation"))) {
+            fn(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state));
+        }
+    }
+    SetPriorityClass(GetCurrentProcess(), enable ? BELOW_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS);
+}
+
+inline void TrimIdleWorkingSet() noexcept {
+    SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+}
+
 }  // namespace fr::ui

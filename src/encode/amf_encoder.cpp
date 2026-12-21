@@ -197,10 +197,18 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         comp->SetProperty(AMF_VIDEO_ENCODER_USAGE,
                           highFps ? AMF_VIDEO_ENCODER_USAGE_LOW_LATENCY
                                   : AMF_VIDEO_ENCODER_USAGE_TRANSCONDING);
-        comp->SetProperty(AMF_VIDEO_ENCODER_QUALITY_PRESET,
-                          highFps        ? AMF_VIDEO_ENCODER_QUALITY_PRESET_SPEED
-                          : (fpsNum >= 60) ? AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED
-                                           : AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY);
+        const auto h264Preset =
+            (config_.preset == EncoderPreset::Quality)  ? AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY
+          : (config_.preset == EncoderPreset::Balanced) ? AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED
+          : (config_.preset == EncoderPreset::Speed)    ? AMF_VIDEO_ENCODER_QUALITY_PRESET_SPEED
+          : (highFps ? AMF_VIDEO_ENCODER_QUALITY_PRESET_SPEED
+                     : (fpsNum >= 60 ? AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED
+                                     : AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY));
+        comp->SetProperty(AMF_VIDEO_ENCODER_QUALITY_PRESET, h264Preset);
+#ifdef AMF_VIDEO_ENCODER_INPUT_COLOR_PROFILE
+        comp->SetProperty(AMF_VIDEO_ENCODER_INPUT_COLOR_PROFILE, AMF_VIDEO_CONVERTER_COLOR_PROFILE_709);
+        comp->SetProperty(AMF_VIDEO_ENCODER_OUTPUT_COLOR_PROFILE, AMF_VIDEO_CONVERTER_COLOR_PROFILE_709);
+#endif
         comp->SetProperty(AMF_VIDEO_ENCODER_ENABLE_VBAQ, !ultraHighFps && config_.rateControl != RateControlMode::CQP);
         comp->SetProperty(AMF_VIDEO_ENCODER_FILLER_DATA_ENABLE, false);
         comp->SetProperty(AMF_VIDEO_ENCODER_ENFORCE_HRD, false);
@@ -256,10 +264,18 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_PROFILE, AMF_VIDEO_ENCODER_HEVC_PROFILE_MAIN);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_COLOR_BIT_DEPTH, static_cast<amf_int64>(AMF_COLOR_BIT_DEPTH_8));
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_TIER, AMF_VIDEO_ENCODER_HEVC_TIER_HIGH);
-        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET,
-                          highFps        ? AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_SPEED
-                          : (fpsNum >= 60) ? AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_BALANCED
-                                           : AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_QUALITY);
+        const auto hevcPreset =
+            (config_.preset == EncoderPreset::Quality)  ? AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_QUALITY
+          : (config_.preset == EncoderPreset::Balanced) ? AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_BALANCED
+          : (config_.preset == EncoderPreset::Speed)    ? AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_SPEED
+          : (highFps ? AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_SPEED
+                     : (fpsNum >= 60 ? AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_BALANCED
+                                     : AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_QUALITY));
+        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET, hevcPreset);
+#ifdef AMF_VIDEO_ENCODER_HEVC_INPUT_COLOR_PROFILE
+        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_INPUT_COLOR_PROFILE, AMF_VIDEO_CONVERTER_COLOR_PROFILE_709);
+        comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_OUTPUT_COLOR_PROFILE, AMF_VIDEO_CONVERTER_COLOR_PROFILE_709);
+#endif
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_ENABLE_VBAQ, !ultraHighFps && config_.rateControl != RateControlMode::CQP);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_FILLER_DATA_ENABLE, false);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_ENFORCE_HRD, false);
@@ -305,10 +321,14 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
                           (config_.lowLatency || highFps) ? AMF_VIDEO_ENCODER_AV1_USAGE_LOW_LATENCY
                                                           : AMF_VIDEO_ENCODER_AV1_USAGE_TRANSCODING);
 #ifdef AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET
-        comp->SetProperty(AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET,
-                          highFps        ? AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET_SPEED
-                          : (fpsNum >= 60) ? AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET_BALANCED
-                                           : AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET_QUALITY);
+        const auto av1Preset =
+            (config_.preset == EncoderPreset::Quality)  ? AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET_QUALITY
+          : (config_.preset == EncoderPreset::Balanced) ? AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET_BALANCED
+          : (config_.preset == EncoderPreset::Speed)    ? AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET_SPEED
+          : (highFps ? AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET_SPEED
+                     : (fpsNum >= 60 ? AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET_BALANCED
+                                     : AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET_QUALITY));
+        comp->SetProperty(AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET, av1Preset);
 #endif
 #ifdef AMF_VIDEO_ENCODER_AV1_FILLER_DATA
         comp->SetProperty(AMF_VIDEO_ENCODER_AV1_FILLER_DATA, false);

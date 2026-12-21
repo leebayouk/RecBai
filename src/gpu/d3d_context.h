@@ -38,6 +38,7 @@ class D3DContext {
 public:
     bool Initialize(uint32_t adapterIndex = 0);
     void Reset() noexcept;
+    bool SetGpuThreadPriority(int priority) noexcept;
     static int FindDisplayAdapterIndex(uint32_t outputIndex = 0);
     static int FindVendorAdapterIndex(GpuVendor vendor);
     static std::vector<AdapterInfo> ListHardwareAdapters();

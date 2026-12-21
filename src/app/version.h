@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.5.7"
+#define RECBAI_VERSION "2.6.0"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.5.7 (Latest)\n"
+    L"v2.6.0 (Latest)\n"
+    L"\u2022 Pro Engine, Quality & Efficiency Upgrade: added Windows MMCSS Pro Audio/Capture thread scheduling and DXGI GPU priority boosting so heavy games never starve recording; switched MP4 to crash-safe fragmented output (+frag_keyframe+empty_moov+default_base_moof) with a 1 MB sequential write buffer for instant Stop and crash resilience; upgraded GPU downscaling to a 16-tap Catmull-Rom Bicubic shader with anti-ringing clamp and always-cached D3D11 input views; added Encoder Preset control (Auto / Quality / Balanced / Speed) in Settings -> Video & Output with explicit BT.709 color signaling for AMF & NVENC; added Windows EcoQoS + idle working-set trimming when hidden to tray; and added the ReplayBuffer circular RAM packet ring with Suite 11 unit tests.\n\n"
+    L"v2.5.7\n"
     L"\u2022 Zero Yellow Border & Native VSync Engine: Active Game recording now prioritizes zero-copy DXGI Desktop Duplication so Windows never draws a yellow WGC capture border around your game (with borderless WGC request hardened for Window mode too); replaced legacy 16 ms WM_TIMER UI animations with a native DXGI Waitable-Object VSync loop using QPC delta-time smoothing (silky 60/75/120/144/165 Hz lock with 0% unfocused idle); and optimized pause/resume pacing and AMD AMF surface pool texture lookups.\n\n"
     L"v2.5.6\n"
     L"\u2022 Clean Active Game Live Preview & Winter Snow Theme: Active Game preview now captures borderless fullscreen games directly via isolated WGC window capture so the RecBai window and taskbar never appear inside the preview (while keeping RecBai 100% screenshotable), plus a new toggleable Winter Snow Theme (Settings -> General) with subtle frosted top accents and 60 FPS multi-layer falling snow across the entire UI.\n\n"

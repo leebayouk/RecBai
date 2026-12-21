@@ -26,6 +26,13 @@ enum class RateControlMode {
     QVBR,
 };
 
+enum class EncoderPreset : uint8_t {
+    Auto = 0,
+    Quality = 1,
+    Balanced = 2,
+    Speed = 3,
+};
+
 struct EncodeConfig {
     uint32_t width = 1920;
     uint32_t height = 1080;
@@ -36,6 +43,7 @@ struct EncodeConfig {
     uint32_t bitrateKbps = 15000;
     uint32_t qp = 21;
     VideoCodec codec = VideoCodec::HEVC;
+    EncoderPreset preset = EncoderPreset::Auto;
     bool lowLatency = true;
 };
 

@@ -45,6 +45,12 @@ void ForEachAdapter(Fn&& fn) {
 
 }  // namespace
 
+bool D3DContext::SetGpuThreadPriority(int priority) noexcept {
+    if (!dxgiDevice_) return false;
+    const int clamped = std::clamp(priority, -7, 7);
+    return SUCCEEDED(dxgiDevice_->SetGPUThreadPriority(clamped));
+}
+
 void D3DContext::Reset() noexcept {
     winrtDevice_ = nullptr;
     dxgiDevice_.Reset();

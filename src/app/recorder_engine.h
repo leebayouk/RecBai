@@ -48,6 +48,7 @@ struct RecorderConfig {
     uint32_t bitrateKbps = 15000;
     uint32_t qp = 21;
     VideoCodec codec = VideoCodec::HEVC;
+    EncoderPreset encoderPreset = EncoderPreset::Auto;
 
     uint32_t autoStopSeconds = 0;  // 0 = disabled
     uint64_t autoStopBytes = 0;    // 0 = disabled

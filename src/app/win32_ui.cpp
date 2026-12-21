@@ -82,7 +82,7 @@ enum class HitId {
     CodecHevc, CodecH264, CodecAv1,
     SizeDrop, FormatMp4, FormatMkv,
     Fps0, Fps1, Fps2, Fps3, Fps4, Fps5, Fps6, Fps7,
-    QualPresetDrop, QualSlider, AutoStopDrop,
+    QualPresetDrop, QualSlider, EncPresetDrop, AutoStopDrop,
     // Settings -> Audio Mixer
     AudioQualDrop, SysDevDrop, SysVolSlider,
     MicToggle, CleanMicModeBtn, MicBoostBtn, MicDevDrop, MicVolSlider,
@@ -154,7 +154,7 @@ struct UiLayout {
     // Video sub-tab
     D2D1_RECT_F videoCardRc{}, codecRc[3]{}, sizeDropRc{}, formatMp4Rc{}, formatMkvRc{};
     D2D1_RECT_F fpsRc[8]{}, qualPresetDropRc{}, qualSliderRc{}, qualReadoutRc{};
-    D2D1_RECT_F autoCardRc{}, autoStopDropRc{};
+    D2D1_RECT_F autoCardRc{}, encPresetDropRc{}, autoStopDropRc{};
     // Audio sub-tab
     D2D1_RECT_F gamePanelRc{}, micPanelRc{}, audioOptsCardRc{};
     D2D1_RECT_F audioQualDropRc{}, sysDevDropRc{}, sysVolSliderRc{}, sysVolValRc{}, sysVuRc{};
@@ -425,6 +425,24 @@ const wchar_t* ResolutionLabel(int idx) noexcept {
         L"Original", L"1080p HD", L"900p Tiny", L"720p HD", L"480p Small"
     };
     return kLabels[std::clamp(idx, 0, 4)];
+}
+
+const wchar_t* EncoderPresetLabel(int preset) noexcept {
+    switch (preset) {
+        case 1:  return L"Quality (Sharpest)";
+        case 2:  return L"Balanced";
+        case 3:  return L"Speed (Lowest GPU)";
+        default: return L"Auto (FPS Adaptive)";
+    }
+}
+
+EncoderPreset EncoderPresetIndexToEnum(int preset) noexcept {
+    switch (preset) {
+        case 1:  return EncoderPreset::Quality;
+        case 2:  return EncoderPreset::Balanced;
+        case 3:  return EncoderPreset::Speed;
+        default: return EncoderPreset::Auto;
+    }
 }
 
 const wchar_t* QualityPresetLabel(int idx) noexcept {
@@ -1938,7 +1956,9 @@ void ToggleRecording(UiState& st) {
     }
 
     cfg.encodeAdapterIndex = st.settings.preferredGpuIndex;
+    ui::SetProcessEcoQos(false);
     cfg.codec = CodecIndexToEnum(st.settings.codec);
+    cfg.encoderPreset = EncoderPresetIndexToEnum(st.settings.encoderPreset);
     if (st.settings.resolution == 1)      { cfg.outWidth = 1920; cfg.outHeight = 1080; }
     else if (st.settings.resolution == 2) { cfg.outWidth = 1600; cfg.outHeight = 900; }
     else if (st.settings.resolution == 3) { cfg.outWidth = 1280; cfg.outHeight = 720; }
@@ -2022,6 +2042,10 @@ void ToggleRecording(UiState& st) {
             StopUiAnimation(st);
             ClearClipThumbnails(st);
             st.renderer.SuspendForHidden();
+            if (!rec) {
+                ui::SetProcessEcoQos(true);
+                ui::TrimIdleWorkingSet();
+            }
             ShowWindow(st.hwnd, SW_HIDE);
         }
     } else {
@@ -2350,8 +2374,10 @@ void ComputeLayout(UiState& st) {
             const float aL = L.autoCardRc.left + 16.0f;
             const float aR = L.autoCardRc.right - 16.0f;
             float ay = L.autoCardRc.top + 42.0f;
+            L.encPresetDropRc = D2D1::RectF(aL + 84.0f, ay, aR, ay + 28.0f);
+            ay += 42.0f;
             L.autoStopDropRc = D2D1::RectF(aL + 84.0f, ay, aR, ay + 28.0f);
-            ay += 54.0f;
+            ay += 50.0f;
             L.setSavePathRc = D2D1::RectF(aL, ay, aR, ay + 30.0f);
             ay += 40.0f;
             L.setBrowseRc = D2D1::RectF(aL, ay, aL + 126.0f, ay + 30.0f);
@@ -2473,6 +2499,7 @@ bool GetRectForHit(const UiState& st, HitId id, D2D1_RECT_F& outRc, float& outRa
         case HitId::MicBoostBtn: outRc = L.micBoostRc; outRad = 6.0f; return true;
         case HitId::MicDevDrop: outRc = L.micDevDropRc; return true;
         case HitId::MicVolSlider: outRc = L.micVolSliderRc; outRad = 6.0f; return true;
+        case HitId::EncPresetDrop: outRc = L.encPresetDropRc; return true;
         case HitId::AutoStopDrop: outRc = L.autoStopDropRc; return true;
         case HitId::ClipsSearchBox: outRc = L.clipsSearchRc; return true;
         case HitId::ClipsSortBtn: outRc = L.clipsSortRc; return true;
@@ -2578,6 +2605,7 @@ HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClip
             }
             if (PtInDipRect(x, y, L.qualPresetDropRc)) return HitId::QualPresetDrop;
             if (PtInDipRect(x, y, L.qualSliderRc)) return HitId::QualSlider;
+            if (PtInDipRect(x, y, L.encPresetDropRc)) return HitId::EncPresetDrop;
             if (PtInDipRect(x, y, L.autoStopDropRc)) return HitId::AutoStopDrop;
             if (PtInDipRect(x, y, L.setBrowseRc) || PtInDipRect(x, y, L.setSavePathRc)) return HitId::SetBrowseBtn;
             if (PtInDipRect(x, y, L.setOpenDirRc)) return HitId::SetOpenDirBtn;
@@ -2685,7 +2713,7 @@ std::vector<HitId> GetFocusableOrder(const UiState& st) {
         if (st.settingsSubTab == 0) {
             for (HitId id : {HitId::CodecHevc, HitId::CodecH264, HitId::CodecAv1, HitId::SizeDrop, HitId::FormatMp4, HitId::FormatMkv,
                              HitId::Fps0, HitId::Fps1, HitId::Fps2, HitId::Fps3, HitId::Fps4, HitId::Fps5, HitId::Fps6, HitId::Fps7,
-                             HitId::QualPresetDrop, HitId::QualSlider, HitId::AutoStopDrop, HitId::SetBrowseBtn, HitId::SetOpenDirBtn}) {
+                             HitId::QualPresetDrop, HitId::QualSlider, HitId::EncPresetDrop, HitId::AutoStopDrop, HitId::SetBrowseBtn, HitId::SetOpenDirBtn}) {
                 candidates.push_back(id);
             }
         } else if (st.settingsSubTab == 1) {
@@ -3204,6 +3232,8 @@ void PaintMainWindowD2d(UiState& st) {
             R.DrawCard(L.autoCardRc, 12.0f, theme::kCard, theme::kCardBorder);
             const float aL = L.autoCardRc.left + 16.0f;
             R.DrawLabel(L"OUTPUT & SESSION LIMITS", D2D1::RectF(aL, L.autoCardRc.top + 14.0f, L.autoCardRc.right - 16.0f, L.autoCardRc.top + 30.0f), TextStyle::Section, theme::kTextMuted);
+            R.DrawLabel(L"Encoder", D2D1::RectF(aL, L.encPresetDropRc.top, aL + 78.0f, L.encPresetDropRc.bottom), TextStyle::Small, theme::kTextSec);
+            R.DrawDropdownField(L.encPresetDropRc, EncoderPresetLabel(st.settings.encoderPreset), isHov(HitId::EncPresetDrop), st.openDropdownId == HitId::EncPresetDrop, rec);
             R.DrawLabel(L"Auto-Stop", D2D1::RectF(aL, L.autoStopDropRc.top, aL + 78.0f, L.autoStopDropRc.bottom), TextStyle::Small, theme::kTextSec);
             R.DrawDropdownField(L.autoStopDropRc, AutoStopLabel(st.settings.autoStopMode), isHov(HitId::AutoStopDrop), st.openDropdownId == HitId::AutoStopDrop, rec);
 
@@ -3497,6 +3527,15 @@ void OpenControlDropdown(UiState& st, HitId id) {
             SaveAppSettings(st.settings);
             RequestRepaint(st);
         };
+    } else if (id == HitId::EncPresetDrop) {
+        fieldRc = st.layout.encPresetDropRc;
+        for (int i = 0; i < 4; ++i) items.emplace_back(EncoderPresetLabel(i));
+        curSel = st.settings.encoderPreset;
+        onSel = [&st](int idx) {
+            st.settings.encoderPreset = std::clamp(idx, 0, 3);
+            SaveAppSettings(st.settings);
+            SetUiStatus(st, L"Encoder preset set to " + std::wstring(EncoderPresetLabel(st.settings.encoderPreset)) + L".");
+        };
     } else if (id == HitId::AutoStopDrop) {
         anchor = st.layout.autoStopDropRc;
         for (int i = 0; i < 10; ++i) items.push_back(AutoStopLabel(i));
@@ -3734,7 +3773,7 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             }
             return;
         case HitId::TargetDrop: case HitId::SizeDrop: case HitId::QualPresetDrop:
-        case HitId::AudioQualDrop: case HitId::SysDevDrop: case HitId::MicDevDrop: case HitId::AutoStopDrop:
+        case HitId::AudioQualDrop: case HitId::SysDevDrop: case HitId::MicDevDrop: case HitId::EncPresetDrop: case HitId::AutoStopDrop:
             OpenControlDropdown(st, id);
             return;
         case HitId::QuickPreviewPill:

@@ -46,19 +46,51 @@ VSOut VSMain(uint id : SV_VertexID) {
 }
 Texture2D srcTex : register(t0);
 SamplerState linearSamp : register(s0);
+float CatmullRomWeight(float x) {
+    float ax = abs(x);
+    if (ax < 1.0) {
+        return (1.5 * ax - 2.5) * ax * ax + 1.0;
+    } else if (ax < 2.0) {
+        return ((-0.5 * ax + 2.5) * ax - 4.0) * ax + 2.0;
+    }
+    return 0.0;
+}
 float4 PSMain(VSOut i) : SV_Target {
+    // 16-tap (4x4) Catmull-Rom Bicubic downscaler with anti-ringing neighborhood clamp.
     float2 minUv = uvOffset + srcTexel * 0.5;
     float2 maxUv = max(minUv, uvOffset + uvScale - srcTexel * 0.5);
     float2 uv = clamp(i.uv, minUv, maxUv);
-    float2 off = srcTexel * 0.75;
-    float3 c = srcTex.SampleLevel(linearSamp, uv, 0).rgb;
-    float3 n = srcTex.SampleLevel(linearSamp, clamp(uv + float2(0.0, -off.y), minUv, maxUv), 0).rgb;
-    float3 s = srcTex.SampleLevel(linearSamp, clamp(uv + float2(0.0,  off.y), minUv, maxUv), 0).rgb;
-    float3 e = srcTex.SampleLevel(linearSamp, clamp(uv + float2( off.x, 0.0), minUv, maxUv), 0).rgb;
-    float3 w = srcTex.SampleLevel(linearSamp, clamp(uv + float2(-off.x, 0.0), minUv, maxUv), 0).rgb;
-    float3 blur = (n + s + e + w) * 0.25;
-    float3 sharp = clamp(c + (c - blur) * sharpStrength, 0.0, 1.0);
-    return float4(sharp, 1.0);
+    float2 texPos = uv / srcTexel - 0.5;
+    float2 basePos = floor(texPos);
+    float2 fracPos = texPos - basePos;
+
+    float3 sum = float3(0.0, 0.0, 0.0);
+    float wSum = 0.0;
+    float3 minN = float3(1.0, 1.0, 1.0);
+    float3 maxN = float3(0.0, 0.0, 0.0);
+
+    [unroll]
+    for (int dy = -1; dy <= 2; ++dy) {
+        float wy = CatmullRomWeight(float(dy) - fracPos.y);
+        [unroll]
+        for (int dx = -1; dx <= 2; ++dx) {
+            float wx = CatmullRomWeight(float(dx) - fracPos.x);
+            float w = wx * wy;
+            float2 sampleUv = clamp((basePos + float2(float(dx), float(dy)) + 0.5) * srcTexel, minUv, maxUv);
+            float3 tap = srcTex.SampleLevel(linearSamp, sampleUv, 0).rgb;
+            sum += tap * w;
+            wSum += w;
+            if (dx >= 0 && dx <= 1 && dy >= 0 && dy <= 1) {
+                minN = min(minN, tap);
+                maxN = max(maxN, tap);
+            }
+        }
+    }
+    float3 bicubic = (wSum > 1e-5) ? (sum / wSum) : srcTex.SampleLevel(linearSamp, uv, 0).rgb;
+    // Anti-ringing blend prevents bright halos around crisp HUD text while keeping bicubic clarity.
+    float3 clamped = clamp(bicubic, minN, maxN);
+    float3 finalCol = clamp(lerp(clamped, bicubic, clamp(sharpStrength, 0.0, 0.45)), 0.0, 1.0);
+    return float4(finalCol, 1.0);
 }
 )";
 
@@ -180,7 +212,8 @@ ID3D11Texture2D* ColorConverter::RunSharpenedDownscale(ID3D11Texture2D* bgraInpu
 
     ID3D11ShaderResourceView* activeSrv = nullptr;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> transientSrv;
-    if (cacheInputView) {
+    (void)cacheInputView;
+    {
         auto it = downscaleSrvCache_.find(bgraInput);
         if (it != downscaleSrvCache_.end()) {
             activeSrv = it->second.Get();
@@ -191,12 +224,10 @@ ID3D11Texture2D* ColorConverter::RunSharpenedDownscale(ID3D11Texture2D* bgraInpu
             return nullptr;
         }
         activeSrv = transientSrv.Get();
-        if (cacheInputView) {
-            if (downscaleSrvCache_.size() >= kMaxCachedInputViews) {
-                downscaleSrvCache_.clear();
-            }
-            downscaleSrvCache_.emplace(bgraInput, std::move(transientSrv));
+        if (downscaleSrvCache_.size() >= kMaxCachedInputViews) {
+            downscaleSrvCache_.clear();
         }
+        downscaleSrvCache_.emplace(bgraInput, std::move(transientSrv));
     }
 
     DownscaleConstants cb{};

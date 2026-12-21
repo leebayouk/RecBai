@@ -153,6 +153,7 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"AudioQualityPreset", s.audioQualityPreset, ini);
 
     WriteInt(kSec, L"Codec", s.codec, ini);
+    WriteInt(kSec, L"EncoderPreset", s.encoderPreset, ini);
     WriteInt(kSec, L"Resolution", s.resolution, ini);
     WriteInt(kSec, L"FpsIndex", s.fpsIndex, ini);
     WriteInt(kSec, L"QP", static_cast<int>(s.qp), ini);

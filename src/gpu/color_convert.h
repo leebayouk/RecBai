@@ -16,7 +16,7 @@ namespace fr {
 class ColorConverter {
 public:
     static constexpr size_t kPoolSize = 6;
-    static constexpr size_t kMaxCachedInputViews = 8;
+    static constexpr size_t kMaxCachedInputViews = 12;
 
     bool Initialize(D3DContext& gpu, uint32_t outputWidth, uint32_t outputHeight);
 

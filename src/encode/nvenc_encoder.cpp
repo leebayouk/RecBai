@@ -243,9 +243,12 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
     // - 144/165 FPS: P3 + Low Latency + single-pass (keeps NVENC silicon well under 100% load with zero game stutter)
     // - 120 FPS:     P4 + Low Latency + single-pass
     // - 30..90 FPS:  P5 + High Quality
-    const GUID presetGuid = ultraHighFps ? NV_ENC_PRESET_P3_GUID
-                          : highFps      ? NV_ENC_PRESET_P4_GUID
-                                         : NV_ENC_PRESET_P5_GUID;
+    const GUID presetGuid =
+        (config_.preset == EncoderPreset::Quality)  ? NV_ENC_PRESET_P6_GUID
+      : (config_.preset == EncoderPreset::Balanced) ? NV_ENC_PRESET_P4_GUID
+      : (config_.preset == EncoderPreset::Speed)    ? NV_ENC_PRESET_P2_GUID
+      : (ultraHighFps ? NV_ENC_PRESET_P3_GUID
+                      : (highFps ? NV_ENC_PRESET_P4_GUID : NV_ENC_PRESET_P5_GUID));
     const NV_ENC_TUNING_INFO tuning =
         (config_.lowLatency || highFps) ? NV_ENC_TUNING_INFO_LOW_LATENCY
                                         : NV_ENC_TUNING_INFO_HIGH_QUALITY;

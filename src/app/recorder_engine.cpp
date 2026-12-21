@@ -22,6 +22,42 @@
 #include <vector>
 
 namespace fr {
+namespace {
+
+struct MmcssGuard {
+    HMODULE avrt = nullptr;
+    HANDLE taskHandle = nullptr;
+    using RevertFn = BOOL(WINAPI*)(HANDLE);
+    RevertFn revertFn = nullptr;
+
+    MmcssGuard() noexcept {
+        avrt = LoadLibraryW(L"avrt.dll");
+        if (!avrt) return;
+        using SetCharsFn = HANDLE(WINAPI*)(LPCWSTR, LPDWORD);
+        auto setChars = reinterpret_cast<SetCharsFn>(GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW"));
+        revertFn = reinterpret_cast<RevertFn>(GetProcAddress(avrt, "AvRevertMmThreadCharacteristics"));
+        if (setChars) {
+            DWORD taskIdx = 0;
+            taskHandle = setChars(L"Pro Audio", &taskIdx);
+            if (!taskHandle) {
+                taskIdx = 0;
+                taskHandle = setChars(L"Capture", &taskIdx);
+            }
+        }
+    }
+
+    ~MmcssGuard() {
+        if (taskHandle && revertFn) {
+            revertFn(taskHandle);
+        }
+        if (avrt) {
+            FreeLibrary(avrt);
+        }
+    }
+};
+
+}  // namespace
+
 RecorderEngine::~RecorderEngine() {
     Stop();
 }
@@ -136,6 +172,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         winrt::uninit_apartment();
     };
     try {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    MmcssGuard mmcssGuard;
 
     uint32_t activeAdapter = config.adapterIndex;
     if (config.mode == CaptureMode::Window && config.encodeAdapterIndex >= 0) {
@@ -163,6 +201,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         LogLine("WARN", "Fallback to primary adapter %u after adapter %u failed D3D11 init.",
                 config.adapterIndex, activeAdapter);
     }
+    (void)gpu.SetGpuThreadPriority(1);
 
     std::unique_ptr<ICaptureSource> capture;
     bool windowMonitorFallback = false;
@@ -264,6 +303,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                     finishWithError(L"Error: Failed to reinitialize Direct3D 11 for monitor capture.");
                     return;
                 }
+                (void)gpu.SetGpuThreadPriority(1);
             }
 
             auto dxgi = std::make_unique<DxgiCapture>();
@@ -330,6 +370,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         std::clamp(codecBaseKbps * std::max(0.25, pixelScale) * std::max(0.55, fpsScale) * qualScale, 800.0, 60000.0));
     encCfg.bitrateKbps = (config.rateControl == RateControlMode::QVBR) ? smartCapKbps : std::max(500u, config.bitrateKbps);
     encCfg.codec = config.codec;
+    encCfg.preset = config.encoderPreset;
     encCfg.lowLatency = false;
 
     auto encoder = CreateHardwareEncoder(gpu, encCfg, config.encodeAdapterIndex);

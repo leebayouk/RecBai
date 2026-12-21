@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.6.0
+- **Engine & Crash-Safe Recording (`src/app/recorder_engine.cpp`, `src/gpu/d3d_context.h/.cpp`, `src/mux/async_writer.cpp`, `src/mux/replay_buffer.h`):**
+  - Registered the capture/encode worker with Windows MMCSS (`AvSetMmThreadCharacteristicsW` via `avrt.dll`) and enabled `IDXGIDevice::SetGPUThreadPriority(1)` on the recording D3D11 device to prevent micro-stutters under 95%+ GPU game load.
+  - Switched MP4 muxing to crash-safe fragmented MP4 (`+frag_keyframe+empty_moov+default_base_moof`) with a 1 MB sequential `AVIOContext` write buffer (`blocksize=1048576`), making Stop instantaneous and keeping recordings playable after hard crashes.
+  - Added `ReplayBuffer` (`src/mux/replay_buffer.h`), a bounded circular RAM ring for keyframe-aligned compressed video & audio snapshots, verified by Suite 11 in `tests/recbai_tests.cpp`.
+- **Recording Quality & File Size (`src/gpu/color_convert.h/.cpp`, `src/encode/video_encoder.h`, `src/encode/amf_encoder.cpp`, `src/encode/nvenc_encoder.cpp`, `src/app/settings.h/.cpp`, `src/app/win32_ui.cpp`):**
+  - Upgraded GPU downscaling from 5-tap bilinear to a 16-tap (4x4) Catmull-Rom Bicubic shader with anti-ringing neighborhood clamping for sharper downscaled text and foliage.
+  - Added an **Encoder Preset** selector (`Auto`, `Quality`, `Balanced`, `Speed`) in `Settings -> Video & Output` (persisted as `EncoderPreset` in `recbai.ini`) mapped to both AMD AMF and NVIDIA NVENC, plus explicit BT.709 color profile signaling on AMF.
+- **Lower Resource Consumption (`src/gpu/color_convert.cpp`, `src/ui/ui_utils.h`, `src/app/win32_ui.cpp`):**
+  - Enabled bounded D3D11 SRV and `VideoProcessorInputView` caching across rotating WGC texture pools (`kMaxCachedInputViews = 12`) to eliminate per-frame driver allocations.
+  - Added Windows EcoQoS (`PROCESS_POWER_THROTTLING_EXECUTION_SPEED`) and working-set trimming (`SetProcessWorkingSetSize`) when hidden to tray while idle, automatically restoring normal QoS on window restore or recording start.
+
 ## v2.5.7
 - **Removed Yellow Capture Border in Active Game Mode (`src/capture/game_watcher.cpp`, `src/capture/wgc_capture.cpp`):**
   - Prioritized zero-copy DXGI Desktop Duplication in `GameCaptureSource` so Active Game recordings never display the Windows yellow WGC border (falling back to WGC only if DXGI fails).

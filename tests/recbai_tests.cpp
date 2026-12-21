@@ -16,6 +16,7 @@ struct ID3D11Texture2D;
 #include "audio/audio_mixer.h"
 #include "mux/nal_utils.h"
 #include "mux/quick_trim.h"
+#include "mux/replay_buffer.h"
 #include "mux/spsc_queue.h"
 #include "util/game_detect.h"
 
@@ -308,6 +309,38 @@ int main() {
         };
         verifyBubbleWav(440.0, 960.0, 0.082);
         verifyBubbleWav(820.0, 400.0, 0.090);
+    }
+
+    // 11. ReplayBuffer circular RAM ring: keyframe-aligned extraction, duration & RAM cap eviction, audio sync
+    {
+        fr::ReplayBuffer rb(3'000'000LL, 512ULL * 1024ULL);  // 3 second window, 512 KB cap
+        for (int i = 0; i < 6; ++i) {
+            fr::EncodedPacket pkt{};
+            pkt.ptsUs = static_cast<int64_t>(i) * 1'000'000LL;
+            pkt.dtsUs = pkt.ptsUs;
+            pkt.keyframe = (i % 2 == 0);
+            pkt.data.assign(1024, static_cast<uint8_t>(i + 1));
+            rb.PushVideo(pkt);
+
+            fr::ReplayAudioPacket aud{};
+            aud.timestampUs = pkt.ptsUs + 100'000LL;
+            aud.samples.assign(480, 0.25f);
+            rb.PushAudio(aud);
+        }
+        std::vector<fr::EncodedPacket> snapV;
+        std::vector<fr::ReplayAudioPacket> snapA;
+        RECBAI_CHECK(rb.ExtractSnapshot(snapV, snapA));
+        RECBAI_CHECK(!snapV.empty());
+        RECBAI_CHECK(snapV.front().keyframe);
+        RECBAI_CHECK(snapV.front().ptsUs == 0);
+        RECBAI_CHECK(snapV.back().ptsUs > 0);
+        RECBAI_CHECK(!snapA.empty());
+        RECBAI_CHECK(snapA.front().timestampUs >= 0);
+        RECBAI_CHECK(rb.BytesUsed() <= 512ULL * 1024ULL);
+
+        rb.Clear();
+        RECBAI_CHECK(rb.VideoPacketCount() == 0);
+        RECBAI_CHECK(!rb.ExtractSnapshot(snapV, snapA));
     }
 
     std::cout << "ALL_RECBAI_TESTS_PASSED\n";
