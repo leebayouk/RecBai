@@ -2487,12 +2487,6 @@ bool GetRectForHit(const UiState& st, HitId id, D2D1_RECT_F& outRc, float& outRa
         case HitId::SetHideToggle: outRc = L.setHideTogRc; outRad = 10.0f; return true;
         case HitId::SetOverlayToggle: outRc = L.setOverlayTogRc; outRad = 10.0f; return true;
         case HitId::SetOverlayCornerBtn: outRc = L.setOverlayCornerRc; outRad = 6.0f; return true;
-        case HitId::SetWinterToggle:
-            st.settings.winterTheme = !st.settings.winterTheme;
-            SaveAppSettings(st.settings);
-            StartUiAnimation(st);
-            SetUiStatus(st, st.settings.winterTheme ? L"Winter snow theme enabled." : L"Winter snow theme disabled.");
-            return;
         case HitId::SetPostPopupToggle: outRc = L.setPostPopupTogRc; outRad = 10.0f; return true;
         case HitId::SetPreviewToggle: outRc = L.setPreviewTogRc; outRad = 10.0f; return true;
         case HitId::SetWinterToggle: outRc = L.setWinterTogRc; outRad = 10.0f; return true;
@@ -3860,6 +3854,12 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             st.settings.overlayCorner = (st.settings.overlayCorner + 1) % 4;
             SaveAppSettings(st.settings);
             SetUiStatus(st, L"Overlay corner set to " + std::wstring(OverlayCornerFullLabel(st.settings.overlayCorner)) + L".");
+            return;
+        case HitId::SetWinterToggle:
+            st.settings.winterTheme = !st.settings.winterTheme;
+            SaveAppSettings(st.settings);
+            StartUiAnimation(st);
+            SetUiStatus(st, st.settings.winterTheme ? L"Winter snow theme enabled." : L"Winter snow theme disabled.");
             return;
         case HitId::SetPostPopupToggle:
             if (rec) return;
