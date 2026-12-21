@@ -145,7 +145,7 @@ struct UiLayout {
     D2D1_RECT_F targetDropRc{}, refreshTargetRc{};
     D2D1_POINT_2F recCenter{};
     float recRadius = 46.0f;
-    D2D1_RECT_F recordBtnRc{}, pauseBtnRc{}, heroTitleRc{}, heroSubRc{};
+    D2D1_RECT_F recordBtnRc{}, recDockRc{}, pauseBtnRc{}, heroTitleRc{}, heroSubRc{};
     D2D1_RECT_F quickMicRc{}, quickGameAudioRc{}, quickPreviewRc{}, quickQualityRc{};
     D2D1_RECT_F recentHeaderRc{}, recentShowAllRc{}, recentCardRc[3]{};
 
@@ -2088,42 +2088,64 @@ void ComputeLayout(UiState& st) {
 
         L.heroCardRc = D2D1::RectF(contentL, heroT, contentR, heroB);
 
-        const float modeSegW = 104.0f;
+        const bool previewActive = (!st.engine.IsRecording() && st.settings.livePreview);
+        const float modeSegW = 102.0f;
         const float modeGroupW = modeSegW * 3.0f + 6.0f;
-        const float modeGroupL = contentL + (contentW - modeGroupW) * 0.5f;
-        const float modeT = heroT + 14.0f;
-        L.modeGroupRc = D2D1::RectF(modeGroupL, modeT, modeGroupL + modeGroupW, modeT + 30.0f);
-        L.modeGameRc = D2D1::RectF(modeGroupL + 3.0f, modeT + 3.0f, modeGroupL + 3.0f + modeSegW, modeT + 27.0f);
-        L.modeScreenRc = D2D1::RectF(L.modeGameRc.right, modeT + 3.0f, L.modeGameRc.right + modeSegW, modeT + 27.0f);
-        L.modeWindowRc = D2D1::RectF(L.modeScreenRc.right, modeT + 3.0f, L.modeScreenRc.right + modeSegW, modeT + 27.0f);
 
-        const float tgtW = std::min(306.0f, contentW - 80.0f);
-        const float tgtL = contentL + (contentW - (tgtW + 30.0f)) * 0.5f;
-        const float tgtT = L.modeGroupRc.bottom + 8.0f;
-        L.targetDropRc = D2D1::RectF(tgtL, tgtT, tgtL + tgtW, tgtT + 24.0f);
-        L.refreshTargetRc = D2D1::RectF(L.targetDropRc.right + 6.0f, tgtT, L.targetDropRc.right + 30.0f, tgtT + 24.0f);
+        if (previewActive) {
+            // Unified Centered Minimal Preview Layout (No awkward split view):
+            // 1. Sleek single-row top bar inside Hero Card (Mode Switcher left | Target + Refresh right)
+            const float topT = heroT + 12.0f;
+            const float topB = topT + 30.0f;
+            const float inL = contentL + 16.0f;
+            const float inR = contentR - 16.0f;
+            L.modeGroupRc = D2D1::RectF(inL, topT, inL + modeGroupW, topB);
+            L.modeGameRc = D2D1::RectF(inL + 3.0f, topT + 3.0f, inL + 3.0f + modeSegW, topB - 3.0f);
+            L.modeScreenRc = D2D1::RectF(L.modeGameRc.right, topT + 3.0f, L.modeGameRc.right + modeSegW, topB - 3.0f);
+            L.modeWindowRc = D2D1::RectF(L.modeScreenRc.right, topT + 3.0f, L.modeScreenRc.right + modeSegW, topB - 3.0f);
 
-        const bool previewSplit = (!st.engine.IsRecording() && st.settings.livePreview);
-        const float availTop = L.targetDropRc.bottom + 10.0f;
-        if (previewSplit) {
-            const float stageL = contentL + 16.0f;
-            const float stageR = contentL + contentW * 0.58f;
-            L.previewStageRc = D2D1::RectF(stageL, availTop, stageR, heroB - 14.0f);
+            L.refreshTargetRc = D2D1::RectF(inR - 26.0f, topT + 2.0f, inR, topB - 2.0f);
+            const float maxTgtW = std::max(150.0f, (L.refreshTargetRc.left - 6.0f) - (L.modeGroupRc.right + 12.0f));
+            const float tgtW = std::min(280.0f, maxTgtW);
+            L.targetDropRc = D2D1::RectF(L.refreshTargetRc.left - 6.0f - tgtW, topT + 2.0f,
+                                         L.refreshTargetRc.left - 6.0f, topB - 2.0f);
 
-            const float actionL = stageR + 12.0f;
-            const float actionR = contentR - 16.0f;
-            const float actionCx = (actionL + actionR) * 0.5f;
-            L.recRadius = (heroH < 286.0f) ? 38.0f : 44.0f;
-            const float availBot = heroB - 48.0f;
-            L.recCenter = D2D1::Point2F(actionCx, availTop + (availBot - availTop) * 0.5f);
-            const float hitR = L.recRadius + 10.0f;
-            L.recordBtnRc = D2D1::RectF(L.recCenter.x - hitR, L.recCenter.y - hitR,
-                                        L.recCenter.x + hitR, L.recCenter.y + hitR);
-            L.heroTitleRc = D2D1::RectF(actionL, L.recCenter.y + L.recRadius + 10.0f,
-                                        actionR, L.recCenter.y + L.recRadius + 28.0f);
-            L.heroSubRc = D2D1::RectF(actionL, L.heroTitleRc.bottom + 1.0f,
-                                      actionR, L.heroTitleRc.bottom + 17.0f);
+            // 2. Centered Compact Animated REC Action Capsule docked cleanly below preview
+            const float dockH = 50.0f;
+            const float dockW = 222.0f;
+            const float dockB = heroB - 10.0f;
+            const float dockT = dockB - dockH;
+            const float dockL = contentL + (contentW - dockW) * 0.5f;
+            L.recDockRc = D2D1::RectF(dockL, dockT, dockL + dockW, dockB);
+            L.recRadius = 18.0f;
+            L.recCenter = D2D1::Point2F(dockL + 28.0f, (dockT + dockB) * 0.5f);
+            L.recordBtnRc = L.recDockRc;
+            L.heroTitleRc = D2D1::RectF(dockL + 56.0f, dockT + 7.0f, dockL + dockW - 12.0f, dockT + 25.0f);
+            L.heroSubRc = D2D1::RectF(dockL + 56.0f, dockT + 25.0f, dockL + dockW - 12.0f, dockB - 7.0f);
+
+            // 3. Exact 16:9 Centered Live Preview Frame (zero black pillarboxes)
+            const float stageMaxH = std::max(100.0f, (dockT - 10.0f) - (topB + 10.0f));
+            const float stageMaxW = contentW - 32.0f;
+            float stageW = std::min(stageMaxW, stageMaxH * (16.0f / 9.0f));
+            float stageH = stageW * (9.0f / 16.0f);
+            const float stageX = contentL + (contentW - stageW) * 0.5f;
+            const float stageY = (topB + 10.0f) + (stageMaxH - stageH) * 0.5f;
+            L.previewStageRc = D2D1::RectF(stageX, stageY, stageX + stageW, stageY + stageH);
         } else {
+            // Pure Concept 1 Minimalist Single-Action Stage (Centered)
+            const float modeGroupL = contentL + (contentW - modeGroupW) * 0.5f;
+            const float modeT = heroT + 14.0f;
+            L.modeGroupRc = D2D1::RectF(modeGroupL, modeT, modeGroupL + modeGroupW, modeT + 30.0f);
+            L.modeGameRc = D2D1::RectF(modeGroupL + 3.0f, modeT + 3.0f, modeGroupL + 3.0f + modeSegW, modeT + 27.0f);
+            L.modeScreenRc = D2D1::RectF(L.modeGameRc.right, modeT + 3.0f, L.modeGameRc.right + modeSegW, modeT + 27.0f);
+            L.modeWindowRc = D2D1::RectF(L.modeScreenRc.right, modeT + 3.0f, L.modeScreenRc.right + modeSegW, modeT + 27.0f);
+
+            const float tgtW = std::min(306.0f, contentW - 80.0f);
+            const float tgtL = contentL + (contentW - (tgtW + 30.0f)) * 0.5f;
+            const float tgtT = L.modeGroupRc.bottom + 8.0f;
+            L.targetDropRc = D2D1::RectF(tgtL, tgtT, tgtL + tgtW, tgtT + 24.0f);
+            L.refreshTargetRc = D2D1::RectF(L.targetDropRc.right + 6.0f, tgtT, L.targetDropRc.right + 30.0f, tgtT + 24.0f);
+
             L.recRadius = (heroH < 282.0f) ? 42.0f : 47.0f;
             const float availBot = heroB - 50.0f;
             L.recCenter = D2D1::Point2F(contentL + contentW * 0.5f, (L.targetDropRc.bottom + 4.0f) + (availBot - (L.targetDropRc.bottom + 4.0f)) * 0.5f);
@@ -2350,7 +2372,7 @@ bool GetRectForHit(const UiState& st, HitId id, D2D1_RECT_F& outRc, float& outRa
         case HitId::ModeWindow: outRc = L.modeWindowRc; return true;
         case HitId::TargetDrop: outRc = L.targetDropRc; return true;
         case HitId::RefreshTargetBtn: outRc = L.refreshTargetRc; return true;
-        case HitId::RecordBtn: outRc = L.recordBtnRc; outRad = L.recRadius + 10.0f; return true;
+        case HitId::RecordBtn: outRc = L.recordBtnRc; outRad = (!st.engine.IsRecording() && st.settings.livePreview) ? 25.0f : (L.recRadius + 10.0f); return true;
         case HitId::PauseBtn: outRc = L.pauseBtnRc; outRad = 16.0f; return true;
         case HitId::QuickMicPill: outRc = L.quickMicRc; outRad = 9.0f; return true;
         case HitId::QuickGameAudioPill: outRc = L.quickGameAudioRc; outRad = 9.0f; return true;
@@ -2427,10 +2449,14 @@ HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClip
     if (PtInDipRect(x, y, L.navSettingsRc)) return HitId::NavSettings;
 
     if (st.activeTab == 0) {
-        const float dx = x - L.recCenter.x;
-        const float dy = y - L.recCenter.y;
-        const float hitR = L.recRadius + 10.0f;
-        if (dx * dx + dy * dy <= hitR * hitR) return HitId::RecordBtn;
+        if (!st.engine.IsRecording() && st.settings.livePreview && L.recDockRc.right > L.recDockRc.left) {
+            if (PtInDipRect(x, y, L.recDockRc)) return HitId::RecordBtn;
+        } else {
+            const float dx = x - L.recCenter.x;
+            const float dy = y - L.recCenter.y;
+            const float hitR = L.recRadius + 10.0f;
+            if (dx * dx + dy * dy <= hitR * hitR) return HitId::RecordBtn;
+        }
         if (st.engine.IsRecording() && PtInDipRect(x, y, L.pauseBtnRc)) return HitId::PauseBtn;
 
         if (PtInDipRect(x, y, L.modeGameRc)) return HitId::ModeGame;
@@ -2776,6 +2802,13 @@ void PaintMainWindowD2d(UiState& st) {
         const ULONGLONG nowMs = GetTickCount64();
         const float pulsePhase = static_cast<float>(nowMs % (rec ? 1300ULL : 2600ULL)) / (rec ? 1300.0f : 2600.0f);
         const float ripplePhase = static_cast<float>(nowMs % 1500ULL) / 1500.0f;
+        const bool previewDock = (!rec && st.settings.livePreview && L.recDockRc.right > L.recDockRc.left);
+        if (previewDock) {
+            const D2D1_COLOR_F dockFill = isPre(HitId::RecordBtn) ? theme::kSurfacePress
+                                        : (isHov(HitId::RecordBtn) ? theme::kSurfaceHover : theme::kSurface);
+            const D2D1_COLOR_F dockBorder = isHov(HitId::RecordBtn) ? theme::kAccentRed : theme::kCardBorder;
+            R.DrawCard(L.recDockRc, 25.0f, dockFill, dockBorder);
+        }
         R.PushClip(L.heroCardRc);
         R.DrawHeroRecordButton(L.recCenter, L.recRadius, rec, paused,
                                st.animRecHover, st.animRecPress, st.animRecMorph,
@@ -2801,12 +2834,11 @@ void PaintMainWindowD2d(UiState& st) {
             R.DrawLabel(st.telemetryText, L.heroSubRc, TextStyle::Caption, theme::kTextSec,
                         DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true, false, false);
         } else {
-            R.DrawLabel(st.settings.livePreview ? L"Click to Record" : L"Click to Record Screen & Game",
-                        L.heroTitleRc, TextStyle::BodyBold, theme::kText,
-                        DWRITE_TEXT_ALIGNMENT_CENTER);
+            const DWRITE_TEXT_ALIGNMENT titleAlign = previewDock ? DWRITE_TEXT_ALIGNMENT_LEADING : DWRITE_TEXT_ALIGNMENT_CENTER;
+            R.DrawLabel(previewDock ? L"Click to Record" : L"Click to Record Screen & Game",
+                        L.heroTitleRc, TextStyle::BodyBold, theme::kText, titleAlign);
             const std::wstring hkHint = L"or press " + FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord);
-            R.DrawLabel(hkHint, L.heroSubRc, TextStyle::Caption, theme::kTextMuted,
-                        DWRITE_TEXT_ALIGNMENT_CENTER);
+            R.DrawLabel(hkHint, L.heroSubRc, TextStyle::Caption, theme::kTextMuted, titleAlign);
         }
 
         auto drawQuickPill = [&](const D2D1_RECT_F& rc, HitId id, VectorIcon ico, const std::wstring& txt,
@@ -2882,7 +2914,7 @@ void PaintMainWindowD2d(UiState& st) {
 
                 const D2D1_RECT_F imgRc{cRc.left + 2.0f, cRc.top + 2.0f, cRc.right - 2.0f, cRc.bottom - 2.0f};
                 if (clip.thumbBmp) {
-                    R.DrawClipThumbnail(clip.thumbBmp.Get(), imgRc, 8.0f);
+                    R.DrawClipThumbnail(clip.thumbBmp.Get(), imgRc, 8.0f, true);
                 } else {
                     R.FillRoundRect(imgRc, 8.0f, theme::kWell);
                     const float cx = (imgRc.left + imgRc.right) * 0.5f;
@@ -3537,6 +3569,7 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
         case HitId::SetPreviewToggle:
             if (rec) return;
             st.settings.livePreview = !st.settings.livePreview;
+            st.animModeInit = false;
             SaveAppSettings(st.settings);
             StartUiAnimation(st);
             RestartLivePreviewIfEnabled(st);
@@ -3824,7 +3857,18 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
         case WM_NCCALCSIZE:
-            if (wParam == TRUE) return 0;
+            if (wParam == TRUE) {
+                if (IsZoomed(hwnd)) {
+                    auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
+                    HMONITOR hMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    MONITORINFO mi{};
+                    mi.cbSize = sizeof(mi);
+                    if (hMon && GetMonitorInfoW(hMon, &mi)) {
+                        params->rgrc[0] = mi.rcWork;
+                    }
+                }
+                return 0;
+            }
             break;
         case WM_NCPAINT:
             if (st && !st->usesDwmCorners) return 0;

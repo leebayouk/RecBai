@@ -589,7 +589,7 @@ Microsoft::WRL::ComPtr<ID2D1Bitmap1> D2dRenderer::CreateBitmapFromBgra(const uin
     return bmp;
 }
 
-void D2dRenderer::DrawClipThumbnail(ID2D1Bitmap1* bmp, const D2D1_RECT_F& destRect, float radius) {
+void D2dRenderer::DrawClipThumbnail(ID2D1Bitmap1* bmp, const D2D1_RECT_F& destRect, float radius, bool aspectFill) {
     if (!d2dCtx_ || !bmp) return;
     const D2D1_SIZE_F sz = bmp->GetSize();
     if (sz.width <= 0.0f || sz.height <= 0.0f) return;
@@ -598,7 +598,9 @@ void D2dRenderer::DrawClipThumbnail(ID2D1Bitmap1* bmp, const D2D1_RECT_F& destRe
     const float boxH = destRect.bottom - destRect.top;
     if (boxW <= 1.0f || boxH <= 1.0f) return;
 
-    const float scale = std::min(boxW / sz.width, boxH / sz.height);
+    const float scale = aspectFill
+                            ? std::max(boxW / sz.width, boxH / sz.height)
+                            : std::min(boxW / sz.width, boxH / sz.height);
     const float drawW = sz.width * scale;
     const float drawH = sz.height * scale;
     const float x = destRect.left + (boxW - drawW) * 0.5f;
@@ -1146,7 +1148,8 @@ void D2dRenderer::DrawHeroRecordButton(D2D1_POINT_2F center,
         }
     }
 
-    const float haloR = r + 8.5f + 1.5f * h;
+    const float haloPad = (baseRadius <= 26.0f) ? 4.5f : 8.5f;
+    const float haloR = r + haloPad + 1.5f * h;
     brush_->SetColor((recording && paused)
                          ? theme::Rgba(245, 166, 35, 0.12f + 0.08f * breathe + 0.08f * h)
                          : theme::Rgba(235, 55, 55, 0.12f + 0.07f * breathe + 0.09f * h));
@@ -1172,24 +1175,28 @@ void D2dRenderer::DrawHeroRecordButton(D2D1_POINT_2F center,
     brush_->SetColor(theme::Rgba(255, 255, 255, 0.22f + 0.14f * h));
     d2dCtx_->DrawEllipse(D2D1::Ellipse(center, r - 0.8f, r - 0.8f), brush_.Get(), 1.2f);
 
-    const float iconSize = 13.0f;
-    const float iconCx = center.x - 21.0f;
+    const bool compact = (baseRadius <= 26.0f);
+    const float iconSize = compact ? 10.0f : 12.5f;
+    const float iconCx = compact ? center.x : (center.x - (recording ? 22.0f : 18.0f));
     const float iconCy = center.y;
-    const float cornerRad = (iconSize * 0.5f) * (1.0f - rt) + 2.5f * rt;
+    const float cornerRad = (iconSize * 0.5f) * (1.0f - rt) + 2.2f * rt;
 
     if (rt < 0.5f) {
         brush_->SetColor(theme::Rgba(255, 255, 255, 0.34f * (1.0f - rt * 2.0f)));
-        d2dCtx_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(iconCx, iconCy), 9.0f, 9.0f), brush_.Get(), 1.6f);
+        const float ringR = compact ? 7.0f : 8.5f;
+        d2dCtx_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(iconCx, iconCy), ringR, ringR), brush_.Get(), 1.5f);
     }
     brush_->SetColor((recording && paused) ? theme::kDarkText : theme::kText);
     const float halfS = (iconSize * 0.5f) * (0.82f + 0.18f * rt);
     const D2D1_RECT_F glyphRc{iconCx - halfS, iconCy - halfS, iconCx + halfS, iconCy + halfS};
     d2dCtx_->FillRoundedRectangle(D2D1::RoundedRect(glyphRc, cornerRad, cornerRad), brush_.Get());
 
-    const D2D1_RECT_F lblRc{iconCx + 11.0f, center.y - 14.0f, center.x + r - 8.0f, center.y + 14.0f};
-    DrawLabel(recording ? L"STOP" : L"REC", lblRc, TextStyle::Title,
-              (recording && paused) ? theme::kDarkText : theme::kText,
-              DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false);
+    if (!compact) {
+        const D2D1_RECT_F lblRc{iconCx + 12.0f, center.y - 14.0f, center.x + r - 4.0f, center.y + 14.0f};
+        DrawLabel(recording ? L"STOP" : L"REC", lblRc, TextStyle::Title,
+                  (recording && paused) ? theme::kDarkText : theme::kText,
+                  DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false);
+    }
 }
 
 void D2dRenderer::DrawMiniBarMeter(const D2D1_RECT_F& rc, float level, const D2D1_COLOR_F& color) {

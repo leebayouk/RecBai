@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.5.2
+- **Unified Minimalist Live Preview (`src/app/win32_ui.cpp`, `src/ui/d2d_renderer.h/.cpp`):**
+  - Replaced the asymmetric split-view preview with a centered vertical layout inside the Hero Card: single-row Source + Target bar on top, exact 16:9 Live Preview frame centered with zero black pillarboxes, and a centered animated crimson REC action capsule directly underneath.
+  - Upgraded `Recent Captures` thumbnails to edge-to-edge center-crop fill (`aspectFill = true`) and mathematically centered the `REC`/`STOP` glyph inside the circular red button.
+- **Full 4-Corner Rounded Window Fix (`src/ui/ui_utils.h`, `src/app/win32_ui.cpp`):**
+  - Extended the DWM frame by 1px (`DwmExtendFrameIntoClientArea`) and cleared legacy GDI regions on Windows 11 so all 4 corners round smoothly around the DXGI flip-model swapchain.
+  - Fixed Windows 10 `CreateRoundRectRgn` to pass the full ellipse diameter (`2 * radius`) and added `IsZoomed` work-area clamping in `WM_NCCALCSIZE`.
+
 ## v2.5.1
 - **Screenshotable Main Window (`src/app/win32_ui.cpp`):** Kept the main RecBai window and owned dialogs on `WDA_NONE` across all capture modes so Windows screenshots (`Win+Shift+S`, `PrintScreen`) always capture the app cleanly, while keeping the click-through in-game `StatusOverlay` excluded from recordings.
 - **Fixed Live Preview + Red REC Button Glitch (`src/app/win32_ui.cpp`):** Isolated DXGI Live Preview onto its own dedicated `D3DContext` so `DxgiCapture`'s D3D11 cursor-compositing shaders never mutate `D2dRenderer`'s shared `ID3D11DeviceContext` state, clipped the hero glow to the Hero card, and switched active Live Preview to a clean non-overlapping split-view layout (preview stage on the left, animated crimson REC button on the right).

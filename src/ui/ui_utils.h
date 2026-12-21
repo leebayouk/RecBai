@@ -86,12 +86,18 @@ inline bool ApplyWindowRounding(HWND hwnd, int width, int height, UINT dpi = 96)
     constexpr DWORD kDwmwaBorderColor = 34;
     constexpr int kDwmwcpRound = 2;
     if (SUCCEEDED(DwmSetWindowAttribute(hwnd, kDwmwaWindowCornerPreference, &kDwmwcpRound, sizeof(kDwmwcpRound)))) {
+        // Clear any legacy GDI region and extend a 1px DWM frame so Windows 11 composites
+        // all 4 rounded corners + native drop shadow cleanly around DXGI flip-model surfaces.
+        SetWindowRgn(hwnd, nullptr, FALSE);
+        const MARGINS margins{1, 1, 1, 1};
+        DwmExtendFrameIntoClientArea(hwnd, &margins);
         const COLORREF borderCol = kColCardBorder;
         DwmSetWindowAttribute(hwnd, kDwmwaBorderColor, &borderCol, sizeof(borderCol));
         return true;
     }
-    const int rad = S(kWindowRadiusDip, dpi);
-    HRGN rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, rad, rad);
+    // Windows 10 fallback: CreateRoundRectRgn takes ellipse diameter (2 * radius).
+    const int diam = S(kWindowRadiusDip * 2, dpi);
+    HRGN rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, diam, diam);
     if (rgn) SetWindowRgn(hwnd, rgn, TRUE);
     return false;
 }
