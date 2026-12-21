@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.5.5
+- **Crisp Water-Drop Bubble Sound Engine (`src/ui/ui_utils.h`, `src/app/win32_ui.cpp`):**
+  - Replaced `BuildSineChimeWav` with a pre-cached, zero-allocation **Crisp Water-Drop Bubble** synthesizer (`UiSoundCue` + `BuildBubbleCueWav` + `GetCachedBubbleCueWav`) featuring raised-cosine attacks, curved liquid pitch glides (`440 -> 960 Hz` Start, `820 -> 400 Hz` Stop, plus tailored Pause/Resume/Mic/Trim cues), and click-free tails.
+  - Removed the artificial `Sleep(30)` delay before recording starts and updated Settings copy (`Audio Cue Sound`).
+- **Deep Performance, Window & Test Hardening (`src/app/win32_ui.cpp`, `src/ui/d2d_dropdown.cpp`, `src/ui/status_overlay.cpp`, `src/app/recorder_engine.cpp`, `tests/recbai_tests.cpp`):**
+  - Added `windowActive` tracking in `WM_ACTIVATE` so idle 60 FPS REC button breathing pauses automatically when unfocused behind a game (0% idle background GPU overhead) and resumes immediately on focus.
+  - Unified 4-corner DWM + Windows 10 full-diameter rounding across `D2dDropdown` (including right-click context menus, widened to 204 DIP min width) and `StatusOverlay`, reset audio peak atomics cleanly on `RecorderEngine::Start()`, and added Suite 10 unit tests.
+
 ## v2.5.4
 - **Recent Captures Left-Click Play & Right-Click Context Menu (`src/app/win32_ui.cpp`, `src/ui/ui_utils.h`, `src/ui/d2d_dropdown.cpp`):**
   - Left-clicking any `Recent Captures` card now immediately plays the video (even while recording), with a smooth translucent circular Play badge and subtle `1.055x` thumbnail zoom on hover.

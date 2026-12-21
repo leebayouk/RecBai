@@ -176,12 +176,15 @@ LRESULT CALLBACK D2dDropdown::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 constexpr DWORD kDwmwaBorderCol = 34;
                 constexpr int kRoundSmall = 3;
                 if (SUCCEEDED(DwmSetWindowAttribute(hwnd, kDwmwaCornerPref, &kRoundSmall, sizeof(kRoundSmall)))) {
-                    const COLORREF bc = RGB(52, 57, 68);
+                    SetWindowRgn(hwnd, nullptr, FALSE);
+                    const MARGINS margins{1, 1, 1, 1};
+                    DwmExtendFrameIntoClientArea(hwnd, &margins);
+                    const COLORREF bc = ui::kColCardBorder;
                     DwmSetWindowAttribute(hwnd, kDwmwaBorderCol, &bc, sizeof(bc));
                     self->usesDwmCorners_ = true;
                 } else {
-                    const int rad = DipToPx(10.0f, self->dpi_);
-                    HRGN rgn = CreateRoundRectRgn(0, 0, cs->cx + 1, cs->cy + 1, rad, rad);
+                    const int diam = DipToPx(16.0f, self->dpi_);
+                    HRGN rgn = CreateRoundRectRgn(0, 0, cs->cx + 1, cs->cy + 1, diam, diam);
                     if (rgn) SetWindowRgn(hwnd, rgn, TRUE);
                 }
             }
@@ -341,7 +344,7 @@ bool D2dDropdown::Open(HWND ownerHwnd,
     }
 
     const float anchorW = PxToDip(anchorScreenRect.right - anchorScreenRect.left, dpi_);
-    dipW_ = std::max(168.0f, anchorW);
+    dipW_ = std::max(204.0f, anchorW);
     dipH_ = kPadDip * 2.0f + static_cast<float>(visibleRows_) * kItemHeightDip;
 
     const int physW = DipToPx(dipW_, dpi_);

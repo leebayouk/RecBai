@@ -277,12 +277,81 @@ inline bool PickOutputFolderDialog(HWND owner, const std::wstring& initialDir, s
     return !outFolder.empty();
 }
 
-inline std::vector<uint8_t> BuildSineChimeWav(DWORD freqHz, DWORD durationMs) {
-    constexpr uint32_t kSampleRate = 44100;
-    const uint32_t numSamples = std::max<uint32_t>(1, (kSampleRate * durationMs) / 1000u);
-    const uint32_t dataBytes = numSamples * sizeof(int16_t);
-    const uint32_t riffSize = 36u + dataBytes;
+enum class UiSoundCue : uint8_t {
+    StartRec = 0,
+    StopRec,
+    Pause,
+    Resume,
+    MicMute,
+    MicUnmute,
+    TrimSaved,
+};
 
+struct BubbleNoteSpec {
+    double fStartHz = 440.0;
+    double fEndHz = 960.0;
+    double durationSec = 0.082;
+    double offsetSec = 0.0;
+    double amp = 1.0;
+    double attackSec = 0.0035;
+    double harm2 = 0.18;
+    double harm3 = 0.06;
+    double curve = 0.75;
+};
+
+// Synthesizes a smooth, crisp water-drop bubble WAV (16-bit mono 44.1 kHz PCM) with
+// raised-cosine attack, curved pitch glide, decaying upper harmonics, and click-free tail.
+inline std::vector<uint8_t> BuildBubbleCueWav(const std::vector<BubbleNoteSpec>& notes) {
+    constexpr uint32_t kSampleRate = 44100;
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kTwoPi = 6.28318530717958647692;
+
+    double totalSec = 0.05;
+    for (const auto& n : notes) {
+        totalSec = std::max(totalSec, n.offsetSec + n.durationSec);
+    }
+    const uint32_t totalSamples = std::max<uint32_t>(1, static_cast<uint32_t>(std::ceil(totalSec * kSampleRate)));
+    std::vector<double> mix(totalSamples, 0.0);
+
+    for (const auto& note : notes) {
+        const uint32_t startIdx = static_cast<uint32_t>(std::max(0.0, note.offsetSec) * kSampleRate);
+        const uint32_t noteSamples = std::max<uint32_t>(1, static_cast<uint32_t>(note.durationSec * kSampleRate));
+        double phase1 = 0.0;
+        double phase2 = 0.0;
+        double phase3 = 0.0;
+
+        for (uint32_t i = 0; i < noteSamples && (startIdx + i) < totalSamples; ++i) {
+            const double t = static_cast<double>(i) / static_cast<double>(kSampleRate);
+            const double u = t / note.durationSec;
+            const double glide = std::pow(u, note.curve);
+            const double freq = note.fStartHz + (note.fEndHz - note.fStartHz) * glide;
+
+            phase1 += kTwoPi * freq / static_cast<double>(kSampleRate);
+            phase2 += kTwoPi * (freq * 2.0) / static_cast<double>(kSampleRate);
+            phase3 += kTwoPi * (freq * 3.0) / static_cast<double>(kSampleRate);
+
+            const double envA = (t < note.attackSec && note.attackSec > 1e-6)
+                                    ? (0.5 - 0.5 * std::cos(kPi * (t / note.attackSec)))
+                                    : 1.0;
+            const double decayDen = std::max(1e-4, note.durationSec - note.attackSec);
+            const double envD = std::exp(-5.2 * std::max(0.0, (t - note.attackSec) / decayDen));
+            const double tailFade = (u < 0.85) ? 1.0 : (0.5 * (1.0 + std::cos(kPi * ((u - 0.85) / 0.15))));
+            const double env = envA * envD * tailFade;
+
+            const double hDecay = std::exp(-10.0 * u);
+            const double val = std::sin(phase1) +
+                               note.harm2 * hDecay * std::sin(phase2) +
+                               note.harm3 * hDecay * std::sin(phase3);
+            mix[startIdx + i] += val * env * note.amp;
+        }
+    }
+
+    double peak = 0.0;
+    for (double s : mix) peak = std::max(peak, std::fabs(s));
+    const double norm = (peak > 1e-6) ? (0.76 / peak) : 1.0;
+
+    const uint32_t dataBytes = totalSamples * sizeof(int16_t);
+    const uint32_t riffSize = 36u + dataBytes;
     std::vector<uint8_t> wav(44u + dataBytes, 0);
     auto writeU32 = [&](size_t off, uint32_t v) {
         wav[off] = static_cast<uint8_t>(v & 0xFFu);
@@ -309,44 +378,58 @@ inline std::vector<uint8_t> BuildSineChimeWav(DWORD freqHz, DWORD durationMs) {
     wav[36] = 'd'; wav[37] = 'a'; wav[38] = 't'; wav[39] = 'a';
     writeU32(40, dataBytes);
 
-    constexpr double kTwoPi = 6.28318530717958647692;
-    const uint32_t fadeSamples = std::min<uint32_t>(numSamples / 4u, 220u);
     auto* pcm = reinterpret_cast<int16_t*>(wav.data() + 44u);
-    for (uint32_t i = 0; i < numSamples; ++i) {
-        double env = 1.0;
-        if (fadeSamples > 0 && i < fadeSamples) {
-            env = static_cast<double>(i) / static_cast<double>(fadeSamples);
-        } else if (fadeSamples > 0 && i > numSamples - fadeSamples) {
-            env = static_cast<double>(numSamples - i) / static_cast<double>(fadeSamples);
-        }
-        const double sample = std::sin(kTwoPi * static_cast<double>(freqHz) * static_cast<double>(i) /
-                                       static_cast<double>(kSampleRate));
-        pcm[i] = static_cast<int16_t>(sample * env * 12000.0);
+    for (uint32_t i = 0; i < totalSamples; ++i) {
+        const double clamped = std::clamp(mix[i] * norm, -1.0, 1.0);
+        pcm[i] = static_cast<int16_t>(std::lround(clamped * 32767.0));
     }
     return wav;
 }
 
-inline void PlayCueBeepSync(bool enabled, DWORD freqHz, DWORD durationMs) {
-    if (!enabled) return;
-    const auto wav = BuildSineChimeWav(freqHz, durationMs);
-    PlaySoundW(reinterpret_cast<LPCWSTR>(wav.data()), nullptr, SND_MEMORY | SND_SYNC | SND_NODEFAULT);
-    Sleep(30);
+inline const std::vector<uint8_t>& GetCachedBubbleCueWav(UiSoundCue cue) {
+    // Pre-synthesized Option 1 Crisp Water-Drop Bubble cues (zero per-click allocation or trig math).
+    static const std::vector<uint8_t> kStartWav = BuildBubbleCueWav({
+        {440.0, 960.0, 0.082, 0.0, 1.0, 0.0035, 0.18, 0.06, 0.75}
+    });
+    static const std::vector<uint8_t> kStopWav = BuildBubbleCueWav({
+        {820.0, 400.0, 0.090, 0.0, 0.92, 0.0040, 0.12, 0.03, 0.85}
+    });
+    static const std::vector<uint8_t> kPauseWav = BuildBubbleCueWav({
+        {680.0, 480.0, 0.068, 0.0, 0.88, 0.0035, 0.12, 0.03, 0.85}
+    });
+    static const std::vector<uint8_t> kResumeWav = BuildBubbleCueWav({
+        {520.0, 820.0, 0.068, 0.0, 0.92, 0.0035, 0.16, 0.05, 0.75}
+    });
+    static const std::vector<uint8_t> kMicMuteWav = BuildBubbleCueWav({
+        {580.0, 390.0, 0.052, 0.0, 0.82, 0.0030, 0.10, 0.02, 0.85}
+    });
+    static const std::vector<uint8_t> kMicUnmuteWav = BuildBubbleCueWav({
+        {420.0, 720.0, 0.052, 0.0, 0.86, 0.0030, 0.14, 0.04, 0.75}
+    });
+    static const std::vector<uint8_t> kTrimSavedWav = BuildBubbleCueWav({
+        {500.0, 820.0, 0.066, 0.000, 0.86, 0.0035, 0.16, 0.04, 0.78},
+        {740.0, 1180.0, 0.084, 0.050, 0.96, 0.0035, 0.20, 0.06, 0.74}
+    });
+
+    switch (cue) {
+        case UiSoundCue::StartRec:  return kStartWav;
+        case UiSoundCue::StopRec:   return kStopWav;
+        case UiSoundCue::Pause:     return kPauseWav;
+        case UiSoundCue::Resume:    return kResumeWav;
+        case UiSoundCue::MicMute:   return kMicMuteWav;
+        case UiSoundCue::MicUnmute: return kMicUnmuteWav;
+        case UiSoundCue::TrimSaved: return kTrimSavedWav;
+    }
+    return kStartWav;
 }
 
-inline void PlayCueBeepAsync(bool enabled, DWORD freqHz, DWORD durationMs, bool doubleBeep = false, DWORD delayMs = 0) {
+inline void PlayUiSoundCue(bool enabled, UiSoundCue cue, bool sync = false) noexcept {
     if (!enabled) return;
-    std::thread([freqHz, durationMs, doubleBeep, delayMs]() {
-        if (delayMs > 0) Sleep(delayMs);
-        const auto wav1 = BuildSineChimeWav(freqHz, durationMs);
-        PlaySoundW(reinterpret_cast<LPCWSTR>(wav1.data()), nullptr, SND_MEMORY | SND_SYNC | SND_NODEFAULT);
-        if (doubleBeep) {
-            Sleep(35);
-            const auto wav2 = BuildSineChimeWav(freqHz + 240, durationMs);
-            PlaySoundW(reinterpret_cast<LPCWSTR>(wav2.data()), nullptr, SND_MEMORY | SND_SYNC | SND_NODEFAULT);
-        }
-    }).detach();
+    const auto& wav = GetCachedBubbleCueWav(cue);
+    if (wav.size() <= 44u) return;
+    const DWORD flags = SND_MEMORY | SND_NODEFAULT | (sync ? SND_SYNC : SND_ASYNC);
+    PlaySoundW(reinterpret_cast<LPCWSTR>(wav.data()), nullptr, flags);
 }
-
 
 inline bool CopyTextToClipboard(HWND hwnd, const std::wstring& text) noexcept {
     if (text.empty() || !OpenClipboard(hwnd)) return false;

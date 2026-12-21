@@ -44,6 +44,8 @@ bool RecorderEngine::Start(const RecorderConfig& config) {
     micGain_.store(std::clamp(config.micVolume, 0.0f, 1.5f), std::memory_order_relaxed);
     micMuted_.store(config.startMicMuted, std::memory_order_release);
     liveBitrateMbps_.store(0.0, std::memory_order_relaxed);
+    sysPeak_.store(0.0f, std::memory_order_relaxed);
+    micPeak_.store(0.0f, std::memory_order_relaxed);
 
     framesProcessed_.store(0, std::memory_order_relaxed);
     bytesWritten_.store(0, std::memory_order_relaxed);

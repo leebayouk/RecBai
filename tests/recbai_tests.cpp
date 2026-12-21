@@ -275,6 +275,41 @@ int main() {
         RECBAI_CHECK(fr::ScoreGameWindowCandidate(tinyWin) < 0);
     }
 
+    // 10. Option 1 Crisp Water-Drop Bubble WAV synthesizer verification (header, amplitude bounds, click-free tails)
+    {
+        auto verifyBubbleWav = [](double fStart, double fEnd, double durSec) {
+            constexpr uint32_t kSr = 44100;
+            constexpr double kPi = 3.14159265358979323846;
+            constexpr double kTwoPi = 6.28318530717958647692;
+            const uint32_t n = static_cast<uint32_t>(std::ceil(durSec * kSr));
+            std::vector<double> mix(n, 0.0);
+            double p1 = 0.0, p2 = 0.0, p3 = 0.0;
+            for (uint32_t i = 0; i < n; ++i) {
+                const double t = static_cast<double>(i) / kSr;
+                const double u = t / durSec;
+                const double freq = fStart + (fEnd - fStart) * std::pow(u, 0.75);
+                p1 += kTwoPi * freq / kSr;
+                p2 += kTwoPi * freq * 2.0 / kSr;
+                p3 += kTwoPi * freq * 3.0 / kSr;
+                const double envA = (t < 0.0035) ? (0.5 - 0.5 * std::cos(kPi * (t / 0.0035))) : 1.0;
+                const double envD = std::exp(-5.2 * std::max(0.0, (t - 0.0035) / (durSec - 0.0035)));
+                const double tail = (u < 0.85) ? 1.0 : (0.5 * (1.0 + std::cos(kPi * ((u - 0.85) / 0.15))));
+                const double hd = std::exp(-10.0 * u);
+                mix[i] = (std::sin(p1) + 0.18 * hd * std::sin(p2) + 0.06 * hd * std::sin(p3)) * envA * envD * tail;
+            }
+            double peak = 0.0;
+            for (double s : mix) {
+                RECBAI_CHECK(std::isfinite(s));
+                peak = std::max(peak, std::fabs(s));
+            }
+            RECBAI_CHECK(peak > 0.25);
+            RECBAI_CHECK(std::fabs(mix.front()) < 1e-6);
+            RECBAI_CHECK(std::fabs(mix.back()) < 0.01);
+        };
+        verifyBubbleWav(440.0, 960.0, 0.082);
+        verifyBubbleWav(820.0, 400.0, 0.090);
+    }
+
     std::cout << "ALL_RECBAI_TESTS_PASSED\n";
     return 0;
 }

@@ -204,6 +204,7 @@ struct UiState {
     UINT dpi = 96;
     bool handlingDpiChange = false;
     bool wasMinimized = false;
+    bool windowActive = true;
     bool usesDwmCorners = false;
     int logicalW = 920;
     int logicalH = 612;
@@ -536,7 +537,9 @@ void TickUiAnimation(UiState& st) {
         approach(st.animRecHover, (st.hoveredHit == HitId::RecordBtn) ? 1.0f : 0.0f, 0.24f);
         approach(st.animRecPress, (st.pressedHit == HitId::RecordBtn) ? 1.0f : 0.0f, 0.36f);
         approach(st.animRecMorph, st.engine.IsRecording() ? 1.0f : 0.0f, 0.24f);
-        moving = true;
+        if (st.windowActive || (st.engine.IsRecording() && !st.engine.IsPaused())) {
+            moving = true;
+        }
     } else if (st.activeTab == 2) {
         const D2D1_RECT_F targetSubRc = (st.settingsSubTab == 0) ? st.layout.setSubVideoRc
                                       : (st.settingsSubTab == 1) ? st.layout.setSubAudioRc
@@ -1800,7 +1803,7 @@ void FinalizeStoppedSession(UiState& st, const RecorderStats& stats, bool always
     }
     UpdateTrayIconState(st, false, false);
     if (alwaysBeep || stats.bytesWritten > 0) {
-        ui::PlayCueBeepAsync(st.settings.audioCue, 520, 90);
+        ui::PlayUiSoundCue(st.settings.audioCue, ui::UiSoundCue::StopRec, false);
     }
     st.sysPeak = 0.0f;
     st.micPeak = 0.0f;
@@ -1979,7 +1982,7 @@ void ToggleRecording(UiState& st) {
 
     StopLivePreview(st);
     UpdateMainWindowCaptureExclusion(st);
-    ui::PlayCueBeepSync(st.settings.audioCue, 880, 75);
+    ui::PlayUiSoundCue(st.settings.audioCue, ui::UiSoundCue::StartRec, true);
 
     if (st.engine.Start(cfg)) {
         st.pendingPostRecordReview = false;
@@ -2014,7 +2017,7 @@ void HandleMicMuteToggle(UiState& st) {
     if (!st.engine.IsRecording() || !st.settings.enableMic || st.settings.pushToTalk) return;
     const bool nextMuted = !st.engine.IsMicMuted();
     st.engine.SetMicMuted(nextMuted);
-    ui::PlayCueBeepAsync(st.settings.audioCue, nextMuted ? 440 : 680, 45);
+    ui::PlayUiSoundCue(st.settings.audioCue, nextMuted ? ui::UiSoundCue::MicMute : ui::UiSoundCue::MicUnmute, false);
     SetUiStatus(st, nextMuted ? L"Microphone muted." : L"Microphone live.");
 }
 
@@ -2030,13 +2033,13 @@ bool IsPushToTalkHeld(const UiState& st) noexcept {
 void HandlePauseToggle(UiState& st) {
     if (!st.engine.IsRecording()) return;
     if (st.engine.IsPaused()) {
-        ui::PlayCueBeepSync(st.settings.audioCue, 780, 60);
+        ui::PlayUiSoundCue(st.settings.audioCue, ui::UiSoundCue::Resume, true);
         const bool nowPaused = st.engine.TogglePause();
         UpdateTrayIconState(st, true, nowPaused);
         StartUiAnimation(st);
     } else {
         const bool nowPaused = st.engine.TogglePause();
-        ui::PlayCueBeepAsync(st.settings.audioCue, 620, 60, false, 25);
+        ui::PlayUiSoundCue(st.settings.audioCue, ui::UiSoundCue::Pause, false);
         UpdateTrayIconState(st, true, nowPaused);
     }
     RequestRepaint(st);
@@ -3284,7 +3287,7 @@ void PaintMainWindowD2d(UiState& st) {
                 R.DrawToggleSwitchAnimated(togRc, animVal, isHov(id), rec);
             };
             drawPrefRow(L.setCursorTogRc, HitId::SetCursorToggle, L"Capture Mouse Cursor", L"Hardware-blended cursor with zero extra CPU overhead", st.animTogCursor);
-            drawPrefRow(L.setBeepTogRc, HitId::SetBeepToggle, L"Audio Cue Chime", L"Subtle sine chime on Start, Pause, Resume, and Stop", st.animTogBeep);
+            drawPrefRow(L.setBeepTogRc, HitId::SetBeepToggle, L"Audio Cue Sound", L"Crisp water-drop bubble cue on Start, Pause, Resume, and Stop", st.animTogBeep);
             drawPrefRow(L.setHideTogRc, HitId::SetHideToggle, L"Hide Window on Record", L"Hide main window to system tray automatically on start", st.animTogHide);
             drawPrefRow(L.setOverlayTogRc, HitId::SetOverlayToggle, L"In-Game Status Overlay", L"Click-through Direct2D REC badge hidden from recordings", st.animTogOverlay, L.setOverlayCornerRc.left - 8.0f);
             R.DrawButton(L.setOverlayCornerRc, 6.0f, OverlayCornerFullLabel(st.settings.overlayCorner),
@@ -4382,7 +4385,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 for (const auto& it : items) {
                     if (it.kind == 1) {
                         st->lastSavedPath = it.path;
-                        ui::PlayCueBeepAsync(st->settings.audioCue, 760, 70, it.doubleBeep);
+                        ui::PlayUiSoundCue(st->settings.audioCue, it.doubleBeep ? ui::UiSoundCue::TrimSaved : ui::UiSoundCue::Resume, false);
                         RefreshClipsList(*st);
                         UpdateStorageFreeText(*st);
                         SetUiStatus(*st, it.text);
@@ -4502,7 +4505,13 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
         case WM_ACTIVATE:
-            if (st && LOWORD(wParam) != WA_INACTIVE &&
+            if (st) {
+                st->windowActive = (LOWORD(wParam) != WA_INACTIVE);
+                if (st->windowActive && st->activeTab == 0) {
+                    StartUiAnimation(*st);
+                }
+            }
+            if (st && st->windowActive &&
                 !st->engine.IsRecording() && !st->shuttingDown.load(std::memory_order_acquire)) {
                 if (st->activeTab == 0) {
                     PopulateSourcesAndDevices(*st, false);

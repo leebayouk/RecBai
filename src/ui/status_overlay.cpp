@@ -139,12 +139,15 @@ LRESULT CALLBACK StatusOverlay::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             constexpr int kRoundSmall = 3;
             bool dwmOk = false;
             if (SUCCEEDED(DwmSetWindowAttribute(hwnd, kDwmwaCorner, &kRoundSmall, sizeof(kRoundSmall)))) {
+                SetWindowRgn(hwnd, nullptr, FALSE);
+                const MARGINS margins{1, 1, 1, 1};
+                DwmExtendFrameIntoClientArea(hwnd, &margins);
                 const COLORREF bc = ui::kColCardBorder;
                 DwmSetWindowAttribute(hwnd, kDwmwaBorder, &bc, sizeof(bc));
                 dwmOk = true;
             } else {
-                const int rad = ui::S(10, dpi);
-                HRGN rgn = CreateRoundRectRgn(0, 0, cs->cx + 1, cs->cy + 1, rad, rad);
+                const int diam = ui::S(16, dpi);
+                HRGN rgn = CreateRoundRectRgn(0, 0, cs->cx + 1, cs->cy + 1, diam, diam);
                 if (rgn) SetWindowRgn(hwnd, rgn, TRUE);
             }
             if (self) self->usesDwmCorners_ = dwmOk;
@@ -163,8 +166,8 @@ LRESULT CALLBACK StatusOverlay::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                         self->rt_->Resize(D2D1::SizeU(static_cast<UINT32>(cw), static_cast<UINT32>(ch)));
                     }
                     if (!self->usesDwmCorners_) {
-                        const int rad = ui::S(10, self->dpi_);
-                        HRGN rgn = CreateRoundRectRgn(0, 0, cw + 1, ch + 1, rad, rad);
+                        const int diam = ui::S(16, self->dpi_);
+                        HRGN rgn = CreateRoundRectRgn(0, 0, cw + 1, ch + 1, diam, diam);
                         if (rgn) SetWindowRgn(hwnd, rgn, TRUE);
                     }
                 }

@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.5.4"
+#define RECBAI_VERSION "2.5.5"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.5.4 (Latest)\n"
+    L"v2.5.5 (Latest)\n"
+    L"\u2022 Crisp Water-Drop Bubble Sound Effects & Deep App Optimization: replaced the sine beep with pre-cached Option 1 water-drop bubble cues (zero per-click heap allocation or trig math) across Start, Stop, Pause, Resume, Mic Mute/Unmute, and Trim Save; auto-paused idle 60 FPS UI animations when RecBai is unfocused so background GPU overhead drops to 0% while gaming; fixed 4-corner rounding on dropdowns, context menus, and the status overlay; widened context menus to 204 DIP so every label reads cleanly; and added Suite 10 unit tests.\n\n"
+    L"v2.5.4\n"
     L"\u2022 Interactive Recent Captures & 60 FPS Smooth Animations: left-click any Recent Capture card to play immediately (with smooth hover thumbnail zoom and circular Play overlay), right-click any Recent Capture or Library clip for a dark Direct2D context menu (Play Video, Trim & Rename, Copy Video File for instant Discord/Explorer paste, Copy File Path, Show in Explorer, Delete Clip), and added smooth 60 FPS per-control hover fades and tactile click-press animations across every button, pill, and card.\n\n"
     L"v2.5.3\n"
     L"\u2022 Side-by-Side Minimal Studio Preview: large exact 16:9 Live Preview stage on the left paired with a unified right control column (Active Game / Entire Screen / Custom Window switcher, detected target + refresh row, and large animated crimson REC button with stacked dot + REC label), dashed empty slots in Recent Captures, and resize-safe pill animations.\n\n"
