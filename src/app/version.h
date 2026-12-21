@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.4.2"
+#define RECBAI_VERSION "2.5.0"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,10 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.4.2 (Latest)\n"
+    L"v2.5.0 (Latest)\n"
+    L"\u2022 Minimalist Single-Action Studio Redesign: spacious dark canvas with centered Record | Library | Settings pill navigation, Active Game / Entire Screen / Custom Window mode switcher, centerpiece animated crimson REC button (60 FPS radial breathing aura, tactile hover/press spring, dot-to-square morph, and dual expanding radar ripples while recording), 4 flat quick-toggle pills (Mic, Game Audio, Live Preview, Quality), Recent Captures thumbnail shelf on the Record screen, and organized 3-sub-tab Settings (Video & Output, Audio Mixer, General).\n"
+    L"\u2022 Bug Fixes & Hardening: added WM_DPICHANGED support to Trim Studio, reset live bitrate telemetry cleanly on Stop, preserved previous Game Audio preset when toggling mute, and refreshed Recent Captures immediately at startup and after recording/trimming.\n\n"
+    L"v2.4.2\n"
     L"\u2022 Release-Ready Polish & Deep Fixes: bundled RecBai.manifest, RecBai.rc, and uncompressed 32-bit DIB RecBai.ico (zero RC2176 errors), added system tray right-click menu, High-DPI Trim Studio preview scaling with live I/O loop syncing, 1:1 ClipAudioPlayer fast path, per-stream LosslessTrimVideo rescale caching, Release-enforced unit tests (zero C4189 warnings), and full dead-code/theme cleanup.\n\n"
     L"v2.4.1\n"
     L"\u2022 Deep Engine & UI Optimization: eliminated 10 Hz Status Overlay backbuffer reallocations during gameplay, zero-allocation Direct2D layout passes, 1-frame DXGI UI latency, denormal-free Clean Mic DSP with 1:1 48 kHz fast path, instant audio pause gating with mic ring flush, full-length Trim Studio waveforms for long recordings, CQP-aware AMF VBAQ tuning, and unified charcoal + amber theme polish.\n\n"

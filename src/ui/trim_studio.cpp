@@ -779,6 +779,31 @@ LRESULT CALLBACK TrimStudio::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             }
             return 0;
         }
+        case WM_DPICHANGED: {
+            if (self) {
+                const UINT newDpi = HIWORD(wParam);
+                const auto* suggested = reinterpret_cast<const RECT*>(lParam);
+                if (newDpi > 0) self->dpi_ = newDpi;
+                {
+                    std::lock_guard<std::mutex> lock(self->previewMutex_);
+                    self->previewMaxW_ = std::clamp(ui::DipToPx(540.0f, self->dpi_), 540, 1080);
+                    self->previewMaxH_ = std::clamp(ui::DipToPx(270.0f, self->dpi_), 270, 560);
+                }
+                const int pw = ui::DipToPx(self->dipW_, self->dpi_);
+                const int ph = ui::DipToPx(self->dipH_, self->dpi_);
+                const int x = suggested ? suggested->left : 0;
+                const int y = suggested ? suggested->top : 0;
+                SetWindowPos(hwnd, nullptr, x, y, pw, ph, (suggested ? 0u : SWP_NOMOVE) | SWP_NOZORDER | SWP_NOACTIVATE);
+                self->usesDwmCorners_ = ui::ApplyWindowRounding(hwnd, pw, ph, self->dpi_);
+                if (self->rt_) {
+                    self->rt_->SetDpi(static_cast<float>(self->dpi_), static_cast<float>(self->dpi_));
+                    self->rt_->Resize(D2D1::SizeU(static_cast<UINT32>(std::max(1, pw)), static_cast<UINT32>(std::max(1, ph))));
+                }
+                self->ComputeLayout();
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
         case WM_NCHITTEST: {
             POINT pt{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
             ScreenToClient(hwnd, &pt);

@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.5.0
+- **Minimalist Single-Action Studio UI (`src/app/win32_ui.cpp`, `src/ui/d2d_renderer.h/.cpp`):**
+  - Rebuilt the Record workspace around a spacious dark canvas (`#0E0F12` / `#16181C`) with centered `Record | Library | Settings` navigation, a right-aligned live status pill, an `Active Game | Entire Screen | Custom Window` mode switcher, 4 flat quick-toggle pills (`Mic`, `Game Audio`, `Preview`, `Quality`), and a 3-card `Recent Captures` shelf with instant Trim Studio access.
+  - Added a GPU-rendered centerpiece animated crimson REC button (`DrawHeroRecordButton`) featuring a 60 FPS radial-gradient breathing aura, translucent double-ring halo, hover/press spring scaling, smooth white-dot-to-stop-square morphing, and dual staggered expanding radar ripples while actively recording.
+  - Reorganized Settings into 3 clean sub-tabs (`Video & Output`, `Audio Mixer`, `General`) so every encoder, audio DSP, multi-track, hotkey, and overlay preference has ample breathing room at 840x584+.
+- **Bug Fixes & Polish (`src/app/recorder_engine.cpp`, `src/ui/trim_studio.cpp`, `src/app/win32_ui.cpp`):**
+  - Added `WM_DPICHANGED` handling to `TrimStudio` so dragging across mixed-DPI monitors rescales the window, Direct2D target, and decoded preview resolution cleanly.
+  - Reset `liveBitrateMbps_` in `RecorderEngine::Stop()` to prevent stale Mbps telemetry on subsequent sessions.
+  - Preserved the user's prior Game Audio quality preset (`lastAudioPreset`) when toggling the quick Game Audio pill, and populated `Recent Captures` immediately at startup and on every save/delete/restore.
+
 ## v2.4.2
 - **Build, Icon & Release Hardening (`src/app/RecBai.manifest`, `src/app/RecBai.rc`, `src/app/RecBai.ico`, `tests/recbai_tests.cpp`):**
   - Bundled `RecBai.manifest` (PerMonitorV2 + Common Controls v6), `RecBai.rc`, and a multi-size uncompressed 32-bit BGRA DIB `RecBai.ico` (16/32/48/64 px) so MSVC `rc.exe` builds cleanly with zero `RC2176` errors.

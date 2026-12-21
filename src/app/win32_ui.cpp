@@ -71,22 +71,27 @@ enum class HitId {
     None = 0,
     Logo, VerBadge, GpuPill, UpdateBtn, MinBtn, CloseBtn,
     NavRecord, NavClips, NavSettings,
-    ModeScreen, ModeGame, ModeWindow, TargetDrop, RefreshTargetBtn,
-    PreviewToggle, EnablePreviewBtn,
-    RecordBtn, PauseBtn, TrimBtn, OpenDirBtn, SavePathPill,
+    // Record Tab (Concept 1: Minimalist Single-Action Studio)
+    ModeGame, ModeScreen, ModeWindow, TargetDrop, RefreshTargetBtn,
+    RecordBtn, PauseBtn,
+    QuickMicPill, QuickGameAudioPill, QuickPreviewPill, QuickQualityPill,
+    RecentShowAllBtn, RecentCard0, RecentCard1, RecentCard2,
+    // Settings Sub-Tabs
+    SetSubVideo, SetSubAudio, SetSubGeneral,
+    // Settings -> Video & Output
     CodecHevc, CodecH264, CodecAv1,
     SizeDrop, FormatMp4, FormatMkv,
     Fps0, Fps1, Fps2, Fps3, Fps4, Fps5, Fps6, Fps7,
-    QualPresetDrop, QualSlider,
+    QualPresetDrop, QualSlider, AutoStopDrop,
+    // Settings -> Audio Mixer
     AudioQualDrop, SysDevDrop, SysVolSlider,
     MicToggle, CleanMicModeBtn, MicBoostBtn, MicDevDrop, MicVolSlider,
-    AutoStopDrop, CursorToggle, OverlayToggle, OverlayCornerBtn, PostPopupToggle,
-    // Settings tab
+    SetSepTracksToggle, SetPttToggle,
+    // Settings -> General & Hotkeys
     SetHkRecBtn, SetHkPauseBtn, SetHkMicBtn, SetBrowseBtn, SetOpenDirBtn,
     SetCursorToggle, SetBeepToggle, SetHideToggle, SetOverlayToggle, SetOverlayCornerBtn, SetPostPopupToggle, SetPreviewToggle,
-    SetSepTracksToggle, SetPttToggle,
     SetCheckUpdateBtn, SetWhatsNewBtn, SetAboutBtn,
-    // Clips tab
+    // Library (Clips) Tab
     ClipsSearchBox, ClipsSortBtn, ClipsSelectAllBtn, ClipsBulkDeleteBtn, ClipsRefreshBtn, ClipsOpenDirBtn,
 };
 
@@ -130,29 +135,37 @@ struct ClipRowHit {
 };
 
 struct UiLayout {
-    D2D1_RECT_F logoRc{}, verRc{}, transportPillRc{}, timerRc{}, recordBtnRc{}, pauseBtnRc{};
-    D2D1_RECT_F gpuPillRc{}, progressBarRc{}, updateBtnRc{}, minBtnRc{}, closeBtnRc{};
-    D2D1_RECT_F tabGroupRc{}, navRecordRc{}, navClipsRc{}, navSettingsRc{}, storageRc{}, trimBtnRc{}, openDirBtnRc{};
+    // Top Header & Sub-Navigation
+    D2D1_RECT_F logoRc{}, verRc{}, gpuPillRc{}, progressBarRc{}, updateBtnRc{}, minBtnRc{}, closeBtnRc{};
+    D2D1_RECT_F tabGroupRc{}, navRecordRc{}, navClipsRc{}, navSettingsRc{}, statusPillRc{};
     D2D1_RECT_F footerRc{}, statusTextRc{}, footerRightRc{};
 
-    // Record tab: Main left column
-    D2D1_RECT_F sourceCardRc{}, modeScreenRc{}, modeGameRc{}, modeWindowRc{}, targetDropRc{}, refreshTargetRc{};
-    D2D1_RECT_F previewCardRc{}, previewToggleRc{}, previewStageRc{}, enablePreviewBtnRc{};
-    D2D1_RECT_F audioCardRc{}, gamePanelRc{}, micPanelRc{};
-    D2D1_RECT_F audioQualDropRc{}, sysDevDropRc{}, sysVolSliderRc{}, sysVolValRc{}, sysVuRc{};
-    D2D1_RECT_F micToggleRc{}, cleanMicModeRc{}, micBoostRc{}, micDevDropRc{}, micVolSliderRc{}, micVolValRc{}, micVuRc{};
+    // Record Tab (Concept 1: Minimalist Single-Action Studio)
+    D2D1_RECT_F heroCardRc{}, modeGroupRc{}, modeGameRc{}, modeScreenRc{}, modeWindowRc{};
+    D2D1_RECT_F targetDropRc{}, refreshTargetRc{};
+    D2D1_POINT_2F recCenter{};
+    float recRadius = 46.0f;
+    D2D1_RECT_F recordBtnRc{}, pauseBtnRc{}, heroTitleRc{}, heroSubRc{};
+    D2D1_RECT_F quickMicRc{}, quickGameAudioRc{}, quickPreviewRc{}, quickQualityRc{};
+    D2D1_RECT_F recentHeaderRc{}, recentShowAllRc{}, recentCardRc[3]{};
 
-    // Record tab: Right column
+    // Settings Tab (3 Clean Sub-Tabs: Video & Output | Audio | General)
+    D2D1_RECT_F setSubGroupRc{}, setSubVideoRc{}, setSubAudioRc{}, setSubGeneralRc{}, storageRc{};
+    // Video sub-tab
     D2D1_RECT_F videoCardRc{}, codecRc[3]{}, sizeDropRc{}, formatMp4Rc{}, formatMkvRc{};
     D2D1_RECT_F fpsRc[8]{}, qualPresetDropRc{}, qualSliderRc{}, qualReadoutRc{};
-    D2D1_RECT_F autoCardRc{}, autoStopDropRc{}, cursorToggleRc{}, overlayToggleRc{}, overlayCornerRc{}, postPopupToggleRc{}, savePathPillRc{};
-
-    // Settings tab
+    D2D1_RECT_F autoCardRc{}, autoStopDropRc{};
+    // Audio sub-tab
+    D2D1_RECT_F gamePanelRc{}, micPanelRc{}, audioOptsCardRc{};
+    D2D1_RECT_F audioQualDropRc{}, sysDevDropRc{}, sysVolSliderRc{}, sysVolValRc{}, sysVuRc{};
+    D2D1_RECT_F micToggleRc{}, cleanMicModeRc{}, micBoostRc{}, micDevDropRc{}, micVolSliderRc{}, micVolValRc{}, micVuRc{};
+    D2D1_RECT_F setSepTracksTogRc{}, setPttTogRc{};
+    // General sub-tab
     D2D1_RECT_F setHotkeysCardRc{}, setHkRecRc{}, setHkPauseRc{}, setHkMicRc{}, setSavePathRc{}, setBrowseRc{}, setOpenDirRc{};
-    D2D1_RECT_F setPrefsCardRc{}, setCursorTogRc{}, setBeepTogRc{}, setHideTogRc{}, setOverlayTogRc{}, setOverlayCornerRc{}, setPostPopupTogRc{}, setPreviewTogRc{}, setSepTracksTogRc{}, setPttTogRc{};
+    D2D1_RECT_F setPrefsCardRc{}, setCursorTogRc{}, setBeepTogRc{}, setHideTogRc{}, setOverlayTogRc{}, setOverlayCornerRc{}, setPostPopupTogRc{}, setPreviewTogRc{};
     D2D1_RECT_F setAboutCardRc{}, setCheckUpdRc{}, setWhatsNewRc{}, setAboutRc{};
 
-    // Clips tab
+    // Library (Clips) Tab
     D2D1_RECT_F clipsCardRc{}, clipsSearchRc{}, clipsSortRc{}, clipsSelectAllRc{}, clipsBulkDelRc{}, clipsRefreshRc{}, clipsOpenDirRc{}, clipsListRc{};
     int clipsVisibleRows = 1;
     std::vector<int> filteredClipIndices;
@@ -195,7 +208,9 @@ struct UiState {
     int logicalW = 920;
     int logicalH = 612;
 
-    int activeTab = 0;  // 0=Record, 1=Clips, 2=Settings
+    int activeTab = 0;  // 0=Record, 1=Library, 2=Settings
+    int settingsSubTab = 0;  // 0=Video, 1=Audio, 2=General
+    int lastAudioPreset = 2; // Remembers non-zero preset when toggling Game Audio pill
     HitId hoveredHit = HitId::None;
     HitId pressedHit = HitId::None;
     HitId focusedHit = HitId::None;
@@ -248,7 +263,15 @@ struct UiState {
     float sysPeakHold = 0.0f;
     float micPeakHold = 0.0f;
     bool animTimerActive = false;
-    float animNavX = 17.0f;
+    float animNavX = 0.0f;
+    bool animNavInit = false;
+    float animModeX = 0.0f;
+    bool animModeInit = false;
+    float animSetSubX = 0.0f;
+    bool animSetSubInit = false;
+    float animRecHover = 0.0f;
+    float animRecPress = 0.0f;
+    float animRecMorph = 0.0f;
     float animTogPreview = 0.0f;
     float animTogMic = 0.0f;
     float animTogCursor = 1.0f;
@@ -450,7 +473,12 @@ void StopUiAnimation(UiState& st) {
 }
 
 void SyncAnimationTargetsImmediate(UiState& st) {
-    st.animNavX = 17.0f + static_cast<float>(st.activeTab) * 88.0f;
+    st.animNavInit = false;
+    st.animModeInit = false;
+    st.animSetSubInit = false;
+    st.animRecHover = 0.0f;
+    st.animRecPress = 0.0f;
+    st.animRecMorph = st.engine.IsRecording() ? 1.0f : 0.0f;
     st.animTogPreview = st.settings.livePreview ? 1.0f : 0.0f;
     st.animTogMic = st.settings.enableMic ? 1.0f : 0.0f;
     st.animTogCursor = st.settings.captureCursor ? 1.0f : 0.0f;
@@ -479,8 +507,43 @@ void TickUiAnimation(UiState& st) {
         }
     };
 
-    const float targetNavX = 17.0f + static_cast<float>(st.activeTab) * 88.0f;
-    approach(st.animNavX, targetNavX, 0.28f);
+    const D2D1_RECT_F targetTabRc = (st.activeTab == 0) ? st.layout.navRecordRc
+                                  : (st.activeTab == 1) ? st.layout.navClipsRc
+                                                        : st.layout.navSettingsRc;
+    if (!st.animNavInit && targetTabRc.right > targetTabRc.left) {
+        st.animNavX = targetTabRc.left;
+        st.animNavInit = true;
+    } else if (st.animNavInit) {
+        approach(st.animNavX, targetTabRc.left, 0.28f);
+    }
+
+    if (st.activeTab == 0) {
+        const D2D1_RECT_F targetModeRc = (st.settings.captureMode == 1) ? st.layout.modeGameRc
+                                       : (st.settings.captureMode == 0) ? st.layout.modeScreenRc
+                                                                        : st.layout.modeWindowRc;
+        if (!st.animModeInit && targetModeRc.right > targetModeRc.left) {
+            st.animModeX = targetModeRc.left;
+            st.animModeInit = true;
+        } else if (st.animModeInit) {
+            approach(st.animModeX, targetModeRc.left, 0.30f);
+        }
+        approach(st.animRecHover, (st.hoveredHit == HitId::RecordBtn) ? 1.0f : 0.0f, 0.24f);
+        approach(st.animRecPress, (st.pressedHit == HitId::RecordBtn) ? 1.0f : 0.0f, 0.36f);
+        approach(st.animRecMorph, st.engine.IsRecording() ? 1.0f : 0.0f, 0.24f);
+        // Keep the hero red REC button's ambient crimson aura breathing smoothly on the Record tab
+        moving = true;
+    } else if (st.activeTab == 2) {
+        const D2D1_RECT_F targetSubRc = (st.settingsSubTab == 0) ? st.layout.setSubVideoRc
+                                      : (st.settingsSubTab == 1) ? st.layout.setSubAudioRc
+                                                                 : st.layout.setSubGeneralRc;
+        if (!st.animSetSubInit && targetSubRc.right > targetSubRc.left) {
+            st.animSetSubX = targetSubRc.left;
+            st.animSetSubInit = true;
+        } else if (st.animSetSubInit) {
+            approach(st.animSetSubX, targetSubRc.left, 0.30f);
+        }
+    }
+
     approach(st.animTogPreview, st.settings.livePreview ? 1.0f : 0.0f, 0.28f);
     approach(st.animTogMic, st.settings.enableMic ? 1.0f : 0.0f, 0.28f);
     approach(st.animTogCursor, st.settings.captureCursor ? 1.0f : 0.0f, 0.28f);
@@ -850,7 +913,7 @@ void DrainClipThumbResults(UiState& st) {
     }
     if (changed) {
         if (st.settings.clipsSortMode == 2) SortClipsList(st);
-        if (st.activeTab == 1) RequestRepaint(st);
+        if (st.activeTab == 0 || st.activeTab == 1) RequestRepaint(st);
     }
 }
 
@@ -1719,7 +1782,7 @@ void FinalizeStoppedSession(UiState& st, const RecorderStats& stats, bool always
         st.autoMinimizedForRec = false;
         ShowWindow(st.hwnd, SW_RESTORE);
     }
-    if (st.activeTab == 1) RefreshClipsList(st);
+    RefreshClipsList(st);
     RestartLivePreviewIfEnabled(st);
     if (stats.bytesWritten > 0) QueueOrShowPostRecordReview(st);
     ApplyPendingUpdateIfAny(st);
@@ -1948,7 +2011,7 @@ void PickSaveFolder(UiState& st) {
             chosenDir, L"RecBai", st.settings.outputFormat, CodecIndexToEnum(st.settings.codec));
         SaveAppSettings(st.settings);
         UpdateStorageFreeText(st);
-        if (st.activeTab == 1) RefreshClipsList(st);
+        RefreshClipsList(st);
         SetUiStatus(st, L"Save folder set to " + chosenDir);
     }
 }
@@ -1968,174 +2031,120 @@ void ComputeLayout(UiState& st) {
 
     const float W = std::max(kMinDipWidth, st.renderer.DipWidth());
     const float H = std::max(kMinDipHeight, st.renderer.DipHeight());
-    const float tabBarT = 62.0f;
-    const float tabBarH = 34.0f;
-    const float footerH = 26.0f;
+    const float hdrH = 50.0f;
+    const float navT = 58.0f;
+    const float navH = 32.0f;
+    const float footerH = 22.0f;
+    const float pad = 20.0f;
 
-    // 1. Top Transport Header Bar (Preview 3 Style, guaranteed zero overlap at 840+ DIP)
-    L.logoRc = D2D1::RectF(14.0f, 13.0f, 114.0f, 41.0f);
-    L.verRc = D2D1::RectF(118.0f, 16.0f, 170.0f, 38.0f);
+    // 1. Minimal Top Header Bar (Logo + Version on Left | GPU + Update + Window Controls on Right)
+    L.logoRc = D2D1::RectF(pad, 11.0f, pad + 108.0f, 39.0f);
+    L.verRc = D2D1::RectF(L.logoRc.right + 4.0f, 15.0f, L.logoRc.right + 56.0f, 35.0f);
 
-    L.closeBtnRc = D2D1::RectF(W - 40.0f, 14.0f, W - 12.0f, 40.0f);
-    L.minBtnRc = D2D1::RectF(W - 72.0f, 14.0f, W - 44.0f, 40.0f);
-    L.updateBtnRc = D2D1::RectF(W - 138.0f, 14.0f, W - 78.0f, 40.0f);
+    L.closeBtnRc = D2D1::RectF(W - pad - 28.0f, 12.0f, W - pad, 38.0f);
+    L.minBtnRc = D2D1::RectF(L.closeBtnRc.left - 34.0f, 12.0f, L.closeBtnRc.left - 6.0f, 38.0f);
+    L.updateBtnRc = D2D1::RectF(L.minBtnRc.left - 66.0f, 12.0f, L.minBtnRc.left - 8.0f, 38.0f);
 
     float gpuRight = L.updateBtnRc.left - 8.0f;
     if (st.updateProgress >= 0) {
-        L.progressBarRc = D2D1::RectF(L.updateBtnRc.left - 62.0f, 22.0f, L.updateBtnRc.left - 8.0f, 32.0f);
+        L.progressBarRc = D2D1::RectF(L.updateBtnRc.left - 64.0f, 20.0f, L.updateBtnRc.left - 8.0f, 30.0f);
         gpuRight = L.progressBarRc.left - 8.0f;
     }
+    const float gpuW = std::clamp(W * 0.24f, 150.0f, 224.0f);
+    L.gpuPillRc = D2D1::RectF(gpuRight - gpuW, 13.0f, gpuRight, 37.0f);
 
-    // Centered Transport Capsule (Timer + REC/Stop + Pause) always accessible across tabs
-    const float minTransL = L.verRc.right + 12.0f;
-    const float minGpuW = 128.0f;
-    const float transW = std::clamp(W * 0.30f, 244.0f, 290.0f);
-    const float maxTransL = std::max(minTransL, gpuRight - minGpuW - 10.0f - transW);
-    const float transL = std::clamp((W - transW) * 0.5f - 28.0f, minTransL, maxTransL);
-    L.transportPillRc = D2D1::RectF(transL, 10.0f, transL + transW, 44.0f);
-    L.timerRc = D2D1::RectF(L.transportPillRc.left + 12.0f, 12.0f, L.transportPillRc.left + 112.0f, 42.0f);
-    L.pauseBtnRc = D2D1::RectF(L.transportPillRc.right - 54.0f, 14.0f, L.transportPillRc.right - 6.0f, 40.0f);
-    L.recordBtnRc = D2D1::RectF(L.timerRc.right + 8.0f, 14.0f, L.pauseBtnRc.left - 6.0f, 40.0f);
+    // 2. Centered Segmented Navigation Pill (Record | Library | Settings) + Right Status Pill
+    const float tabW = 86.0f;
+    const float tabGroupW = tabW * 3.0f + 6.0f;
+    const float tabGroupL = std::max(pad, (W - tabGroupW) * 0.5f);
+    L.tabGroupRc = D2D1::RectF(tabGroupL, navT, tabGroupL + tabGroupW, navT + navH);
+    L.navRecordRc = D2D1::RectF(tabGroupL + 3.0f, navT + 3.0f, tabGroupL + 3.0f + tabW, navT + navH - 3.0f);
+    L.navClipsRc = D2D1::RectF(L.navRecordRc.right, navT + 3.0f, L.navRecordRc.right + tabW, navT + navH - 3.0f);
+    L.navSettingsRc = D2D1::RectF(L.navClipsRc.right, navT + 3.0f, L.navClipsRc.right + tabW, navT + navH - 3.0f);
 
-    const float gpuAvail = std::max(minGpuW, gpuRight - (L.transportPillRc.right + 10.0f));
-    const float gpuW = std::min(216.0f, gpuAvail);
-    L.gpuPillRc = D2D1::RectF(gpuRight - gpuW, 14.0f, gpuRight, 40.0f);
+    const float statusMaxW = std::max(150.0f, (W - pad) - (L.tabGroupRc.right + 12.0f));
+    const float statusW = std::min(248.0f, statusMaxW);
+    L.statusPillRc = D2D1::RectF(W - pad - statusW, navT + 2.0f, W - pad, navT + navH - 2.0f);
 
-    // 2. Segmented Tab Bar & Quick Actions (Replaces bulky left sidebar)
-    L.tabGroupRc = D2D1::RectF(14.0f, tabBarT, 14.0f + 270.0f, tabBarT + tabBarH);
-    L.navRecordRc = D2D1::RectF(17.0f, tabBarT + 3.0f, 17.0f + 88.0f, tabBarT + tabBarH - 3.0f);
-    L.navClipsRc = D2D1::RectF(17.0f + 88.0f, tabBarT + 3.0f, 17.0f + 176.0f, tabBarT + tabBarH - 3.0f);
-    L.navSettingsRc = D2D1::RectF(17.0f + 176.0f, tabBarT + 3.0f, 17.0f + 264.0f, tabBarT + tabBarH - 3.0f);
-
-    L.trimBtnRc = D2D1::RectF(W - 122.0f, tabBarT + 2.0f, W - 14.0f, tabBarT + tabBarH - 2.0f);
-    L.openDirBtnRc = D2D1::RectF(L.trimBtnRc.left - 86.0f, tabBarT + 2.0f, L.trimBtnRc.left - 8.0f, tabBarT + tabBarH - 2.0f);
-    L.storageRc = D2D1::RectF(L.tabGroupRc.right + 12.0f, tabBarT, L.openDirBtnRc.left - 12.0f, tabBarT + tabBarH);
-
-    // 3. Footer Ribbon
+    // 3. Subtle Footer Strip
     L.footerRc = D2D1::RectF(0.0f, H - footerH, W, H);
-    L.statusTextRc = D2D1::RectF(14.0f, H - footerH, W - 320.0f, H);
-    L.footerRightRc = D2D1::RectF(W - 316.0f, H - footerH, W - 14.0f, H);
+    L.statusTextRc = D2D1::RectF(pad, H - footerH, W - 260.0f, H);
+    L.footerRightRc = D2D1::RectF(W - 254.0f, H - footerH, W - pad, H);
 
-    // 4. Main Workspace Content
-    const float pad = 14.0f;
-    const float gap = 10.0f;
     const float contentL = pad;
     const float contentR = W - pad;
-    const float contentT = tabBarT + tabBarH + 10.0f;
+    const float contentW = contentR - contentL;
+    const float contentT = navT + navH + 10.0f;
     const float contentB = H - footerH - 10.0f;
-    const float contentH = std::max(300.0f, contentB - contentT);
 
     if (st.activeTab == 0) {
-        const float rightW = 304.0f;
-        const float rightL = contentR - rightW;
-        const float mainR = rightL - gap;
+        // ===== CONCEPT 1: THE MINIMALIST SINGLE-ACTION STUDIO =====
+        const float recentH = 122.0f;
+        const float recentT = contentB - recentH;
+        const float pillsH = 40.0f;
+        const float pillsB = recentT - 12.0f;
+        const float pillsT = pillsB - pillsH;
+        const float heroT = contentT;
+        const float heroB = pillsT - 10.0f;
+        const float heroH = heroB - heroT;
 
-        // Left/Main Column: Compact Source Strip -> Spacious Live Preview -> Symmetrical Dual Audio Mixer
-        L.sourceCardRc = D2D1::RectF(contentL, contentT, mainR, contentT + 46.0f);
-        L.audioCardRc = D2D1::RectF(contentL, contentB - 134.0f, mainR, contentB);
-        L.previewCardRc = D2D1::RectF(contentL, L.sourceCardRc.bottom + gap, mainR, L.audioCardRc.top - gap);
+        L.heroCardRc = D2D1::RectF(contentL, heroT, contentR, heroB);
 
-        // Source Strip (single sleek row)
-        const float sY0 = L.sourceCardRc.top + 9.0f;
-        const float sY1 = L.sourceCardRc.bottom - 9.0f;
-        const float sL = L.sourceCardRc.left + 10.0f;
-        const float sR = L.sourceCardRc.right - 10.0f;
-        L.modeScreenRc = D2D1::RectF(sL, sY0, sL + 74.0f, sY1);
-        L.modeGameRc = D2D1::RectF(L.modeScreenRc.right + 4.0f, sY0, L.modeScreenRc.right + 72.0f, sY1);
-        L.modeWindowRc = D2D1::RectF(L.modeGameRc.right + 4.0f, sY0, L.modeGameRc.right + 78.0f, sY1);
-        L.refreshTargetRc = D2D1::RectF(sR - 28.0f, sY0, sR, sY1);
-        L.targetDropRc = D2D1::RectF(L.modeWindowRc.right + 8.0f, sY0, L.refreshTargetRc.left - 6.0f, sY1);
+        // Centered 3-segment Mode Switcher inside top of Hero Card
+        const float modeSegW = 104.0f;
+        const float modeGroupW = modeSegW * 3.0f + 6.0f;
+        const float modeGroupL = contentL + (contentW - modeGroupW) * 0.5f;
+        const float modeT = heroT + 14.0f;
+        L.modeGroupRc = D2D1::RectF(modeGroupL, modeT, modeGroupL + modeGroupW, modeT + 30.0f);
+        L.modeGameRc = D2D1::RectF(modeGroupL + 3.0f, modeT + 3.0f, modeGroupL + 3.0f + modeSegW, modeT + 27.0f);
+        L.modeScreenRc = D2D1::RectF(L.modeGameRc.right, modeT + 3.0f, L.modeGameRc.right + modeSegW, modeT + 27.0f);
+        L.modeWindowRc = D2D1::RectF(L.modeScreenRc.right, modeT + 3.0f, L.modeScreenRc.right + modeSegW, modeT + 27.0f);
 
-        // Live Preview Stage
-        L.previewToggleRc = D2D1::RectF(L.previewCardRc.right - 46.0f, L.previewCardRc.top + 9.0f,
-                                        L.previewCardRc.right - 12.0f, L.previewCardRc.top + 27.0f);
-        L.previewStageRc = D2D1::RectF(L.previewCardRc.left + 10.0f, L.previewCardRc.top + 33.0f,
-                                       L.previewCardRc.right - 10.0f, L.previewCardRc.bottom - 10.0f);
-        const float pCx = (L.previewStageRc.left + L.previewStageRc.right) * 0.5f;
-        const float pCy = (L.previewStageRc.top + L.previewStageRc.bottom) * 0.5f;
-        L.enablePreviewBtnRc = D2D1::RectF(pCx - 78.0f, pCy + 20.0f, pCx + 78.0f, pCy + 48.0f);
+        // Subtle Target Selector Row directly under Mode Switcher
+        const float tgtW = std::min(306.0f, contentW - 80.0f);
+        const float tgtL = contentL + (contentW - (tgtW + 30.0f)) * 0.5f;
+        const float tgtT = L.modeGroupRc.bottom + 8.0f;
+        L.targetDropRc = D2D1::RectF(tgtL, tgtT, tgtL + tgtW, tgtT + 24.0f);
+        L.refreshTargetRc = D2D1::RectF(L.targetDropRc.right + 6.0f, tgtT, L.targetDropRc.right + 30.0f, tgtT + 24.0f);
 
-        // Dual Symmetrical Audio Channels (Game Audio | Microphone)
-        const float aInL = L.audioCardRc.left + 10.0f;
-        const float aInR = L.audioCardRc.right - 10.0f;
-        const float chGap = 8.0f;
-        const float halfCh = ((aInR - aInL) - chGap) * 0.5f;
-        L.gamePanelRc = D2D1::RectF(aInL, L.audioCardRc.top + 10.0f, aInL + halfCh, L.audioCardRc.bottom - 10.0f);
-        L.micPanelRc = D2D1::RectF(L.gamePanelRc.right + chGap, L.audioCardRc.top + 10.0f, aInR, L.audioCardRc.bottom - 10.0f);
+        // Centerpiece Tactile Circular Red REC Button
+        L.recRadius = (heroH < 282.0f) ? 42.0f : 47.0f;
+        const float availTop = L.targetDropRc.bottom + 4.0f;
+        const float availBot = heroB - 50.0f;
+        L.recCenter = D2D1::Point2F(contentL + contentW * 0.5f, availTop + (availBot - availTop) * 0.5f);
+        const float hitR = L.recRadius + 10.0f;
+        L.recordBtnRc = D2D1::RectF(L.recCenter.x - hitR, L.recCenter.y - hitR,
+                                    L.recCenter.x + hitR, L.recCenter.y + hitR);
 
-        // Left Channel: Game Audio
-        const float gL = L.gamePanelRc.left + 10.0f;
-        const float gR = L.gamePanelRc.right - 10.0f;
-        float gy = L.gamePanelRc.top + 8.0f;
-        L.audioQualDropRc = D2D1::RectF(gR - 106.0f, gy, gR, gy + 22.0f);
-        gy += 28.0f;
-        L.sysDevDropRc = D2D1::RectF(gL, gy, gR, gy + 24.0f);
-        gy += 30.0f;
-        L.sysVolValRc = D2D1::RectF(gR - 34.0f, gy, gR, gy + 18.0f);
-        L.sysVolSliderRc = D2D1::RectF(gL + 30.0f, gy, L.sysVolValRc.left - 4.0f, gy + 18.0f);
-        gy += 22.0f;
-        L.sysVuRc = D2D1::RectF(gL, gy, gR, gy + 7.0f);
+        // Compact Pause Pill neatly to the right of the REC button while recording
+        L.pauseBtnRc = D2D1::RectF(L.recCenter.x + L.recRadius + 24.0f, L.recCenter.y - 17.0f,
+                                   L.recCenter.x + L.recRadius + 106.0f, L.recCenter.y + 17.0f);
 
-        // Right Channel: Microphone
-        const float mL = L.micPanelRc.left + 10.0f;
-        const float mR = L.micPanelRc.right - 10.0f;
-        float my = L.micPanelRc.top + 8.0f;
-        L.micToggleRc = D2D1::RectF(mL + 34.0f, my + 2.0f, mL + 68.0f, my + 20.0f);
-        L.micBoostRc = D2D1::RectF(mR - 46.0f, my, mR, my + 22.0f);
-        L.cleanMicModeRc = D2D1::RectF(L.micToggleRc.right + 6.0f, my, L.micBoostRc.left - 4.0f, my + 22.0f);
-        my += 28.0f;
-        L.micDevDropRc = D2D1::RectF(mL, my, mR, my + 24.0f);
-        my += 30.0f;
-        L.micVolValRc = D2D1::RectF(mR - 34.0f, my, mR, my + 18.0f);
-        L.micVolSliderRc = D2D1::RectF(mL + 30.0f, my, L.micVolValRc.left - 4.0f, my + 18.0f);
-        my += 22.0f;
-        L.micVuRc = D2D1::RectF(mL, my, mR, my + 7.0f);
+        L.heroTitleRc = D2D1::RectF(contentL + 24.0f, L.recCenter.y + L.recRadius + 11.0f,
+                                    contentR - 24.0f, L.recCenter.y + L.recRadius + 31.0f);
+        L.heroSubRc = D2D1::RectF(contentL + 24.0f, L.heroTitleRc.bottom + 1.0f,
+                                  contentR - 24.0f, L.heroTitleRc.bottom + 18.0f);
 
-        // Right Column: Video & Encoder + Automations & Save Folder
-        L.videoCardRc = D2D1::RectF(rightL, contentT, contentR, contentT + 196.0f);
-        L.autoCardRc = D2D1::RectF(rightL, L.videoCardRc.bottom + gap, contentR, contentB);
+        // 4 Flat Quick-Toggle Pills below Hero Card
+        const float pGap = 8.0f;
+        const float pillW = (contentW - pGap * 3.0f) / 4.0f;
+        L.quickMicRc = D2D1::RectF(contentL, pillsT, contentL + pillW, pillsB);
+        L.quickGameAudioRc = D2D1::RectF(L.quickMicRc.right + pGap, pillsT, L.quickMicRc.right + pGap + pillW, pillsB);
+        L.quickPreviewRc = D2D1::RectF(L.quickGameAudioRc.right + pGap, pillsT, L.quickGameAudioRc.right + pGap + pillW, pillsB);
+        L.quickQualityRc = D2D1::RectF(L.quickPreviewRc.right + pGap, pillsT, contentR, pillsB);
 
-        const float vL = L.videoCardRc.left + 12.0f;
-        const float vR = L.videoCardRc.right - 12.0f;
-        const float vCtrlL = vL + 56.0f;
-        float vy = L.videoCardRc.top + 28.0f;
-        const float cW = ((vR - vCtrlL) - 8.0f) / 3.0f;
+        // Recent Captures Shelf at Bottom
+        L.recentHeaderRc = D2D1::RectF(contentL, recentT, contentL + 180.0f, recentT + 22.0f);
+        L.recentShowAllRc = D2D1::RectF(contentR - 92.0f, recentT, contentR, recentT + 22.0f);
+        const float rcTop = recentT + 28.0f;
+        const float rcGap = 10.0f;
+        const float rcW = (contentW - rcGap * 2.0f) / 3.0f;
         for (int i = 0; i < 3; ++i) {
-            const float x0 = vCtrlL + static_cast<float>(i) * (cW + 4.0f);
-            L.codecRc[i] = D2D1::RectF(x0, vy, x0 + cW, vy + 24.0f);
+            const float x0 = contentL + static_cast<float>(i) * (rcW + rcGap);
+            L.recentCardRc[i] = D2D1::RectF(x0, rcTop, x0 + rcW, contentB);
         }
-        vy += 31.0f;
-        L.formatMkvRc = D2D1::RectF(vR - 46.0f, vy, vR, vy + 24.0f);
-        L.formatMp4Rc = D2D1::RectF(L.formatMkvRc.left - 48.0f, vy, L.formatMkvRc.left - 4.0f, vy + 24.0f);
-        L.sizeDropRc = D2D1::RectF(vCtrlL, vy, L.formatMp4Rc.left - 6.0f, vy + 24.0f);
-        vy += 31.0f;
-        const float fW = ((vR - vCtrlL) - 12.0f) / 4.0f;
-        for (int i = 0; i < 8; ++i) {
-            const int row = i / 4;
-            const int col = i % 4;
-            const float x0 = vCtrlL + static_cast<float>(col) * (fW + 4.0f);
-            const float y0 = vy + static_cast<float>(row) * 26.0f;
-            L.fpsRc[i] = D2D1::RectF(x0, y0, x0 + fW, y0 + 22.0f);
-        }
-        vy += 55.0f;
-        L.qualReadoutRc = D2D1::RectF(vR - 74.0f, vy, vR, vy + 22.0f);
-        L.qualPresetDropRc = D2D1::RectF(vCtrlL, vy, L.qualReadoutRc.left - 6.0f, vy + 22.0f);
-        vy += 24.0f;
-        L.qualSliderRc = D2D1::RectF(vCtrlL, vy, vR, vy + 18.0f);
-
-        const float uL = L.autoCardRc.left + 12.0f;
-        const float uR = L.autoCardRc.right - 12.0f;
-        float uy = L.autoCardRc.top + 28.0f;
-        L.autoStopDropRc = D2D1::RectF(uL + 68.0f, uy, uR, uy + 24.0f);
-        uy += 32.0f;
-        L.savePathPillRc = D2D1::RectF(uL, L.autoCardRc.bottom - 38.0f, uR, L.autoCardRc.bottom - 12.0f);
-        const float remH = std::max(72.0f, (L.savePathPillRc.top - 10.0f) - uy);
-        const float rowStep = std::min(28.0f, remH / 3.0f);
-        L.cursorToggleRc = D2D1::RectF(uR - 34.0f, uy, uR, uy + 18.0f);
-        L.overlayToggleRc = D2D1::RectF(uR - 34.0f, uy + rowStep, uR, uy + rowStep + 18.0f);
-        L.overlayCornerRc = D2D1::RectF(L.overlayToggleRc.left - 34.0f, uy + rowStep - 1.0f, L.overlayToggleRc.left - 6.0f, uy + rowStep + 19.0f);
-        L.postPopupToggleRc = D2D1::RectF(uR - 34.0f, uy + rowStep * 2.0f, uR, uy + rowStep * 2.0f + 18.0f);
     } else if (st.activeTab == 1) {
+        // ===== LIBRARY (CLIPS) TAB =====
         L.clipsCardRc = D2D1::RectF(contentL, contentT, contentR, contentB);
         L.clipsOpenDirRc = D2D1::RectF(contentR - 74.0f, contentT + 12.0f, contentR - 14.0f, contentT + 38.0f);
         L.clipsRefreshRc = D2D1::RectF(L.clipsOpenDirRc.left - 64.0f, contentT + 12.0f, L.clipsOpenDirRc.left - 6.0f, contentT + 38.0f);
@@ -2146,7 +2155,7 @@ void ComputeLayout(UiState& st) {
             rightEdge = L.clipsBulkDelRc.left - 6.0f;
         }
         L.clipsSelectAllRc = D2D1::RectF(rightEdge - 58.0f, contentT + 12.0f, rightEdge, contentT + 38.0f);
-        const float searchL = std::max(contentL + 120.0f, L.clipsSelectAllRc.left - 220.0f);
+        const float searchL = std::max(contentL + 126.0f, L.clipsSelectAllRc.left - 220.0f);
         L.clipsSearchRc = D2D1::RectF(searchL, contentT + 12.0f, L.clipsSelectAllRc.left - 6.0f, contentT + 38.0f);
         L.clipsListRc = D2D1::RectF(contentL + 14.0f, contentT + 48.0f, contentR - 14.0f, contentB - 14.0f);
 
@@ -2187,1020 +2196,140 @@ void ComputeLayout(UiState& st) {
             L.clipRows.push_back(hit);
         }
     } else {
-        const float colGap = 10.0f;
-        const float halfW = ((contentR - contentL) - colGap) * 0.5f;
+        // ===== SETTINGS TAB (3 Clean Sub-Tabs: Video & Output | Audio | General) =====
+        const float subH = 30.0f;
+        const float subW = 112.0f;
+        L.setSubGroupRc = D2D1::RectF(contentL, contentT, contentL + subW * 3.0f + 6.0f, contentT + subH);
+        L.setSubVideoRc = D2D1::RectF(contentL + 3.0f, contentT + 3.0f, contentL + 3.0f + subW, contentT + subH - 3.0f);
+        L.setSubAudioRc = D2D1::RectF(L.setSubVideoRc.right, contentT + 3.0f, L.setSubVideoRc.right + subW, contentT + subH - 3.0f);
+        L.setSubGeneralRc = D2D1::RectF(L.setSubAudioRc.right, contentT + 3.0f, L.setSubAudioRc.right + subW, contentT + subH - 3.0f);
+        L.storageRc = D2D1::RectF(L.setSubGroupRc.right + 12.0f, contentT, contentR, contentT + subH);
+
+        const float bodyT = contentT + subH + 10.0f;
+        const float bodyH = std::max(260.0f, contentB - bodyT);
+        const float colGap = 12.0f;
+        const float halfW = (contentW - colGap) * 0.5f;
         const float leftR = contentL + halfW;
         const float rightL = leftR + colGap;
 
-        L.setHotkeysCardRc = D2D1::RectF(contentL, contentT, leftR, contentT + 250.0f);
-        L.setAboutCardRc = D2D1::RectF(contentL, L.setHotkeysCardRc.bottom + 10.0f, leftR, contentB);
-        L.setPrefsCardRc = D2D1::RectF(rightL, contentT, contentR, contentB);
+        if (st.settingsSubTab == 0) {
+            // Sub-tab 0: Video & Output
+            L.videoCardRc = D2D1::RectF(contentL, bodyT, leftR, contentB);
+            L.autoCardRc = D2D1::RectF(rightL, bodyT, contentR, contentB);
 
-        const float hL = L.setHotkeysCardRc.left + 16.0f;
-        const float hR = L.setHotkeysCardRc.right - 16.0f;
-        L.setHkRecRc = D2D1::RectF(hR - 122.0f, L.setHotkeysCardRc.top + 32.0f, hR, L.setHotkeysCardRc.top + 58.0f);
-        L.setHkPauseRc = D2D1::RectF(hR - 122.0f, L.setHotkeysCardRc.top + 66.0f, hR, L.setHotkeysCardRc.top + 92.0f);
-        L.setHkMicRc = D2D1::RectF(hR - 122.0f, L.setHotkeysCardRc.top + 100.0f, hR, L.setHotkeysCardRc.top + 126.0f);
-        L.setSavePathRc = D2D1::RectF(hL, L.setHotkeysCardRc.top + 160.0f, hR, L.setHotkeysCardRc.top + 188.0f);
-        L.setBrowseRc = D2D1::RectF(hL, L.setHotkeysCardRc.top + 198.0f, hL + 116.0f, L.setHotkeysCardRc.top + 228.0f);
-        L.setOpenDirRc = D2D1::RectF(L.setBrowseRc.right + 8.0f, L.setHotkeysCardRc.top + 198.0f, L.setBrowseRc.right + 124.0f, L.setHotkeysCardRc.top + 228.0f);
+            const float vL = L.videoCardRc.left + 16.0f;
+            const float vR = L.videoCardRc.right - 16.0f;
+            const float vCtrlL = vL + 72.0f;
+            float vy = L.videoCardRc.top + 42.0f;
 
-        const float aL = L.setAboutCardRc.left + 16.0f;
-        const float aB = L.setAboutCardRc.bottom - 16.0f;
-        L.setCheckUpdRc = D2D1::RectF(aL, aB - 30.0f, aL + 124.0f, aB);
-        L.setWhatsNewRc = D2D1::RectF(L.setCheckUpdRc.right + 8.0f, aB - 30.0f, L.setCheckUpdRc.right + 104.0f, aB);
-        L.setAboutRc = D2D1::RectF(L.setWhatsNewRc.right + 8.0f, aB - 30.0f, std::min(L.setAboutCardRc.right - 16.0f, L.setWhatsNewRc.right + 86.0f), aB);
+            const float cW = ((vR - vCtrlL) - 12.0f) / 3.0f;
+            for (int i = 0; i < 3; ++i) {
+                const float x0 = vCtrlL + static_cast<float>(i) * (cW + 6.0f);
+                L.codecRc[i] = D2D1::RectF(x0, vy, x0 + cW, vy + 28.0f);
+            }
+            vy += 42.0f;
+            L.formatMkvRc = D2D1::RectF(vR - 54.0f, vy, vR, vy + 28.0f);
+            L.formatMp4Rc = D2D1::RectF(L.formatMkvRc.left - 58.0f, vy, L.formatMkvRc.left - 6.0f, vy + 28.0f);
+            L.sizeDropRc = D2D1::RectF(vCtrlL, vy, L.formatMp4Rc.left - 8.0f, vy + 28.0f);
+            vy += 42.0f;
 
-        const float pR = L.setPrefsCardRc.right - 16.0f;
-        float py = L.setPrefsCardRc.top + 38.0f;
-        const float step = std::clamp((contentH - 52.0f) / 8.0f, 40.0f, 52.0f);
-        L.setCursorTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
-        L.setBeepTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
-        L.setHideTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
-        L.setOverlayTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f);
-        L.setOverlayCornerRc = D2D1::RectF(L.setOverlayTogRc.left - 88.0f, py - 2.0f, L.setOverlayTogRc.left - 8.0f, py + 20.0f); py += step;
-        L.setPostPopupTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
-        L.setPreviewTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
-        L.setSepTracksTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
-        L.setPttTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f);
+            const float fW = ((vR - vCtrlL) - 18.0f) / 4.0f;
+            for (int i = 0; i < 8; ++i) {
+                const int row = i / 4;
+                const int col = i % 4;
+                const float x0 = vCtrlL + static_cast<float>(col) * (fW + 6.0f);
+                const float y0 = vy + static_cast<float>(row) * 32.0f;
+                L.fpsRc[i] = D2D1::RectF(x0, y0, x0 + fW, y0 + 26.0f);
+            }
+            vy += 76.0f;
+            L.qualReadoutRc = D2D1::RectF(vR - 86.0f, vy, vR, vy + 26.0f);
+            L.qualPresetDropRc = D2D1::RectF(vCtrlL, vy, L.qualReadoutRc.left - 8.0f, vy + 26.0f);
+            vy += 34.0f;
+            L.qualSliderRc = D2D1::RectF(vCtrlL, vy, vR, vy + 20.0f);
+
+            const float aL = L.autoCardRc.left + 16.0f;
+            const float aR = L.autoCardRc.right - 16.0f;
+            float ay = L.autoCardRc.top + 42.0f;
+            L.autoStopDropRc = D2D1::RectF(aL + 84.0f, ay, aR, ay + 28.0f);
+            ay += 54.0f;
+            L.setSavePathRc = D2D1::RectF(aL, ay, aR, ay + 30.0f);
+            ay += 40.0f;
+            L.setBrowseRc = D2D1::RectF(aL, ay, aL + 126.0f, ay + 30.0f);
+            L.setOpenDirRc = D2D1::RectF(L.setBrowseRc.right + 8.0f, ay, L.setBrowseRc.right + 128.0f, ay + 30.0f);
+        } else if (st.settingsSubTab == 1) {
+            // Sub-tab 1: Audio Mixer & Multi-Track
+            const float chanH = std::min(220.0f, bodyH - 122.0f);
+            L.gamePanelRc = D2D1::RectF(contentL, bodyT, leftR, bodyT + chanH);
+            L.micPanelRc = D2D1::RectF(rightL, bodyT, contentR, bodyT + chanH);
+            L.audioOptsCardRc = D2D1::RectF(contentL, L.gamePanelRc.bottom + 12.0f, contentR, contentB);
+
+            const float gL = L.gamePanelRc.left + 16.0f;
+            const float gR = L.gamePanelRc.right - 16.0f;
+            float gy = L.gamePanelRc.top + 16.0f;
+            L.audioQualDropRc = D2D1::RectF(gR - 126.0f, gy, gR, gy + 26.0f);
+            gy += 40.0f;
+            L.sysDevDropRc = D2D1::RectF(gL, gy, gR, gy + 28.0f);
+            gy += 44.0f;
+            L.sysVolValRc = D2D1::RectF(gR - 42.0f, gy, gR, gy + 20.0f);
+            L.sysVolSliderRc = D2D1::RectF(gL + 44.0f, gy, L.sysVolValRc.left - 6.0f, gy + 20.0f);
+            gy += 32.0f;
+            L.sysVuRc = D2D1::RectF(gL, gy, gR, gy + 9.0f);
+
+            const float mL = L.micPanelRc.left + 16.0f;
+            const float mR = L.micPanelRc.right - 16.0f;
+            float my = L.micPanelRc.top + 16.0f;
+            L.micToggleRc = D2D1::RectF(mL + 46.0f, my + 4.0f, mL + 80.0f, my + 22.0f);
+            L.micBoostRc = D2D1::RectF(mR - 54.0f, my, mR, my + 26.0f);
+            L.cleanMicModeRc = D2D1::RectF(L.micToggleRc.right + 8.0f, my, L.micBoostRc.left - 6.0f, my + 26.0f);
+            my += 40.0f;
+            L.micDevDropRc = D2D1::RectF(mL, my, mR, my + 28.0f);
+            my += 44.0f;
+            L.micVolValRc = D2D1::RectF(mR - 42.0f, my, mR, my + 20.0f);
+            L.micVolSliderRc = D2D1::RectF(mL + 44.0f, my, L.micVolValRc.left - 6.0f, my + 20.0f);
+            my += 32.0f;
+            L.micVuRc = D2D1::RectF(mL, my, mR, my + 9.0f);
+
+            const float oR = L.audioOptsCardRc.right - 16.0f;
+            const float optStep = std::clamp((L.audioOptsCardRc.bottom - L.audioOptsCardRc.top - 32.0f) * 0.5f, 36.0f, 48.0f);
+            float oy = L.audioOptsCardRc.top + 22.0f;
+            L.setSepTracksTogRc = D2D1::RectF(oR - 38.0f, oy, oR, oy + 18.0f);
+            oy += optStep;
+            L.setPttTogRc = D2D1::RectF(oR - 38.0f, oy, oR, oy + 18.0f);
+        } else {
+            // Sub-tab 2: Hotkeys, Preferences & About
+            L.setHotkeysCardRc = D2D1::RectF(contentL, bodyT, leftR, bodyT + 158.0f);
+            L.setAboutCardRc = D2D1::RectF(contentL, L.setHotkeysCardRc.bottom + 10.0f, leftR, contentB);
+            L.setPrefsCardRc = D2D1::RectF(rightL, bodyT, contentR, contentB);
+
+            const float hR = L.setHotkeysCardRc.right - 16.0f;
+            L.setHkRecRc = D2D1::RectF(hR - 122.0f, L.setHotkeysCardRc.top + 36.0f, hR, L.setHotkeysCardRc.top + 62.0f);
+            L.setHkPauseRc = D2D1::RectF(hR - 122.0f, L.setHotkeysCardRc.top + 72.0f, hR, L.setHotkeysCardRc.top + 98.0f);
+            L.setHkMicRc = D2D1::RectF(hR - 122.0f, L.setHotkeysCardRc.top + 108.0f, hR, L.setHotkeysCardRc.top + 134.0f);
+
+            const float aL = L.setAboutCardRc.left + 16.0f;
+            const float aB = L.setAboutCardRc.bottom - 16.0f;
+            L.setCheckUpdRc = D2D1::RectF(aL, aB - 30.0f, aL + 118.0f, aB);
+            L.setWhatsNewRc = D2D1::RectF(L.setCheckUpdRc.right + 8.0f, aB - 30.0f, L.setCheckUpdRc.right + 100.0f, aB);
+            L.setAboutRc = D2D1::RectF(L.setWhatsNewRc.right + 8.0f, aB - 30.0f, std::min(L.setAboutCardRc.right - 16.0f, L.setWhatsNewRc.right + 78.0f), aB);
+
+            const float pR = L.setPrefsCardRc.right - 16.0f;
+            float py = L.setPrefsCardRc.top + 40.0f;
+            const float step = std::clamp((bodyH - 56.0f) / 6.0f, 44.0f, 58.0f);
+            L.setCursorTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
+            L.setBeepTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
+            L.setHideTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
+            L.setOverlayTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f);
+            L.setOverlayCornerRc = D2D1::RectF(L.setOverlayTogRc.left - 88.0f, py - 2.0f, L.setOverlayTogRc.left - 8.0f, py + 20.0f); py += step;
+            L.setPostPopupTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
+            L.setPreviewTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f);
+        }
     }
+    (void)hdrH;
 }
 
 bool GetRectForHit(const UiState& st, HitId id, D2D1_RECT_F& outRc, float& outRad) noexcept {
     const UiLayout& L = st.layout;
     outRad = 7.0f;
-    switch (id) {
-        case HitId::Logo: outRc = L.logoRc; outRad = 8.0f; return true;
-        case HitId::VerBadge: outRc = L.verRc; return true;
-        case HitId::GpuPill: outRc = L.gpuPillRc; outRad = 12.0f; return true;
-        case HitId::UpdateBtn: outRc = L.updateBtnRc; outRad = 8.0f; return true;
-        case HitId::NavRecord: outRc = L.navRecordRc; outRad = 8.0f; return true;
-        case HitId::NavClips: outRc = L.navClipsRc; outRad = 8.0f; return true;
-        case HitId::NavSettings: outRc = L.navSettingsRc; outRad = 8.0f; return true;
-        case HitId::ModeScreen: outRc = L.modeScreenRc; return true;
-        case HitId::ModeGame: outRc = L.modeGameRc; return true;
-        case HitId::ModeWindow: outRc = L.modeWindowRc; return true;
-        case HitId::TargetDrop: outRc = L.targetDropRc; return true;
-        case HitId::RefreshTargetBtn: outRc = L.refreshTargetRc; return true;
-        case HitId::PreviewToggle: outRc = L.previewToggleRc; outRad = 9.0f; return true;
-        case HitId::RecordBtn: outRc = L.recordBtnRc; outRad = 9.0f; return true;
-        case HitId::PauseBtn: outRc = L.pauseBtnRc; outRad = 9.0f; return true;
-        case HitId::TrimBtn: outRc = L.trimBtnRc; return true;
-        case HitId::OpenDirBtn: outRc = L.openDirBtnRc; return true;
-        case HitId::SavePathPill: outRc = L.savePathPillRc; return true;
-        case HitId::CodecHevc: outRc = L.codecRc[0]; outRad = 6.0f; return true;
-        case HitId::CodecH264: outRc = L.codecRc[1]; outRad = 6.0f; return true;
-        case HitId::CodecAv1: outRc = L.codecRc[2]; outRad = 6.0f; return true;
-        case HitId::SizeDrop: outRc = L.sizeDropRc; return true;
-        case HitId::FormatMp4: outRc = L.formatMp4Rc; outRad = 6.0f; return true;
-        case HitId::FormatMkv: outRc = L.formatMkvRc; outRad = 6.0f; return true;
-        case HitId::Fps0: case HitId::Fps1: case HitId::Fps2: case HitId::Fps3:
-        case HitId::Fps4: case HitId::Fps5: case HitId::Fps6: case HitId::Fps7:
-            outRc = L.fpsRc[static_cast<int>(id) - static_cast<int>(HitId::Fps0)]; outRad = 5.0f; return true;
-        case HitId::QualPresetDrop: outRc = L.qualPresetDropRc; return true;
-        case HitId::QualSlider: outRc = L.qualSliderRc; outRad = 6.0f; return true;
-        case HitId::AudioQualDrop: outRc = L.audioQualDropRc; return true;
-        case HitId::SysDevDrop: outRc = L.sysDevDropRc; return true;
-        case HitId::SysVolSlider: outRc = L.sysVolSliderRc; outRad = 6.0f; return true;
-        case HitId::MicToggle: outRc = L.micToggleRc; outRad = 9.0f; return true;
-        case HitId::CleanMicModeBtn: outRc = L.cleanMicModeRc; outRad = 6.0f; return true;
-        case HitId::MicBoostBtn: outRc = L.micBoostRc; outRad = 6.0f; return true;
-        case HitId::MicDevDrop: outRc = L.micDevDropRc; return true;
-        case HitId::MicVolSlider: outRc = L.micVolSliderRc; outRad = 6.0f; return true;
-        case HitId::AutoStopDrop: outRc = L.autoStopDropRc; return true;
-        case HitId::CursorToggle: outRc = L.cursorToggleRc; outRad = 9.0f; return true;
-        case HitId::OverlayToggle: outRc = L.overlayToggleRc; outRad = 9.0f; return true;
-        case HitId::OverlayCornerBtn: outRc = L.overlayCornerRc; outRad = 5.0f; return true;
-        case HitId::PostPopupToggle: outRc = L.postPopupToggleRc; outRad = 9.0f; return true;
-        case HitId::ClipsSearchBox: outRc = L.clipsSearchRc; return true;
-        case HitId::ClipsSortBtn: outRc = L.clipsSortRc; return true;
-        case HitId::ClipsSelectAllBtn: outRc = L.clipsSelectAllRc; return true;
-        case HitId::ClipsBulkDeleteBtn: outRc = L.clipsBulkDelRc; return true;
-        case HitId::ClipsRefreshBtn: outRc = L.clipsRefreshRc; return true;
-        case HitId::ClipsOpenDirBtn: outRc = L.clipsOpenDirRc; return true;
-        case HitId::SetHkRecBtn: outRc = L.setHkRecRc; return true;
-        case HitId::SetHkPauseBtn: outRc = L.setHkPauseRc; return true;
-        case HitId::SetHkMicBtn: outRc = L.setHkMicRc; return true;
-        case HitId::SetBrowseBtn: outRc = L.setBrowseRc; return true;
-        case HitId::SetOpenDirBtn: outRc = L.setOpenDirRc; return true;
-        case HitId::SetCursorToggle: outRc = L.setCursorTogRc; outRad = 10.0f; return true;
-        case HitId::SetBeepToggle: outRc = L.setBeepTogRc; outRad = 10.0f; return true;
-        case HitId::SetHideToggle: outRc = L.setHideTogRc; outRad = 10.0f; return true;
-        case HitId::SetOverlayToggle: outRc = L.setOverlayTogRc; outRad = 10.0f; return true;
-        case HitId::SetOverlayCornerBtn: outRc = L.setOverlayCornerRc; outRad = 6.0f; return true;
-        case HitId::SetPostPopupToggle: outRc = L.setPostPopupTogRc; outRad = 10.0f; return true;
-        case HitId::SetPreviewToggle: outRc = L.setPreviewTogRc; outRad = 10.0f; return true;
-        case HitId::SetSepTracksToggle: outRc = L.setSepTracksTogRc; outRad = 9.0f; return true;
-        case HitId::SetPttToggle: outRc = L.setPttTogRc; outRad = 9.0f; return true;
-        case HitId::SetCheckUpdateBtn: outRc = L.setCheckUpdRc; return true;
-        case HitId::SetWhatsNewBtn: outRc = L.setWhatsNewRc; return true;
-        case HitId::SetAboutBtn: outRc = L.setAboutRc; return true;
-        default: return false;
-    }
-}
-
-HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClipAct) {
-    outClipRow = -1;
-    outClipAct = 0;
-    const UiLayout& L = st.layout;
-
-    if (PtInDipRect(x, y, L.closeBtnRc)) return HitId::CloseBtn;
-    if (PtInDipRect(x, y, L.minBtnRc)) return HitId::MinBtn;
-    if (PtInDipRect(x, y, L.updateBtnRc)) return HitId::UpdateBtn;
-    if (PtInDipRect(x, y, L.gpuPillRc)) return HitId::GpuPill;
-    if (PtInDipRect(x, y, L.verRc)) return HitId::VerBadge;
-    if (PtInDipRect(x, y, L.logoRc)) return HitId::Logo;
-
-    if (PtInDipRect(x, y, L.recordBtnRc)) return HitId::RecordBtn;
-    if (PtInDipRect(x, y, L.pauseBtnRc)) return HitId::PauseBtn;
-    if (PtInDipRect(x, y, L.navRecordRc)) return HitId::NavRecord;
-    if (PtInDipRect(x, y, L.navClipsRc)) return HitId::NavClips;
-    if (PtInDipRect(x, y, L.navSettingsRc)) return HitId::NavSettings;
-    if (PtInDipRect(x, y, L.trimBtnRc)) return HitId::TrimBtn;
-    if (PtInDipRect(x, y, L.openDirBtnRc)) return HitId::OpenDirBtn;
-
-    if (st.activeTab == 0) {
-        if (PtInDipRect(x, y, L.modeScreenRc)) return HitId::ModeScreen;
-        if (PtInDipRect(x, y, L.modeGameRc)) return HitId::ModeGame;
-        if (PtInDipRect(x, y, L.modeWindowRc)) return HitId::ModeWindow;
-        if (PtInDipRect(x, y, L.targetDropRc)) return HitId::TargetDrop;
-        if (PtInDipRect(x, y, L.refreshTargetRc)) return HitId::RefreshTargetBtn;
-        if (PtInDipRect(x, y, L.previewToggleRc)) return HitId::PreviewToggle;
-        if (!st.settings.livePreview && !st.engine.IsRecording() && PtInDipRect(x, y, L.enablePreviewBtnRc)) {
-            return HitId::EnablePreviewBtn;
-        }
-        if (PtInDipRect(x, y, L.savePathPillRc)) return HitId::SavePathPill;
-
-        if (PtInDipRect(x, y, L.codecRc[0])) return HitId::CodecHevc;
-        if (PtInDipRect(x, y, L.codecRc[1])) return HitId::CodecH264;
-        if (PtInDipRect(x, y, L.codecRc[2])) return HitId::CodecAv1;
-        if (PtInDipRect(x, y, L.sizeDropRc)) return HitId::SizeDrop;
-        if (PtInDipRect(x, y, L.formatMp4Rc)) return HitId::FormatMp4;
-        if (PtInDipRect(x, y, L.formatMkvRc)) return HitId::FormatMkv;
-        for (int i = 0; i < 8; ++i) {
-            if (PtInDipRect(x, y, L.fpsRc[i])) return static_cast<HitId>(static_cast<int>(HitId::Fps0) + i);
-        }
-        if (PtInDipRect(x, y, L.qualPresetDropRc)) return HitId::QualPresetDrop;
-        if (PtInDipRect(x, y, L.qualSliderRc)) return HitId::QualSlider;
-
-        if (PtInDipRect(x, y, L.audioQualDropRc)) return HitId::AudioQualDrop;
-        if (PtInDipRect(x, y, L.sysDevDropRc)) return HitId::SysDevDrop;
-        if (PtInDipRect(x, y, L.sysVolSliderRc)) return HitId::SysVolSlider;
-        if (PtInDipRect(x, y, L.micToggleRc)) return HitId::MicToggle;
-        if (PtInDipRect(x, y, L.cleanMicModeRc)) return HitId::CleanMicModeBtn;
-        if (PtInDipRect(x, y, L.micBoostRc)) return HitId::MicBoostBtn;
-        if (PtInDipRect(x, y, L.micDevDropRc)) return HitId::MicDevDrop;
-        if (PtInDipRect(x, y, L.micVolSliderRc)) return HitId::MicVolSlider;
-
-        if (PtInDipRect(x, y, L.autoStopDropRc)) return HitId::AutoStopDrop;
-        if (PtInDipRect(x, y, L.cursorToggleRc)) return HitId::CursorToggle;
-        if (PtInDipRect(x, y, L.overlayToggleRc)) return HitId::OverlayToggle;
-        if (PtInDipRect(x, y, L.overlayCornerRc)) return HitId::OverlayCornerBtn;
-        if (PtInDipRect(x, y, L.postPopupToggleRc)) return HitId::PostPopupToggle;
-    } else if (st.activeTab == 1) {
-        if (PtInDipRect(x, y, L.clipsSearchRc)) return HitId::ClipsSearchBox;
-        if (PtInDipRect(x, y, L.clipsSortRc)) return HitId::ClipsSortBtn;
-        if (PtInDipRect(x, y, L.clipsSelectAllRc)) return HitId::ClipsSelectAllBtn;
-        if (!st.selectedClips.empty() && PtInDipRect(x, y, L.clipsBulkDelRc)) return HitId::ClipsBulkDeleteBtn;
-        if (PtInDipRect(x, y, L.clipsRefreshRc)) return HitId::ClipsRefreshBtn;
-        if (PtInDipRect(x, y, L.clipsOpenDirRc)) return HitId::ClipsOpenDirBtn;
-        if (PtInDipRect(x, y, L.clipsListRc)) {
-            for (const auto& row : L.clipRows) {
-                if (PtInDipRect(x, y, row.rowRc)) {
-                    outClipRow = row.clipIndex;
-                    if (PtInDipRect(x, y, row.checkRc)) outClipAct = 4;
-                    else if (PtInDipRect(x, y, row.playRc) || PtInDipRect(x, y, row.thumbRc)) outClipAct = 1;
-                    else if (PtInDipRect(x, y, row.trimRc)) outClipAct = 2;
-                    else if (PtInDipRect(x, y, row.delRc)) outClipAct = 3;
-                    return HitId::None;
-                }
-            }
-        }
-    } else {
-        if (PtInDipRect(x, y, L.setHkRecRc)) return HitId::SetHkRecBtn;
-        if (PtInDipRect(x, y, L.setHkPauseRc)) return HitId::SetHkPauseBtn;
-        if (PtInDipRect(x, y, L.setHkMicRc)) return HitId::SetHkMicBtn;
-        if (PtInDipRect(x, y, L.setBrowseRc) || PtInDipRect(x, y, L.setSavePathRc)) return HitId::SetBrowseBtn;
-        if (PtInDipRect(x, y, L.setOpenDirRc)) return HitId::SetOpenDirBtn;
-        if (PtInDipRect(x, y, L.setCursorTogRc)) return HitId::SetCursorToggle;
-        if (PtInDipRect(x, y, L.setBeepTogRc)) return HitId::SetBeepToggle;
-        if (PtInDipRect(x, y, L.setHideTogRc)) return HitId::SetHideToggle;
-        if (PtInDipRect(x, y, L.setOverlayTogRc)) return HitId::SetOverlayToggle;
-        if (PtInDipRect(x, y, L.setOverlayCornerRc)) return HitId::SetOverlayCornerBtn;
-        if (PtInDipRect(x, y, L.setPostPopupTogRc)) return HitId::SetPostPopupToggle;
-        if (PtInDipRect(x, y, L.setPreviewTogRc)) return HitId::SetPreviewToggle;
-        if (PtInDipRect(x, y, L.setSepTracksTogRc)) return HitId::SetSepTracksToggle;
-        if (PtInDipRect(x, y, L.setPttTogRc)) return HitId::SetPttToggle;
-        if (PtInDipRect(x, y, L.setCheckUpdRc)) return HitId::SetCheckUpdateBtn;
-        if (PtInDipRect(x, y, L.setWhatsNewRc)) return HitId::SetWhatsNewBtn;
-        if (PtInDipRect(x, y, L.setAboutRc)) return HitId::SetAboutBtn;
-    }
-    return HitId::None;
-}
-
-bool IsHitInteractive(const UiState& st, HitId id) noexcept {
-    if (id == HitId::None) return false;
-    const bool rec = st.engine.IsRecording();
-    switch (id) {
-        case HitId::Logo: case HitId::VerBadge: case HitId::MinBtn: case HitId::CloseBtn:
-        case HitId::NavRecord: case HitId::NavClips: case HitId::NavSettings:
-        case HitId::RecordBtn: case HitId::OpenDirBtn: case HitId::SetOpenDirBtn:
-        case HitId::SetWhatsNewBtn: case HitId::SetAboutBtn:
-        case HitId::ClipsSearchBox: case HitId::ClipsSortBtn: case HitId::ClipsSelectAllBtn:
-        case HitId::ClipsRefreshBtn: case HitId::ClipsOpenDirBtn:
-            return true;
-        case HitId::ClipsBulkDeleteBtn:
-            return !rec && !st.selectedClips.empty();
-        case HitId::OverlayCornerBtn: case HitId::SetOverlayCornerBtn:
-            return !rec && st.settings.showOverlay;
-        case HitId::UpdateBtn: case HitId::SetCheckUpdateBtn:
-            return !rec && !st.updateBusy.load(std::memory_order_acquire);
-        case HitId::PauseBtn:
-            return rec;
-        case HitId::TrimBtn:
-            return !rec && !st.lastSavedPath.empty() && !st.trimStudio.IsBusy();
-        case HitId::TargetDrop:
-            return !rec && (st.settings.captureMode == 0 || st.settings.captureMode == 2);
-        case HitId::RefreshTargetBtn:
-            return !rec;
-        case HitId::SysDevDrop:
-            return !rec && st.settings.audioQualityPreset > 0;
-        case HitId::SysVolSlider:
-            return st.settings.audioQualityPreset > 0;
-        case HitId::CleanMicModeBtn: case HitId::MicBoostBtn: case HitId::MicDevDrop:
-            return !rec && st.settings.enableMic;
-        case HitId::MicToggle:
-            return !rec || (st.settings.enableMic && !st.settings.pushToTalk);
-        case HitId::MicVolSlider:
-            return st.settings.enableMic;
-        case HitId::CodecAv1:
-            return !rec && st.av1Supported;
-        case HitId::GpuPill:
-            return !rec && !st.gpus.empty();
-        default:
-            return !rec;
-    }
-}
-
-std::vector<HitId> GetFocusableOrder(const UiState& st) {
-    std::vector<HitId> candidates;
-    if (st.activeTab == 0) {
-        candidates = {
-            HitId::RecordBtn, HitId::PauseBtn, HitId::NavRecord, HitId::NavClips, HitId::NavSettings,
-            HitId::OpenDirBtn, HitId::TrimBtn,
-            HitId::ModeScreen, HitId::ModeGame, HitId::ModeWindow, HitId::TargetDrop, HitId::RefreshTargetBtn,
-            HitId::PreviewToggle,
-            HitId::AudioQualDrop, HitId::SysDevDrop, HitId::SysVolSlider,
-            HitId::MicToggle, HitId::CleanMicModeBtn, HitId::MicBoostBtn, HitId::MicDevDrop, HitId::MicVolSlider,
-            HitId::CodecHevc, HitId::CodecH264, HitId::CodecAv1, HitId::SizeDrop, HitId::FormatMp4, HitId::FormatMkv,
-            HitId::Fps0, HitId::Fps1, HitId::Fps2, HitId::Fps3, HitId::Fps4, HitId::Fps5, HitId::Fps6, HitId::Fps7,
-            HitId::QualPresetDrop, HitId::QualSlider,
-            HitId::AutoStopDrop, HitId::CursorToggle, HitId::OverlayCornerBtn, HitId::OverlayToggle, HitId::PostPopupToggle, HitId::SavePathPill
-        };
-    } else if (st.activeTab == 1) {
-        candidates = {HitId::RecordBtn, HitId::PauseBtn, HitId::NavRecord, HitId::NavClips, HitId::NavSettings,
-                      HitId::OpenDirBtn, HitId::TrimBtn,
-                      HitId::ClipsSearchBox, HitId::ClipsSelectAllBtn, HitId::ClipsBulkDeleteBtn,
-                      HitId::ClipsSortBtn, HitId::ClipsRefreshBtn, HitId::ClipsOpenDirBtn};
-    } else {
-        candidates = {
-            HitId::RecordBtn, HitId::PauseBtn, HitId::NavRecord, HitId::NavClips, HitId::NavSettings,
-            HitId::OpenDirBtn, HitId::TrimBtn,
-            HitId::SetHkRecBtn, HitId::SetHkPauseBtn, HitId::SetHkMicBtn, HitId::SetBrowseBtn, HitId::SetOpenDirBtn,
-            HitId::SetCursorToggle, HitId::SetBeepToggle, HitId::SetHideToggle,
-            HitId::SetOverlayCornerBtn, HitId::SetOverlayToggle, HitId::SetPostPopupToggle, HitId::SetPreviewToggle,
-            HitId::SetSepTracksToggle, HitId::SetPttToggle,
-            HitId::SetCheckUpdateBtn, HitId::SetWhatsNewBtn, HitId::SetAboutBtn
-        };
-    }
-    std::vector<HitId> out;
-    for (HitId id : candidates) {
-        if (IsHitInteractive(st, id)) out.push_back(id);
-    }
-    return out;
-}
-
-// ==================== DIRECT2D FLUENT PAINTING ====================
-
-void PaintMainWindowD2d(UiState& st) {
-    if (!st.renderer.BeginDraw()) return;
-
-    ComputeLayout(st);
-    D2dRenderer& R = st.renderer;
-    const UiLayout& L = st.layout;
-    const float W = R.DipWidth();
-    const float H = R.DipHeight();
-    const bool rec = st.engine.IsRecording();
-    const bool paused = st.engine.IsPaused();
-    const bool sysAudioOn = (st.settings.audioQualityPreset > 0);
-    const bool micOn = st.settings.enableMic;
-
-    auto isHov = [&](HitId id) noexcept { return st.hoveredHit == id; };
-    auto isPre = [&](HitId id) noexcept { return st.pressedHit == id; };
-
-    R.Clear(theme::kBg);
-    // Subtle header & footer surfaces with 1px hairline dividers
-    R.FillRoundRect(D2D1::RectF(0.0f, 0.0f, W, 54.0f), 0.0f, theme::kSidebar);
-    R.FillRoundRect(D2D1::RectF(0.0f, 53.0f, W, 54.0f), 0.0f, theme::kCardBorder);
-    R.FillRoundRect(L.footerRc, 0.0f, theme::kSidebar);
-    R.FillRoundRect(D2D1::RectF(0.0f, H - 26.0f, W, H - 25.0f), 0.0f, theme::kCardBorder);
-
-    // 1. Top Transport Header Bar
-    if (isHov(HitId::Logo)) R.FillRoundRect(L.logoRc, 8.0f, theme::kCard);
-    R.DrawLogo(D2D1::RectF(L.logoRc.left + 4.0f, L.logoRc.top + 3.0f, L.logoRc.left + 26.0f, L.logoRc.top + 25.0f));
-    R.DrawLabel(L"RecBai", D2D1::RectF(L.logoRc.left + 32.0f, L.logoRc.top, L.logoRc.right, L.logoRc.bottom),
-                TextStyle::Brand, theme::kText);
-
-    R.DrawButton(L.verRc, 7.0f, L"v" + ui::Utf8ToWide(kAppVersion),
-                 isHov(HitId::VerBadge) ? theme::kSurfaceHover : theme::kCard,
-                 theme::kCardBorder, theme::kTextMuted, TextStyle::Caption, false);
-
-    // Unified Center Transport Capsule (Timer + REC/Stop + Pause)
-    R.DrawCard(L.transportPillRc, 10.0f, theme::kWell, rec ? theme::kAccentRedDk : theme::kCardBorder);
-    const D2D1_COLOR_F timerCol = !rec ? theme::kTextSec : (paused ? theme::kAccentAmberHi : theme::kAccentGreen);
-    R.DrawLabel(st.timerText, L.timerRc, TextStyle::Timer, timerCol,
-                DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true, false, false);
-    R.FillRoundRect(D2D1::RectF(L.timerRc.right + 2.0f, L.transportPillRc.top + 7.0f,
-                                L.timerRc.right + 3.0f, L.transportPillRc.bottom - 7.0f), 0.0f, theme::kCardBorder);
-
-    float recPulse = 0.0f;
-    if (rec && !paused) {
-        const double pt = static_cast<double>(GetTickCount64() % 1400ULL) / 1400.0;
-        recPulse = 0.5f - 0.5f * static_cast<float>(std::cos(pt * 6.2831853));
-    }
-    const D2D1_COLOR_F recFill = rec ? (isHov(HitId::RecordBtn) ? theme::kAccentRed : theme::LerpColor(theme::kAccentRedDk, theme::kAccentRed, recPulse * 0.5f))
-                                     : (isPre(HitId::RecordBtn) ? theme::kAccentRedDk
-                                      : isHov(HitId::RecordBtn) ? theme::kAccentRedHi : theme::kAccentRed);
-    const D2D1_COLOR_F recBorder = (rec && !paused) ? theme::LerpColor(recFill, theme::kAccentRedHi, recPulse * 0.75f) : recFill;
-    R.DrawCard(L.recordBtnRc, 7.0f, recFill, recBorder);
-    R.DrawIcon(rec ? VectorIcon::StopSquare : VectorIcon::RecordDot,
-               D2D1::RectF(L.recordBtnRc.left + 8.0f, L.recordBtnRc.top + 6.0f, L.recordBtnRc.left + 21.0f, L.recordBtnRc.bottom - 6.0f),
-               theme::kText);
-    R.DrawLabel(rec ? L"Stop" : L"REC",
-                D2D1::RectF(L.recordBtnRc.left + 21.0f, L.recordBtnRc.top, L.recordBtnRc.right - 6.0f, L.recordBtnRc.bottom),
-                TextStyle::SmallBold, theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
-
-    R.DrawButton(L.pauseBtnRc, 7.0f, paused ? L"\u25B6" : L"\u275A\u275A",
-                 paused ? theme::Rgba(245, 166, 35, 0.22f) : (isHov(HitId::PauseBtn) ? theme::kSurfaceHover : theme::kSurface),
-                 paused ? theme::kAccentAmber : theme::kCardBorder,
-                 paused ? theme::kAccentAmberHi : theme::kText, TextStyle::SmallBold, !rec);
-
-    // Header Right: GPU Pill, Update, Window Controls
-    const D2D1_COLOR_F gpuFill = rec ? theme::kDisabledBg
-                                     : (isPre(HitId::GpuPill) ? theme::kSurfacePress
-                                      : isHov(HitId::GpuPill) ? theme::kCardHover : theme::kCard);
-    const D2D1_COLOR_F gpuBorder = (!rec && st.gpus.size() > 1)
-                                       ? (isHov(HitId::GpuPill) ? theme::kAccentAmberHi : theme::kAccentAmber)
-                                       : theme::kCardBorder;
-    R.DrawCard(L.gpuPillRc, 12.0f, gpuFill, gpuBorder);
-    R.FillRoundRect(D2D1::RectF(L.gpuPillRc.left + 9.0f, L.gpuPillRc.top + 9.5f,
-                                L.gpuPillRc.left + 16.0f, L.gpuPillRc.top + 16.5f),
-                    3.5f, rec ? theme::kAccentRedHi : theme::kAccentGreen);
-    R.DrawLabel(st.gpuPillText,
-                D2D1::RectF(L.gpuPillRc.left + 21.0f, L.gpuPillRc.top, L.gpuPillRc.right - 8.0f, L.gpuPillRc.bottom),
-                TextStyle::Caption, rec ? theme::kDisabledText : theme::kTextSec);
-
-    if (st.updateProgress >= 0) {
-        R.DrawCard(L.progressBarRc, 5.0f, theme::kWell, theme::kCardBorder);
-        const float pct = static_cast<float>(std::clamp(st.updateProgress, 0, 100)) / 100.0f;
-        const float fillW = (L.progressBarRc.right - L.progressBarRc.left - 2.0f) * pct;
-        if (fillW > 1.0f) {
-            R.FillRoundRect(D2D1::RectF(L.progressBarRc.left + 1.0f, L.progressBarRc.top + 1.0f,
-                                        L.progressBarRc.left + 1.0f + fillW, L.progressBarRc.bottom - 1.0f),
-                            4.0f, (st.updateProgress >= 100) ? theme::kAccentGreen : theme::kAccentAmber);
-        }
-    }
-
-    const bool updDisabled = rec || st.updateBusy.load(std::memory_order_acquire);
-    R.DrawButton(L.updateBtnRc, 7.0f, L"Update",
-                 isHov(HitId::UpdateBtn) ? theme::kSurfaceHover : theme::kCard,
-                 theme::kCardBorder, theme::kTextSec, TextStyle::Caption, updDisabled);
-
-    R.DrawCard(L.minBtnRc, 7.0f, isHov(HitId::MinBtn) ? theme::kSurfaceHover : theme::kCard, theme::kCardBorder);
-    R.DrawIcon(VectorIcon::Minimize, D2D1::RectF(L.minBtnRc.left + 7.0f, L.minBtnRc.top + 6.0f, L.minBtnRc.right - 7.0f, L.minBtnRc.bottom - 6.0f), theme::kTextSec, 1.5f);
-
-    R.DrawCard(L.closeBtnRc, 7.0f, isPre(HitId::CloseBtn) ? theme::kAccentRedDk : (isHov(HitId::CloseBtn) ? theme::kAccentRed : theme::kCard),
-               isHov(HitId::CloseBtn) ? theme::kAccentRed : theme::kCardBorder);
-    R.DrawIcon(VectorIcon::Close, D2D1::RectF(L.closeBtnRc.left + 8.0f, L.closeBtnRc.top + 6.0f, L.closeBtnRc.right - 8.0f, L.closeBtnRc.bottom - 6.0f), theme::kText, 1.5f);
-
-    // 2. Segmented Tab Bar & Quick Actions (Preview 3 Top-Bar Navigation)
-    R.DrawCard(L.tabGroupRc, 9.0f, theme::kWell, theme::kCardBorder);
-    R.DrawCard(D2D1::RectF(st.animNavX, L.navRecordRc.top, st.animNavX + 88.0f, L.navRecordRc.bottom),
-               6.0f, theme::kSurfaceHover, theme::Rgba(62, 68, 82));
-    auto drawTabLabel = [&](const D2D1_RECT_F& rc, HitId id, int tabIdx, const wchar_t* label) {
-        const bool active = (st.activeTab == tabIdx);
-        R.DrawLabel(label, rc, active ? TextStyle::SmallBold : TextStyle::Small,
-                    active ? theme::kText : (isHov(id) ? theme::kText : theme::kTextMuted),
-                    DWRITE_TEXT_ALIGNMENT_CENTER);
-    };
-    drawTabLabel(L.navRecordRc, HitId::NavRecord, 0, L"Record");
-    drawTabLabel(L.navClipsRc, HitId::NavClips, 1, L"Clips");
-    drawTabLabel(L.navSettingsRc, HitId::NavSettings, 2, L"Settings");
-
-    R.DrawLabel(st.storageText, L.storageRc, TextStyle::Caption, theme::kTextMuted,
-                DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true, false, false);
-
-    R.DrawCard(L.openDirBtnRc, 7.0f, isHov(HitId::OpenDirBtn) ? theme::kSurfaceHover : theme::kCard, theme::kCardBorder);
-    R.DrawIcon(VectorIcon::Folder, D2D1::RectF(L.openDirBtnRc.left + 9.0f, L.openDirBtnRc.top + 7.0f, L.openDirBtnRc.left + 23.0f, L.openDirBtnRc.bottom - 7.0f), theme::kTextSec, 1.4f);
-    R.DrawLabel(L"Videos", D2D1::RectF(L.openDirBtnRc.left + 26.0f, L.openDirBtnRc.top, L.openDirBtnRc.right - 6.0f, L.openDirBtnRc.bottom), TextStyle::Small, theme::kText);
-
-    const bool trimDisabled = rec || st.lastSavedPath.empty() || st.trimStudio.IsBusy();
-    const D2D1_COLOR_F trimFill = trimDisabled ? theme::kDisabledBg : (isHov(HitId::TrimBtn) ? theme::kAccentAmberHi : theme::kAccentAmber);
-    R.DrawCard(L.trimBtnRc, 7.0f, trimFill, trimDisabled ? theme::kCardBorder : trimFill);
-    R.DrawIcon(VectorIcon::Scissors, D2D1::RectF(L.trimBtnRc.left + 9.0f, L.trimBtnRc.top + 7.0f, L.trimBtnRc.left + 23.0f, L.trimBtnRc.bottom - 7.0f),
-               trimDisabled ? theme::kDisabledText : theme::kDarkText, 1.5f);
-    R.DrawLabel(L"Trim Studio", D2D1::RectF(L.trimBtnRc.left + 25.0f, L.trimBtnRc.top, L.trimBtnRc.right - 6.0f, L.trimBtnRc.bottom),
-                TextStyle::SmallBold, trimDisabled ? theme::kDisabledText : theme::kDarkText);
-
-    // 3. Active Tab Content
-    if (st.activeTab == 0) {
-        // Source Strip Card
-        R.DrawCard(L.sourceCardRc, 10.0f, theme::kCard, theme::kCardBorder);
-        auto drawModePill = [&](const D2D1_RECT_F& rc, HitId id, int modeIdx, VectorIcon ico, const wchar_t* label) {
-            const bool sel = (st.settings.captureMode == modeIdx);
-            const D2D1_COLOR_F fill = rec ? theme::kDisabledBg : (sel ? theme::kSurfaceHover : (isHov(id) ? theme::kSurface : theme::kWell));
-            R.DrawCard(rc, 6.0f, fill, (!rec && sel) ? theme::kAccentAmber : theme::kCardBorder);
-            const D2D1_COLOR_F fg = rec ? theme::kDisabledText : (sel ? theme::kText : theme::kTextSec);
-            R.DrawIcon(ico, D2D1::RectF(rc.left + 7.0f, rc.top + 6.0f, rc.left + 21.0f, rc.bottom - 6.0f), (!rec && sel) ? theme::kAccentAmberHi : fg, 1.4f);
-            R.DrawLabel(label, D2D1::RectF(rc.left + 24.0f, rc.top, rc.right - 4.0f, rc.bottom), sel ? TextStyle::SmallBold : TextStyle::Caption, fg);
-        };
-        drawModePill(L.modeScreenRc, HitId::ModeScreen, 0, VectorIcon::Monitor, L"Screen");
-        drawModePill(L.modeGameRc, HitId::ModeGame, 1, VectorIcon::Gamepad, L"Game");
-        drawModePill(L.modeWindowRc, HitId::ModeWindow, 2, VectorIcon::Window, L"Window");
-
-        const bool targetEnabled = !rec && (st.settings.captureMode == 0 || st.settings.captureMode == 2);
-        R.DrawDropdownField(L.targetDropRc, ActiveTargetLabel(st), isHov(HitId::TargetDrop), st.openDropdownId == HitId::TargetDrop, !targetEnabled);
-        R.DrawCard(L.refreshTargetRc, 7.0f, rec ? theme::kDisabledBg : (isHov(HitId::RefreshTargetBtn) ? theme::kSurfaceHover : theme::kSurface), theme::kCardBorder);
-        R.DrawIcon(VectorIcon::Refresh, D2D1::RectF(L.refreshTargetRc.left + 7.0f, L.refreshTargetRc.top + 6.0f, L.refreshTargetRc.right - 7.0f, L.refreshTargetRc.bottom - 6.0f), rec ? theme::kDisabledText : theme::kTextSec, 1.4f);
-
-        // Live Confidence Preview Card
-        R.DrawCard(L.previewCardRc, 10.0f, theme::kCard, theme::kCardBorder);
-        wchar_t specBuf[96]{};
-        std::swprintf(specBuf, 96, L"LIVE PREVIEW  \u2022  %ls  \u2022  %u FPS  \u2022  %d%%",
-                      CodecShortName(st.settings.codec), FpsIndexToValue(st.settings.fpsIndex), st.settings.qualityPercent);
-        R.DrawLabel(specBuf, D2D1::RectF(L.previewCardRc.left + 12.0f, L.previewCardRc.top + 9.0f, L.previewToggleRc.left - 8.0f, L.previewCardRc.top + 27.0f), TextStyle::Section, theme::kTextMuted);
-        R.DrawToggleSwitchAnimated(L.previewToggleRc, st.animTogPreview, isHov(HitId::PreviewToggle), rec);
-
-        R.DrawCard(L.previewStageRc, 8.0f, theme::kWell, theme::kCardBorder);
-        if (rec) {
-            const float cy = (L.previewStageRc.top + L.previewStageRc.bottom) * 0.5f;
-            R.DrawLabel(paused ? L"RECORDING PAUSED" : L"\u25CF  CAPTURING LIVE FRAMES",
-                        D2D1::RectF(L.previewStageRc.left + 12.0f, cy - 22.0f, L.previewStageRc.right - 12.0f, cy + 4.0f),
-                        TextStyle::Title, paused ? theme::kAccentAmberHi : theme::kAccentRedHi, DWRITE_TEXT_ALIGNMENT_CENTER);
-            R.DrawLabel(st.telemetryText,
-                        D2D1::RectF(L.previewStageRc.left + 12.0f, cy + 6.0f, L.previewStageRc.right - 12.0f, cy + 26.0f),
-                        TextStyle::Small, theme::kTextSec, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true, false, false);
-        } else if (st.settings.livePreview && R.HasPreviewFrame()) {
-            R.DrawPreviewFrame(D2D1::RectF(L.previewStageRc.left + 2.0f, L.previewStageRc.top + 2.0f,
-                                           L.previewStageRc.right - 2.0f, L.previewStageRc.bottom - 2.0f), 7.0f);
-            const bool diffAdapter = st.previewIsCrossGpu && st.previewCrossGpu.Device() &&
-                                     (st.previewCrossGpu.Info().adapterIndex != st.renderer.Gpu().Info().adapterIndex);
-            const D2D1_RECT_F badgeRc{L.previewStageRc.left + 10.0f, L.previewStageRc.top + 10.0f,
-                                      L.previewStageRc.left + (diffAdapter ? 148.0f : 106.0f), L.previewStageRc.top + 30.0f};
-            R.FillRoundRect(badgeRc, 6.0f, theme::Rgba(12, 14, 18, 0.84f));
-            R.FillRoundRect(D2D1::RectF(badgeRc.left + 8.0f, badgeRc.top + 7.0f, badgeRc.left + 14.0f, badgeRc.top + 13.0f), 3.0f, theme::kAccentGreen);
-            R.DrawLabel(diffAdapter ? L"LIVE 15 FPS \u2022 X-GPU" : L"LIVE 15 FPS",
-                        D2D1::RectF(badgeRc.left + 19.0f, badgeRc.top, badgeRc.right - 6.0f, badgeRc.bottom),
-                        TextStyle::Caption, theme::kText);
-        } else {
-            const float cx = (L.previewStageRc.left + L.previewStageRc.right) * 0.5f;
-            const float cy = (L.previewStageRc.top + L.previewStageRc.bottom) * 0.5f;
-            const VectorIcon modeIco = (st.settings.captureMode == 0) ? VectorIcon::Monitor
-                                     : (st.settings.captureMode == 1) ? VectorIcon::Gamepad : VectorIcon::Window;
-            R.DrawIcon(modeIco, D2D1::RectF(cx - 18.0f, cy - 42.0f, cx + 18.0f, cy - 10.0f), theme::kTextMuted, 1.8f);
-            const std::wstring msg = st.settings.livePreview
-                                         ? (st.previewNotice.empty() ? L"Waiting for frame..." : st.previewNotice)
-                                         : ActiveTargetLabel(st);
-            R.DrawLabel(msg, D2D1::RectF(L.previewStageRc.left + 16.0f, cy - 4.0f, L.previewStageRc.right - 16.0f, cy + 16.0f),
-                        TextStyle::Small, theme::kTextSec, DWRITE_TEXT_ALIGNMENT_CENTER);
-            if (!st.settings.livePreview) {
-                R.DrawButton(L.enablePreviewBtnRc, 8.0f, L"Enable Live Preview",
-                             isHov(HitId::EnablePreviewBtn) ? theme::kSurfaceHover : theme::kSurface,
-                             theme::kCardBorder, theme::kText, TextStyle::Small, false);
-            }
-        }
-
-        // Dual Symmetrical Audio Mixer Card (Game Audio | Microphone)
-        R.DrawCard(L.audioCardRc, 10.0f, theme::kCard, theme::kCardBorder);
-        R.DrawCard(L.gamePanelRc, 8.0f, theme::kWell, theme::kCardBorder);
-        R.DrawCard(L.micPanelRc, 8.0f, theme::kWell, theme::kCardBorder);
-
-        const float gL = L.gamePanelRc.left + 10.0f;
-        R.DrawLabel(L"GAME AUDIO", D2D1::RectF(gL, L.audioQualDropRc.top, L.audioQualDropRc.left - 4.0f, L.audioQualDropRc.bottom), TextStyle::Section, theme::kTextMuted);
-        R.DrawDropdownField(L.audioQualDropRc, AudioPresetLabel(st.settings.audioQualityPreset), isHov(HitId::AudioQualDrop), st.openDropdownId == HitId::AudioQualDrop, rec);
-        R.DrawDropdownField(L.sysDevDropRc, SelectedAudioDeviceLabel(st.sysDevices, st.settings.sysAudioDeviceId, L"Default Output"), isHov(HitId::SysDevDrop), st.openDropdownId == HitId::SysDevDrop, rec || !sysAudioOn);
-        R.DrawLabel(L"Vol", D2D1::RectF(gL, L.sysVolSliderRc.top, gL + 28.0f, L.sysVolSliderRc.bottom), TextStyle::Caption, sysAudioOn ? theme::kTextSec : theme::kDisabledText);
-        R.DrawSlider(L.sysVolSliderRc, static_cast<float>(st.settings.systemVolumePct) / 150.0f, theme::kAccentAmber, isHov(HitId::SysVolSlider) || st.draggingSlider == HitId::SysVolSlider, !sysAudioOn);
-        wchar_t volBuf[16]{};
-        std::swprintf(volBuf, 16, L"%d%%", st.settings.systemVolumePct);
-        R.DrawLabel(volBuf, L.sysVolValRc, TextStyle::Caption, sysAudioOn ? theme::kTextSec : theme::kDisabledText,
-                    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true, false, false);
-        R.DrawSegmentedVuMeter(L.sysVuRc, sysAudioOn ? st.sysPeak : 0.0f, 24, sysAudioOn ? st.sysPeakHold : -1.0f);
-
-        const float mL = L.micPanelRc.left + 10.0f;
-        const bool micLiveMuted = rec && micOn && st.engine.IsMicMuted();
-        R.DrawLabel(micLiveMuted ? L"MUTE" : L"MIC", D2D1::RectF(mL, L.micToggleRc.top, L.micToggleRc.left - 2.0f, L.micToggleRc.bottom),
-                    TextStyle::Section, micLiveMuted ? theme::kAccentRedHi : theme::kTextMuted);
-        R.DrawToggleSwitchAnimated(L.micToggleRc, rec ? (micLiveMuted ? 0.0f : 1.0f) : st.animTogMic,
-                                   isHov(HitId::MicToggle), rec && (!micOn || st.settings.pushToTalk));
-        const bool cleanActive = micOn && st.settings.cleanMicMode > 0;
-        R.DrawButton(L.cleanMicModeRc, 6.0f, CleanMicModeLabel(st.settings.cleanMicMode),
-                     cleanActive ? theme::Rgba(26, 56, 46) : (isHov(HitId::CleanMicModeBtn) ? theme::kSurfaceHover : theme::kSurface),
-                     cleanActive ? theme::kAccentGreen : theme::kCardBorder,
-                     cleanActive ? theme::kText : theme::kTextSec, TextStyle::Caption, rec || !micOn);
-        const bool boostActive = micOn && st.settings.micBoostDb > 0;
-        R.DrawButton(L.micBoostRc, 6.0f, MicBoostLabel(st.settings.micBoostDb),
-                     boostActive ? theme::Rgba(62, 46, 20) : (isHov(HitId::MicBoostBtn) ? theme::kSurfaceHover : theme::kSurface),
-                     boostActive ? theme::kAccentAmber : theme::kCardBorder,
-                     boostActive ? theme::kAccentAmberHi : theme::kTextSec, TextStyle::Caption, rec || !micOn);
-        R.DrawDropdownField(L.micDevDropRc, SelectedAudioDeviceLabel(st.micDevices, st.settings.micAudioDeviceId, L"Default Microphone"), isHov(HitId::MicDevDrop), st.openDropdownId == HitId::MicDevDrop, rec || !micOn);
-        R.DrawLabel(L"Vol", D2D1::RectF(mL, L.micVolSliderRc.top, mL + 28.0f, L.micVolSliderRc.bottom), TextStyle::Caption, micOn ? theme::kTextSec : theme::kDisabledText);
-        R.DrawSlider(L.micVolSliderRc, static_cast<float>(st.settings.micVolumePct) / 150.0f, theme::kAccentGreen, isHov(HitId::MicVolSlider) || st.draggingSlider == HitId::MicVolSlider, !micOn);
-        std::swprintf(volBuf, 16, L"%d%%", st.settings.micVolumePct);
-        R.DrawLabel(volBuf, L.micVolValRc, TextStyle::Caption, micOn ? theme::kTextSec : theme::kDisabledText,
-                    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true, false, false);
-        R.DrawSegmentedVuMeter(L.micVuRc, micOn ? st.micPeak : 0.0f, 24, micOn ? st.micPeakHold : -1.0f);
-
-        // Right Column: Video & Encoder Card
-        R.DrawCard(L.videoCardRc, 10.0f, theme::kCard, theme::kCardBorder);
-        const float vL = L.videoCardRc.left + 12.0f;
-        R.DrawLabel(L"VIDEO & ENCODER", D2D1::RectF(vL, L.videoCardRc.top + 8.0f, L.videoCardRc.right - 12.0f, L.videoCardRc.top + 22.0f), TextStyle::Section, theme::kTextMuted);
-
-        R.DrawLabel(L"Codec", D2D1::RectF(vL, L.codecRc[0].top, vL + 52.0f, L.codecRc[0].bottom), TextStyle::Small, theme::kTextSec);
-        const wchar_t* codecLbls[3] = {L"HEVC", L"H.264", L"AV1"};
-        const HitId codecIds[3] = {HitId::CodecHevc, HitId::CodecH264, HitId::CodecAv1};
-        for (int i = 0; i < 3; ++i) {
-            const bool disabled = rec || (i == 2 && !st.av1Supported);
-            const bool sel = !disabled && (st.settings.codec == i);
-            R.DrawButton(L.codecRc[i], 6.0f, codecLbls[i],
-                         sel ? theme::kSurfaceHover : (isHov(codecIds[i]) ? theme::kSurface : theme::kWell),
-                         sel ? theme::kAccentAmber : theme::kCardBorder,
-                         sel ? theme::kText : theme::kTextSec, sel ? TextStyle::SmallBold : TextStyle::Small, disabled);
-        }
-
-        R.DrawLabel(L"Size", D2D1::RectF(vL, L.sizeDropRc.top, vL + 52.0f, L.sizeDropRc.bottom), TextStyle::Small, theme::kTextSec);
-        R.DrawDropdownField(L.sizeDropRc, ResolutionLabel(st.settings.resolution), isHov(HitId::SizeDrop), st.openDropdownId == HitId::SizeDrop, rec);
-        const bool isMp4 = (st.settings.outputFormat == 0);
-        R.DrawButton(L.formatMp4Rc, 6.0f, L"MP4", isMp4 ? theme::kSurfaceHover : (isHov(HitId::FormatMp4) ? theme::kSurface : theme::kWell),
-                     isMp4 ? theme::kAccentAmber : theme::kCardBorder, isMp4 ? theme::kText : theme::kTextSec, isMp4 ? TextStyle::SmallBold : TextStyle::Caption, rec);
-        R.DrawButton(L.formatMkvRc, 6.0f, L"MKV", !isMp4 ? theme::kSurfaceHover : (isHov(HitId::FormatMkv) ? theme::kSurface : theme::kWell),
-                     !isMp4 ? theme::kAccentAmber : theme::kCardBorder, !isMp4 ? theme::kText : theme::kTextSec, !isMp4 ? TextStyle::SmallBold : TextStyle::Caption, rec);
-
-        R.DrawLabel(L"FPS", D2D1::RectF(vL, L.fpsRc[0].top, vL + 52.0f, L.fpsRc[0].bottom), TextStyle::Small, theme::kTextSec);
-        const wchar_t* fpsLbls[8] = {L"30", L"48", L"60", L"75", L"90", L"120", L"144", L"165"};
-        for (int i = 0; i < 8; ++i) {
-            const bool sel = (st.settings.fpsIndex == i);
-            const HitId fid = static_cast<HitId>(static_cast<int>(HitId::Fps0) + i);
-            R.DrawButton(L.fpsRc[i], 5.0f, fpsLbls[i],
-                         sel ? theme::kSurfaceHover : (isHov(fid) ? theme::kSurface : theme::kWell),
-                         sel ? theme::kAccentAmber : theme::kCardBorder,
-                         sel ? theme::kText : theme::kTextSec, sel ? TextStyle::SmallBold : TextStyle::Caption, rec);
-        }
-
-        R.DrawLabel(L"Quality", D2D1::RectF(vL, L.qualPresetDropRc.top, vL + 52.0f, L.qualPresetDropRc.bottom), TextStyle::Small, theme::kTextSec);
-        R.DrawDropdownField(L.qualPresetDropRc, QualityPresetLabel(st.settings.videoQualityPreset), isHov(HitId::QualPresetDrop), st.openDropdownId == HitId::QualPresetDrop, rec);
-        wchar_t qBuf[32]{};
-        std::swprintf(qBuf, 32, L"%d%% \u2022 QP %u", st.settings.qualityPercent, QualityPercentToQp(st.settings.qualityPercent));
-        R.DrawLabel(qBuf, L.qualReadoutRc, TextStyle::Caption, theme::kAccentAmberHi,
-                    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true, false, false);
-        R.DrawSlider(L.qualSliderRc, static_cast<float>(std::clamp(st.settings.qualityPercent, 10, 100) - 10) / 90.0f,
-                     theme::kAccentAmber, isHov(HitId::QualSlider) || st.draggingSlider == HitId::QualSlider, rec);
-
-        // Right Column: Automations & Output Card
-        R.DrawCard(L.autoCardRc, 10.0f, theme::kCard, theme::kCardBorder);
-        const float uL = L.autoCardRc.left + 12.0f;
-        R.DrawLabel(L"SESSION & OUTPUT", D2D1::RectF(uL, L.autoCardRc.top + 8.0f, L.autoCardRc.right - 12.0f, L.autoCardRc.top + 22.0f), TextStyle::Section, theme::kTextMuted);
-        R.DrawLabel(L"Auto-Stop", D2D1::RectF(uL, L.autoStopDropRc.top, uL + 64.0f, L.autoStopDropRc.bottom), TextStyle::Small, theme::kTextSec);
-        R.DrawDropdownField(L.autoStopDropRc, AutoStopLabel(st.settings.autoStopMode), isHov(HitId::AutoStopDrop), st.openDropdownId == HitId::AutoStopDrop, rec);
-        R.DrawLabel(L"Capture Cursor", D2D1::RectF(uL, L.cursorToggleRc.top, L.cursorToggleRc.left - 8.0f, L.cursorToggleRc.bottom), TextStyle::Small, theme::kTextSec);
-        R.DrawToggleSwitchAnimated(L.cursorToggleRc, st.animTogCursor, isHov(HitId::CursorToggle), rec);
-        R.DrawLabel(L"In-Game Status Overlay", D2D1::RectF(uL, L.overlayToggleRc.top, L.overlayCornerRc.left - 6.0f, L.overlayToggleRc.bottom), TextStyle::Small, theme::kTextSec);
-        R.DrawButton(L.overlayCornerRc, 5.0f, OverlayCornerShortLabel(st.settings.overlayCorner),
-                     isHov(HitId::OverlayCornerBtn) ? theme::kSurfaceHover : theme::kSurface,
-                     theme::kCardBorder, theme::kTextSec, TextStyle::Caption, rec || !st.settings.showOverlay);
-        R.DrawToggleSwitchAnimated(L.overlayToggleRc, st.animTogOverlay, isHov(HitId::OverlayToggle), rec);
-        R.DrawLabel(L"Review & Trim Popup", D2D1::RectF(uL, L.postPopupToggleRc.top, L.postPopupToggleRc.left - 8.0f, L.postPopupToggleRc.bottom), TextStyle::Small, theme::kTextSec);
-        R.DrawToggleSwitchAnimated(L.postPopupToggleRc, st.animTogPostPopup, isHov(HitId::PostPopupToggle), rec);
-
-        R.DrawCard(L.savePathPillRc, 7.0f, rec ? theme::kDisabledBg : (isHov(HitId::SavePathPill) ? theme::kSurfaceHover : theme::kWell), theme::kCardBorder);
-        R.DrawLabel(L"Save: " + (st.settings.outputDir.empty() ? GetDefaultVideosDir() : st.settings.outputDir),
-                    D2D1::RectF(L.savePathPillRc.left + 10.0f, L.savePathPillRc.top, L.savePathPillRc.right - 10.0f, L.savePathPillRc.bottom),
-                    TextStyle::Caption, rec ? theme::kDisabledText : theme::kTextMuted);
-    } else if (st.activeTab == 1) {
-        // Clips Library tab (Full Width!)
-        R.DrawCard(L.clipsCardRc, 10.0f, theme::kCard, theme::kCardBorder);
-        wchar_t hdr[96]{};
-        std::swprintf(hdr, 96, L"CLIPS (%zu)", L.filteredClipIndices.size());
-        R.DrawLabel(hdr, D2D1::RectF(L.clipsCardRc.left + 16.0f, L.clipsCardRc.top + 14.0f, L.clipsSearchRc.left - 10.0f, L.clipsCardRc.top + 36.0f), TextStyle::Title, theme::kText);
-
-        R.DrawCard(L.clipsSearchRc, 7.0f, theme::kWell, st.clipsSearchFocused ? theme::kAccentAmber : (isHov(HitId::ClipsSearchBox) ? theme::kSurfaceHover : theme::kCardBorder));
-        R.DrawIcon(VectorIcon::Search, D2D1::RectF(L.clipsSearchRc.left + 8.0f, L.clipsSearchRc.top + 6.0f, L.clipsSearchRc.left + 21.0f, L.clipsSearchRc.bottom - 6.0f), theme::kTextMuted, 1.3f);
-        const std::wstring searchDisp = st.clipsSearchQuery.empty()
-                                            ? (st.clipsSearchFocused ? L"|" : L"Filter clips...")
-                                            : (st.clipsSearchFocused ? (st.clipsSearchQuery + L"|") : st.clipsSearchQuery);
-        R.DrawLabel(searchDisp, D2D1::RectF(L.clipsSearchRc.left + 26.0f, L.clipsSearchRc.top, L.clipsSearchRc.right - 8.0f, L.clipsSearchRc.bottom),
-                    TextStyle::Small, st.clipsSearchQuery.empty() ? theme::kTextMuted : theme::kText);
-
-        const bool allSel = !L.filteredClipIndices.empty() &&
-                            std::all_of(L.filteredClipIndices.begin(), L.filteredClipIndices.end(), [&](int idx) {
-                                return st.selectedClips.find(st.clips[static_cast<size_t>(idx)].fullPath) != st.selectedClips.end();
-                            });
-        R.DrawButton(L.clipsSelectAllRc, 7.0f, allSel ? L"Clear" : L"Select",
-                     isHov(HitId::ClipsSelectAllBtn) ? theme::kSurfaceHover : theme::kSurface,
-                     theme::kCardBorder, theme::kText, TextStyle::Caption, L.filteredClipIndices.empty());
-        if (!st.selectedClips.empty()) {
-            wchar_t delLbl[32]{};
-            std::swprintf(delLbl, 32, L"Delete (%zu)", st.selectedClips.size());
-            R.DrawButton(L.clipsBulkDelRc, 7.0f, delLbl,
-                         isHov(HitId::ClipsBulkDeleteBtn) ? theme::kAccentRedHi : theme::kAccentRed,
-                         theme::kAccentRed, theme::kText, TextStyle::SmallBold, rec);
-        }
-        R.DrawButton(L.clipsSortRc, 7.0f, ClipsSortLabel(st.settings.clipsSortMode),
-                     isHov(HitId::ClipsSortBtn) ? theme::kSurfaceHover : theme::kSurface,
-                     theme::kCardBorder, theme::kText, TextStyle::Caption, false);
-        R.DrawButton(L.clipsRefreshRc, 7.0f, L"Refresh", isHov(HitId::ClipsRefreshBtn) ? theme::kSurfaceHover : theme::kSurface, theme::kCardBorder, theme::kText, TextStyle::Caption, false);
-        R.DrawButton(L.clipsOpenDirRc, 7.0f, L"Folder", isHov(HitId::ClipsOpenDirBtn) ? theme::kSurfaceHover : theme::kSurface, theme::kCardBorder, theme::kText, TextStyle::Caption, false);
-
-        if (L.filteredClipIndices.empty()) {
-            const std::wstring emptyMsg = st.clips.empty()
-                ? (L"No recordings found in your save folder yet.\nPress " +
-                   FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord) + L" to record your first clip.")
-                : L"No clips match your filter.";
-            R.DrawLabel(emptyMsg, L.clipsListRc, TextStyle::Body, theme::kTextMuted,
-                        DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true);
-        } else {
-            R.PushClip(L.clipsListRc);
-            for (const auto& row : L.clipRows) {
-                const auto& clip = st.clips[static_cast<size_t>(row.clipIndex)];
-                const bool rowHov = (st.hoveredClipRow == row.clipIndex);
-                const bool rowSel = (st.selectedClips.find(clip.fullPath) != st.selectedClips.end());
-                R.DrawCard(row.rowRc, 8.0f,
-                           rowSel ? theme::Rgba(44, 38, 26) : (rowHov ? theme::kSurfaceHover : theme::kSurface),
-                           rowSel ? theme::kAccentAmber : theme::kCardBorder);
-                R.DrawCheckbox(row.checkRc, rowSel, rowHov && st.hoveredClipAction == 4);
-
-                R.DrawCard(row.thumbRc, 5.0f, theme::kWell, theme::kCardBorder);
-                if (clip.thumbBmp) {
-                    R.DrawClipThumbnail(clip.thumbBmp.Get(),
-                                        D2D1::RectF(row.thumbRc.left + 1.0f, row.thumbRc.top + 1.0f,
-                                                    row.thumbRc.right - 1.0f, row.thumbRc.bottom - 1.0f), 4.0f);
-                } else {
-                    const float tcx = (row.thumbRc.left + row.thumbRc.right) * 0.5f;
-                    const float tcy = (row.thumbRc.top + row.thumbRc.bottom) * 0.5f;
-                    R.DrawIcon(VectorIcon::Film, D2D1::RectF(tcx - 8.0f, tcy - 8.0f, tcx + 8.0f, tcy + 8.0f), theme::kTextMuted, 1.3f);
-                }
-                if (!clip.durationText.empty()) {
-                    const D2D1_RECT_F badge{row.thumbRc.right - 38.0f, row.thumbRc.bottom - 15.0f,
-                                            row.thumbRc.right - 3.0f, row.thumbRc.bottom - 3.0f};
-                    R.FillRoundRect(badge, 3.0f, theme::Rgba(10, 12, 16, 0.86f));
-                    R.DrawLabel(clip.durationText, badge, TextStyle::Caption, theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
-                }
-
-                const float txtL = row.thumbRc.right + 10.0f;
-                R.DrawLabel(clip.fileName, D2D1::RectF(txtL, row.rowRc.top + 8.0f, row.playRc.left - 10.0f, row.rowRc.top + 28.0f), TextStyle::SmallBold, theme::kText);
-                wchar_t meta[96]{};
-                std::swprintf(meta, 96, L"%.2f MB  \u2022  %ls",
-                              static_cast<double>(clip.sizeBytes) / (1024.0 * 1024.0), clip.dateText.c_str());
-                R.DrawLabel(meta, D2D1::RectF(txtL, row.rowRc.top + 28.0f, row.playRc.left - 10.0f, row.rowRc.bottom - 8.0f), TextStyle::Caption, theme::kTextMuted);
-
-                R.DrawButton(row.playRc, 6.0f, L"Play", (rowHov && st.hoveredClipAction == 1) ? theme::kSurfaceHover : theme::kCard, theme::kCardBorder, theme::kText, TextStyle::Caption, false);
-                R.DrawButton(row.trimRc, 6.0f, L"Trim", (rowHov && st.hoveredClipAction == 2) ? theme::kAccentAmber : theme::kCard,
-                             (rowHov && st.hoveredClipAction == 2) ? theme::kAccentAmber : theme::kCardBorder,
-                             (rowHov && st.hoveredClipAction == 2) ? theme::kDarkText : theme::kText, TextStyle::Caption, rec);
-                R.DrawButton(row.delRc, 6.0f, L"Delete", (rowHov && st.hoveredClipAction == 3) ? theme::kAccentRed : theme::kCard, theme::kCardBorder, theme::kText, TextStyle::Caption, rec);
-            }
-            R.PopClip();
-            if (static_cast<int>(L.filteredClipIndices.size()) > L.clipsVisibleRows) {
-                const float trackTop = L.clipsListRc.top + 2.0f;
-                const float trackBot = L.clipsListRc.bottom - 2.0f;
-                const float trackH = std::max(12.0f, trackBot - trackTop);
-                const float thumbH = std::max(24.0f, trackH * (static_cast<float>(L.clipsVisibleRows) / static_cast<float>(L.filteredClipIndices.size())));
-                const int maxScroll = std::max(1, static_cast<int>(L.filteredClipIndices.size()) - L.clipsVisibleRows);
-                const float scrollNorm = std::clamp(st.animClipsScroll / static_cast<float>(maxScroll), 0.0f, 1.0f);
-                const float thumbY = trackTop + (trackH - thumbH) * scrollNorm;
-                R.FillRoundRect(D2D1::RectF(L.clipsListRc.right - 5.0f, trackTop, L.clipsListRc.right - 1.0f, trackBot), 2.0f, theme::kWell);
-                R.FillRoundRect(D2D1::RectF(L.clipsListRc.right - 5.0f, thumbY, L.clipsListRc.right - 1.0f, thumbY + thumbH), 2.0f, theme::kCardBorder);
-            }
-        }
-    } else {
-        // Settings tab (Full Width 2-Column)
-        R.DrawCard(L.setHotkeysCardRc, 10.0f, theme::kCard, theme::kCardBorder);
-        const float hL = L.setHotkeysCardRc.left + 16.0f;
-        R.DrawLabel(L"HOTKEYS & STORAGE", D2D1::RectF(hL, L.setHotkeysCardRc.top + 12.0f, L.setHotkeysCardRc.right - 16.0f, L.setHotkeysCardRc.top + 28.0f), TextStyle::Section, theme::kTextMuted);
-
-        const std::wstring recK = (st.listeningHotkey == 1) ? L"Press key..." : FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord);
-        const std::wstring pauK = (st.listeningHotkey == 2) ? L"Press key..." : FormatHotkey(st.settings.hotkeyPauseMod, st.settings.hotkeyPause);
-        const std::wstring micK = (st.listeningHotkey == 3) ? L"Press key..." : FormatHotkey(st.settings.hotkeyMicMuteMod, st.settings.hotkeyMicMute);
-        R.DrawLabel(L"Start / Stop Hotkey", D2D1::RectF(hL, L.setHkRecRc.top, L.setHkRecRc.left - 8.0f, L.setHkRecRc.bottom), TextStyle::Small, theme::kText);
-        R.DrawButton(L.setHkRecRc, 7.0f, recK, (st.listeningHotkey == 1) ? theme::kAccentAmber : (isHov(HitId::SetHkRecBtn) ? theme::kSurfaceHover : theme::kSurface),
-                     (st.listeningHotkey == 1) ? theme::kAccentAmber : theme::kCardBorder, (st.listeningHotkey == 1) ? theme::kDarkText : theme::kText, TextStyle::SmallBold, rec);
-        R.DrawLabel(L"Pause / Resume Hotkey", D2D1::RectF(hL, L.setHkPauseRc.top, L.setHkPauseRc.left - 8.0f, L.setHkPauseRc.bottom), TextStyle::Small, theme::kText);
-        R.DrawButton(L.setHkPauseRc, 7.0f, pauK, (st.listeningHotkey == 2) ? theme::kAccentAmber : (isHov(HitId::SetHkPauseBtn) ? theme::kSurfaceHover : theme::kSurface),
-                     (st.listeningHotkey == 2) ? theme::kAccentAmber : theme::kCardBorder, (st.listeningHotkey == 2) ? theme::kDarkText : theme::kText, TextStyle::SmallBold, rec);
-        R.DrawLabel(st.settings.pushToTalk ? L"Push-to-Talk Hotkey" : L"Mic Mute Hotkey", D2D1::RectF(hL, L.setHkMicRc.top, L.setHkMicRc.left - 8.0f, L.setHkMicRc.bottom), TextStyle::Small, theme::kText);
-        R.DrawButton(L.setHkMicRc, 7.0f, micK, (st.listeningHotkey == 3) ? theme::kAccentAmber : (isHov(HitId::SetHkMicBtn) ? theme::kSurfaceHover : theme::kSurface),
-                     (st.listeningHotkey == 3) ? theme::kAccentAmber : theme::kCardBorder, (st.listeningHotkey == 3) ? theme::kDarkText : theme::kText, TextStyle::SmallBold, rec);
-
-        R.DrawLabel(L"Output Save Folder", D2D1::RectF(hL, L.setSavePathRc.top - 20.0f, L.setHotkeysCardRc.right - 16.0f, L.setSavePathRc.top - 2.0f), TextStyle::Small, theme::kTextSec);
-        R.DrawCard(L.setSavePathRc, 7.0f, theme::kWell, theme::kCardBorder);
-        R.DrawLabel(st.settings.outputDir.empty() ? GetDefaultVideosDir() : st.settings.outputDir,
-                    D2D1::RectF(L.setSavePathRc.left + 10.0f, L.setSavePathRc.top, L.setSavePathRc.right - 10.0f, L.setSavePathRc.bottom), TextStyle::Small, theme::kTextSec);
-        R.DrawButton(L.setBrowseRc, 7.0f, L"Choose Folder...", isHov(HitId::SetBrowseBtn) ? theme::kSurfaceHover : theme::kSurface, theme::kCardBorder, theme::kText, TextStyle::Small, rec);
-        R.DrawButton(L.setOpenDirRc, 7.0f, L"Open Folder", isHov(HitId::SetOpenDirBtn) ? theme::kSurfaceHover : theme::kSurface, theme::kCardBorder, theme::kText, TextStyle::Small, false);
-
-        R.DrawCard(L.setAboutCardRc, 10.0f, theme::kCard, theme::kCardBorder);
-        const float aL = L.setAboutCardRc.left + 16.0f;
-        const float aR = L.setAboutCardRc.right - 16.0f;
-        R.DrawLabel(L"RECBAI STUDIO", D2D1::RectF(aL, L.setAboutCardRc.top + 12.0f, aR, L.setAboutCardRc.top + 28.0f), TextStyle::Section, theme::kTextMuted);
-        R.DrawLabel(L"RecBai v" + ui::Utf8ToWide(kAppVersion) + L"  (Pure Win32 + Direct2D / D3D11)",
-                    D2D1::RectF(aL, L.setAboutCardRc.top + 36.0f, aR, L.setAboutCardRc.top + 58.0f), TextStyle::BodyBold, theme::kText);
-        R.DrawLabel(L"Zero-copy GPU screen & game recorder with Direct2D Trim Studio, Clips Library, and Clean Mic DSP.\nShortcuts: Ctrl+1/2/3 tabs  •  Tab/Space/Arrows  •  Built by leebayouk & Gemini.",
-                    D2D1::RectF(aL, L.setAboutCardRc.top + 60.0f, aR, L.setCheckUpdRc.top - 10.0f),
-                    TextStyle::Small, theme::kTextMuted, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, false, true);
-        R.DrawButton(L.setCheckUpdRc, 7.0f, L"Check Updates", isHov(HitId::SetCheckUpdateBtn) ? theme::kAccentAmber : theme::kSurface,
-                     isHov(HitId::SetCheckUpdateBtn) ? theme::kAccentAmber : theme::kCardBorder,
-                     isHov(HitId::SetCheckUpdateBtn) ? theme::kDarkText : theme::kText, TextStyle::Small, updDisabled);
-        R.DrawButton(L.setWhatsNewRc, 7.0f, L"What's New", isHov(HitId::SetWhatsNewBtn) ? theme::kSurfaceHover : theme::kSurface, theme::kCardBorder, theme::kText, TextStyle::Small, false);
-        R.DrawButton(L.setAboutRc, 7.0f, L"About", isHov(HitId::SetAboutBtn) ? theme::kSurfaceHover : theme::kSurface, theme::kCardBorder, theme::kText, TextStyle::Small, false);
-
-        R.DrawCard(L.setPrefsCardRc, 10.0f, theme::kCard, theme::kCardBorder);
-        const float pL = L.setPrefsCardRc.left + 16.0f;
-        R.DrawLabel(L"RECORDING PREFERENCES", D2D1::RectF(pL, L.setPrefsCardRc.top + 12.0f, L.setPrefsCardRc.right - 16.0f, L.setPrefsCardRc.top + 28.0f), TextStyle::Section, theme::kTextMuted);
-
-        auto drawPrefRow = [&](const D2D1_RECT_F& togRc, HitId id, const wchar_t* title, const wchar_t* sub, float animVal, float textRightOverride = 0.0f) {
-            const float txtR = (textRightOverride > 0.0f) ? textRightOverride : (togRc.left - 12.0f);
-            R.DrawLabel(title, D2D1::RectF(pL, togRc.top - 5.0f, txtR, togRc.top + 13.0f), TextStyle::Body, theme::kText);
-            R.DrawLabel(sub, D2D1::RectF(pL, togRc.top + 13.0f, txtR, togRc.top + 28.0f), TextStyle::Caption, theme::kTextMuted);
-            R.DrawToggleSwitchAnimated(togRc, animVal, isHov(id), rec);
-        };
-        drawPrefRow(L.setCursorTogRc, HitId::SetCursorToggle, L"Capture Mouse Cursor", L"Hardware-blended cursor with zero extra CPU overhead", st.animTogCursor);
-        drawPrefRow(L.setBeepTogRc, HitId::SetBeepToggle, L"Audio Cue Chime", L"Subtle sine chime on Start, Pause, Resume, and Stop", st.animTogBeep);
-        drawPrefRow(L.setHideTogRc, HitId::SetHideToggle, L"Hide Window on Record", L"Hide main window to system tray automatically on start", st.animTogHide);
-        drawPrefRow(L.setOverlayTogRc, HitId::SetOverlayToggle, L"In-Game Status Overlay", L"Click-through Direct2D REC badge hidden from recordings", st.animTogOverlay, L.setOverlayCornerRc.left - 8.0f);
-        R.DrawButton(L.setOverlayCornerRc, 6.0f, OverlayCornerFullLabel(st.settings.overlayCorner),
-                     isHov(HitId::SetOverlayCornerBtn) ? theme::kSurfaceHover : theme::kSurface,
-                     theme::kCardBorder, theme::kText, TextStyle::Caption, rec || !st.settings.showOverlay);
-        drawPrefRow(L.setPostPopupTogRc, HitId::SetPostPopupToggle, L"Review & Trim After Recording", L"Open Direct2D Trim Studio when you switch back after stopping", st.animTogPostPopup);
-        drawPrefRow(L.setPreviewTogRc, HitId::SetPreviewToggle, L"Live Confidence Preview", L"15 FPS multi-monitor / cross-GPU preview (auto-pauses on record)", st.animTogPreview);
-        drawPrefRow(L.setSepTracksTogRc, HitId::SetSepTracksToggle, L"Separate Audio Tracks", L"Save Mixed (Track 1) + Game (Track 2) + Mic (Track 3) in MP4/MKV", st.animTogSepTracks);
-        drawPrefRow(L.setPttTogRc, HitId::SetPttToggle, L"Push-to-Talk Mic Mode", L"Keep mic muted during recording until Mic Hotkey is held down", st.animTogPtt);
-    }
-
-    // Keyboard focus ring
-    if (st.keyboardFocusVisible && st.focusedHit != HitId::None) {
-        D2D1_RECT_F fRc{};
-        float fRad = 7.0f;
-        if (GetRectForHit(st, st.focusedHit, fRc, fRad)) {
-            R.DrawFocusRing(fRc, fRad);
-        }
-    }
-
-    // 4. Footer ribbon
-    R.DrawLabel(rec ? st.telemetryText : st.statusText, L.statusTextRc, TextStyle::Caption, theme::kTextSec,
-                DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true, false, false);
-    std::wstring hkBadge = FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord) +
-                           L" Rec  \u2022  " +
-                           FormatHotkey(st.settings.hotkeyPauseMod, st.settings.hotkeyPause) + L" Pause";
-    if (st.settings.enableMic) {
-        hkBadge += L"  \u2022  " + FormatHotkey(st.settings.hotkeyMicMuteMod, st.settings.hotkeyMicMute) +
-                   (st.settings.pushToTalk ? L" PTT" : L" Mic");
-    }
-    R.DrawLabel(hkBadge, L.footerRightRc, TextStyle::Caption, theme::kTextMuted, DWRITE_TEXT_ALIGNMENT_TRAILING);
-
-    if (!st.usesDwmCorners) {
-        R.StrokeRoundRect(D2D1::RectF(0.0f, 0.0f, W, H), static_cast<float>(ui::kWindowRadiusDip), theme::kCardBorder, 1.0f);
-    }
-
-    if (!R.EndDraw()) {
-        ClearClipThumbnails(st);
-        RequestRepaint(st);
-    }
-}
-
-// ==================== INTERACTION, DROPDOWNS & KEYBOARD NAVIGATION ====================
-
-RECT DipRectToScreenRect(HWND hwnd, const D2D1_RECT_F& r, UINT dpi) {
-    POINT tl{ui::DipToPx(r.left, dpi), ui::DipToPx(r.top, dpi)};
-    POINT br{ui::DipToPx(r.right, dpi), ui::DipToPx(r.bottom, dpi)};
-    ClientToScreen(hwnd, &tl);
-    ClientToScreen(hwnd, &br);
-    return RECT{tl.x, tl.y, br.x, br.y};
-}
-
-void UpdateSliderFromDipX(UiState& st, HitId sliderId, float dipX) {
-    const D2D1_RECT_F rc = (sliderId == HitId::QualSlider)   ? st.layout.qualSliderRc
-                         : (sliderId == HitId::SysVolSlider) ? st.layout.sysVolSliderRc
-                                                             : st.layout.micVolSliderRc;
-    const float trackL = rc.left + 7.0f;
-    const float trackR = std::max(trackL + 1.0f, rc.right - 7.0f);
-    const float t = std::clamp((dipX - trackL) / (trackR - trackL), 0.0f, 1.0f);
-
-    if (sliderId == HitId::QualSlider && !st.engine.IsRecording()) {
-        const int pct = std::clamp(static_cast<int>(std::lround(10.0f + t * 90.0f)), 10, 100);
-        if (pct != st.settings.qualityPercent) {
-            st.settings.qualityPercent = pct;
-            st.settings.qp = QualityPercentToQp(pct);
-            st.settings.videoQualityPreset = 4;
-            RequestRepaint(st);
-        }
-    } else if (sliderId == HitId::SysVolSlider && st.settings.audioQualityPreset > 0) {
-        const int pct = std::clamp(static_cast<int>(std::lround(t * 150.0f)), 0, 150);
-        if (pct != st.settings.systemVolumePct) {
-            st.settings.systemVolumePct = pct;
-            st.engine.SetSystemVolume(static_cast<float>(pct) / 100.0f);
-            RequestRepaint(st);
-        }
-    } else if (sliderId == HitId::MicVolSlider && st.settings.enableMic) {
-        const int pct = std::clamp(static_cast<int>(std::lround(t * 150.0f)), 0, 150);
-        if (pct != st.settings.micVolumePct) {
-            st.settings.micVolumePct = pct;
-            st.engine.SetMicVolume(static_cast<float>(pct) / 100.0f);
-            RequestRepaint(st);
-        }
-    }
-}
-
-void StepFocusedSlider(UiState& st, int deltaPct) {
-    if (st.focusedHit == HitId::QualSlider && !st.engine.IsRecording()) {
-        st.settings.qualityPercent = std::clamp(st.settings.qualityPercent + deltaPct, 10, 100);
-        st.settings.qp = QualityPercentToQp(st.settings.qualityPercent);
-        st.settings.videoQualityPreset = 4;
-        SaveAppSettings(st.settings);
-        RequestRepaint(st);
-    } else if (st.focusedHit == HitId::SysVolSlider && st.settings.audioQualityPreset > 0) {
-        st.settings.systemVolumePct = std::clamp(st.settings.systemVolumePct + deltaPct, 0, 150);
-        st.engine.SetSystemVolume(static_cast<float>(st.settings.systemVolumePct) / 100.0f);
-        SaveAppSettings(st.settings);
-        RequestRepaint(st);
-    } else if (st.focusedHit == HitId::MicVolSlider && st.settings.enableMic) {
-        st.settings.micVolumePct = std::clamp(st.settings.micVolumePct + deltaPct, 0, 150);
-        st.engine.SetMicVolume(static_cast<float>(st.settings.micVolumePct) / 100.0f);
-        SaveAppSettings(st.settings);
-        RequestRepaint(st);
-    }
-}
-
-void OpenControlDropdown(UiState& st, HitId id) {
-    if (st.engine.IsRecording()) return;
-    if (st.openDropdownId == id && st.dropdown.IsOpen()) {
-        st.dropdown.Close();
-        return;
-    }
-    if (id == st.lastClosedDropdownId && (GetTickCount64() - st.lastClosedDropdownTick) < 250ULL) {
-        st.lastClosedDropdownId = HitId::None;
-        return;
-    }
-
-    std::vector<std::wstring> items;
-    int sel = 0;
-    D2D1_RECT_F anchor{};
-    std::function<void(int)> onSel;
-
-    if (id == HitId::TargetDrop) {
-        anchor = st.layout.targetDropRc;
-        if (st.settings.captureMode == 0) {
-            for (const auto& m : st.monitors) items.push_back(m.name);
-            sel = st.settings.monitorIndex;
-            onSel = [&st](int idx) {
-                st.settings.monitorIndex = idx;
-                SaveAppSettings(st.settings);
-                RestartLivePreviewIfEnabled(st);
-            };
-        } else if (st.settings.captureMode == 2) {
-            for (const auto& w : st.windows) {
-                items.push_back(w.isMinimized ? (w.title + L" (Minimized)") : w.title);
-            }
-            sel = st.selectedWindowIdx;
-            onSel = [&st](int idx) {
-                st.selectedWindowIdx = idx;
-                RestartLivePreviewIfEnabled(st);
-            };
-        } else return;
-    } else if (id == HitId::SizeDrop) {
-        anchor = st.layout.sizeDropRc;
-        for (int i = 0; i < 5; ++i) items.push_back(ResolutionLabel(i));
-        sel = st.settings.resolution;
-        onSel = [&st](int idx) { st.settings.resolution = idx; SaveAppSettings(st.settings); RequestRepaint(st); };
-    } else if (id == HitId::QualPresetDrop) {
-        anchor = st.layout.qualPresetDropRc;
-        for (int i = 0; i < 5; ++i) items.push_back(QualityPresetLabel(i));
-        sel = st.settings.videoQualityPreset;
-        onSel = [&st](int idx) {
-            if (idx < 4) ApplyVideoQualityPreset(st, idx);
-            else st.settings.videoQualityPreset = 4;
-            SaveAppSettings(st.settings);
-            RequestRepaint(st);
-        };
-    } else if (id == HitId::AudioQualDrop) {
-        anchor = st.layout.audioQualDropRc;
-        for (int i = 0; i < 5; ++i) items.push_back(AudioPresetLabel(i));
-        sel = st.settings.audioQualityPreset;
-        onSel = [&st](int idx) { st.settings.audioQualityPreset = idx; SaveAppSettings(st.settings); RequestRepaint(st); };
-    } else if (id == HitId::SysDevDrop) {
-        if (st.settings.audioQualityPreset == 0) return;
-        anchor = st.layout.sysDevDropRc;
-        items.push_back(L"Default Output");
-        for (const auto& d : st.sysDevices) items.push_back(d.name);
-        sel = SelectedAudioDeviceIndex(st.sysDevices, st.settings.sysAudioDeviceId);
-        onSel = [&st](int idx) {
-            st.settings.sysAudioDeviceId = (idx > 0 && static_cast<size_t>(idx - 1) < st.sysDevices.size())
-                                               ? st.sysDevices[static_cast<size_t>(idx - 1)].id : L"";
-            SaveAppSettings(st.settings);
-            RequestRepaint(st);
-        };
-    } else if (id == HitId::MicDevDrop) {
-        if (!st.settings.enableMic) return;
-        anchor = st.layout.micDevDropRc;
-        items.push_back(L"Default Microphone");
-        for (const auto& d : st.micDevices) items.push_back(d.name);
-        sel = SelectedAudioDeviceIndex(st.micDevices, st.settings.micAudioDeviceId);
-        onSel = [&st](int idx) {
-            st.settings.micAudioDeviceId = (idx > 0 && static_cast<size_t>(idx - 1) < st.micDevices.size())
-                                               ? st.micDevices[static_cast<size_t>(idx - 1)].id : L"";
-            SaveAppSettings(st.settings);
-            RequestRepaint(st);
-        };
-    } else if (id == HitId::AutoStopDrop) {
-        anchor = st.layout.autoStopDropRc;
-        for (int i = 0; i < 10; ++i) items.push_back(AutoStopLabel(i));
-        sel = st.settings.autoStopMode;
-        onSel = [&st](int idx) { st.settings.autoStopMode = idx; SaveAppSettings(st.settings); RequestRepaint(st); };
-    } else return;
-
-    if (items.empty()) return;
-    st.openDropdownId = id;
-    RequestRepaint(st);
-    const RECT screenAnchor = DipRectToScreenRect(st.hwnd, anchor, st.dpi);
-    const bool opened = st.dropdown.Open(
-        st.hwnd, st.renderer.Factory(), st.renderer.DWrite(), st.dpi,
-        screenAnchor, std::move(items), sel, std::move(onSel),
-        [&st, id]() {
-            st.lastClosedDropdownId = id;
-            st.lastClosedDropdownTick = GetTickCount64();
-            st.openDropdownId = HitId::None;
-            if (!st.shuttingDown.load(std::memory_order_acquire)) RequestRepaint(st);
-        });
-    if (!opened) {
-        st.openDropdownId = HitId::None;
-        RequestRepaint(st);
-    }
-}
-
-void SwitchActiveTab(UiState& st, int newTab) {
-    if (st.activeTab == newTab) return;
-    st.dropdown.Close();
-    st.clipsSearchFocused = false;
-    st.activeTab = newTab;
-    st.focusedHit = HitId::None;
-    if (newTab == 0) {
-        RestartLivePreviewIfEnabled(st);
-    } else if (newTab == 1) {
-        StopLivePreview(st);
-        RefreshClipsList(st);
-    } else {
-        StopLivePreview(st);
-    }
-    StartUiAnimation(st);
-    RequestRepaint(st);
-}
-
-void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
-    const bool rec = st.engine.IsRecording();
-
-    if (id != HitId::ClipsSearchBox) {
-        st.clipsSearchFocused = false;
-    }
-
-    if (st.activeTab == 1 && clipRow >= 0 && static_cast<size_t>(clipRow) < st.clips.size()) {
-        const std::wstring clipPath = st.clips[static_cast<size_t>(clipRow)].fullPath;
-        if (clipAct == 4) {
-            if (st.selectedClips.find(clipPath) != st.selectedClips.end()) {
-                st.selectedClips.erase(clipPath);
-            } else {
-                st.selectedClips.insert(clipPath);
-            }
-            RequestRepaint(st);
-        } else if (clipAct == 1) {
-            ShellExecuteW(nullptr, L"open", clipPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        } else if (clipAct == 2 && !rec) {
-            st.lastSavedPath = clipPath;
-            OpenReviewTrimStudio(st, false);
-        } else if (clipAct == 3 && !rec) {
-            if (DeleteFileW(clipPath.c_str())) {
-                if (st.lastSavedPath == clipPath) st.lastSavedPath.clear();
-                st.selectedClips.erase(clipPath);
-                st.clipThumbCache.erase(clipPath);
-                DeleteClipThumbFromDisk(clipPath);
-                RefreshClipsList(st);
-                UpdateStorageFreeText(st);
-                SetUiStatus(st, L"Clip deleted.");
-            } else {
-                SetUiStatus(st, L"Could not delete clip (file may be open).");
-            }
-        }
-        return;
-    }
-
     switch (id) {
         case HitId::Logo:
         case HitId::SetAboutBtn:
@@ -3245,6 +2374,31 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
         case HitId::NavRecord:   SwitchActiveTab(st, 0); return;
         case HitId::NavClips:    SwitchActiveTab(st, 1); return;
         case HitId::NavSettings: SwitchActiveTab(st, 2); return;
+        case HitId::RecentShowAllBtn: SwitchActiveTab(st, 1); return;
+        case HitId::RecentCard0:
+        case HitId::RecentCard1:
+        case HitId::RecentCard2: {
+            if (rec) return;
+            const size_t idx = static_cast<size_t>(static_cast<int>(id) - static_cast<int>(HitId::RecentCard0));
+            if (idx < st.clips.size()) {
+                st.lastSavedPath = st.clips[idx].fullPath;
+                OpenReviewTrimStudio(st, false);
+            }
+            return;
+        }
+        case HitId::SetSubVideo:
+        case HitId::SetSubAudio:
+        case HitId::SetSubGeneral: {
+            const int sub = (id == HitId::SetSubVideo) ? 0 : (id == HitId::SetSubAudio ? 1 : 2);
+            if (st.settingsSubTab != sub) {
+                st.dropdown.Close();
+                st.settingsSubTab = sub;
+                st.focusedHit = HitId::None;
+                StartUiAnimation(st);
+                RequestRepaint(st);
+            }
+            return;
+        }
         case HitId::ModeScreen:
         case HitId::ModeGame:
         case HitId::ModeWindow: {
@@ -3255,6 +2409,7 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
                 UpdateMainWindowCaptureExclusion(st);
                 PopulateSourcesAndDevices(st, false);
                 SaveAppSettings(st.settings);
+                StartUiAnimation(st);
                 RestartLivePreviewIfEnabled(st);
             }
             return;
@@ -3272,8 +2427,7 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
         case HitId::AudioQualDrop: case HitId::SysDevDrop: case HitId::MicDevDrop: case HitId::AutoStopDrop:
             OpenControlDropdown(st, id);
             return;
-        case HitId::PreviewToggle:
-        case HitId::EnablePreviewBtn:
+        case HitId::QuickPreviewPill:
         case HitId::SetPreviewToggle:
             if (rec) return;
             st.settings.livePreview = !st.settings.livePreview;
@@ -3281,21 +2435,34 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             StartUiAnimation(st);
             RestartLivePreviewIfEnabled(st);
             return;
+        case HitId::QuickGameAudioPill:
+            if (rec) return;
+            if (st.settings.audioQualityPreset > 0) {
+                st.lastAudioPreset = st.settings.audioQualityPreset;
+                st.settings.audioQualityPreset = 0;
+                SetUiStatus(st, L"Game Audio muted.");
+            } else {
+                st.settings.audioQualityPreset = std::clamp(st.lastAudioPreset, 1, 4);
+                SetUiStatus(st, L"Game Audio enabled.");
+            }
+            SaveAppSettings(st.settings);
+            RequestRepaint(st);
+            return;
+        case HitId::QuickQualityPill:
+            if (rec) return;
+            st.settingsSubTab = 0;
+            SwitchActiveTab(st, 2);
+            return;
         case HitId::RecordBtn:
             ToggleRecording(st);
             return;
         case HitId::PauseBtn:
             HandlePauseToggle(st);
             return;
-        case HitId::TrimBtn:
-            if (!rec) OpenReviewTrimStudio(st, false);
-            return;
-        case HitId::OpenDirBtn:
         case HitId::SetOpenDirBtn:
         case HitId::ClipsOpenDirBtn:
             OpenVideosFolder(st);
             return;
-        case HitId::SavePathPill:
         case HitId::SetBrowseBtn:
             if (!rec) PickSaveFolder(st);
             return;
@@ -3323,6 +2490,7 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             SaveAppSettings(st.settings);
             RequestRepaint(st);
             return;
+        case HitId::QuickMicPill:
         case HitId::MicToggle:
             if (rec) {
                 HandleMicMuteToggle(st);
@@ -3331,7 +2499,7 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             st.settings.enableMic = !st.settings.enableMic;
             SaveAppSettings(st.settings);
             StartUiAnimation(st);
-            RequestRepaint(st);
+            SetUiStatus(st, st.settings.enableMic ? L"Microphone enabled." : L"Microphone disabled.");
             return;
         case HitId::CleanMicModeBtn:
             if (rec || !st.settings.enableMic) return;
@@ -3345,7 +2513,6 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             SaveAppSettings(st.settings);
             SetUiStatus(st, L"Mic Boost set to " + std::wstring(MicBoostLabel(st.settings.micBoostDb)) + L".");
             return;
-        case HitId::CursorToggle:
         case HitId::SetCursorToggle:
             if (rec) return;
             st.settings.captureCursor = !st.settings.captureCursor;
@@ -3367,7 +2534,6 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             StartUiAnimation(st);
             RequestRepaint(st);
             return;
-        case HitId::OverlayToggle:
         case HitId::SetOverlayToggle:
             if (rec) return;
             st.settings.showOverlay = !st.settings.showOverlay;
@@ -3375,14 +2541,12 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             StartUiAnimation(st);
             RequestRepaint(st);
             return;
-        case HitId::OverlayCornerBtn:
         case HitId::SetOverlayCornerBtn:
             if (rec || !st.settings.showOverlay) return;
             st.settings.overlayCorner = (st.settings.overlayCorner + 1) % 4;
             SaveAppSettings(st.settings);
             SetUiStatus(st, L"Overlay corner set to " + std::wstring(OverlayCornerFullLabel(st.settings.overlayCorner)) + L".");
             return;
-        case HitId::PostPopupToggle:
         case HitId::SetPostPopupToggle:
             if (rec) return;
             st.settings.postRecordPopup = !st.settings.postRecordPopup;
@@ -3526,7 +2690,11 @@ void InitializeUiState(UiState& st) {
     st.outputPathText = MakeTimestampedPath(
         st.settings.outputDir, L"RecBai", st.settings.outputFormat, CodecIndexToEnum(st.settings.codec));
 
+    if (st.settings.audioQualityPreset > 0) {
+        st.lastAudioPreset = st.settings.audioQualityPreset;
+    }
     PopulateSourcesAndDevices(st, true);
+    RefreshClipsList(st);
     UpdateStorageFreeText(st);
     RefreshIdleTelemetry(st);
     SyncAnimationTargetsImmediate(st);
@@ -3620,7 +2788,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             if (st) {
                 const float dx = ui::PxToDip(pt.x, dpi);
                 const float dy = ui::PxToDip(pt.y, dpi);
-                if (dy >= 0.0f && dy < 54.0f) {
+                if (dy >= 0.0f && dy < 50.0f) {
                     int dummyRow = -1, dummyAct = 0;
                     if (HitTest(*st, dx, dy, dummyRow, dummyAct) == HitId::None) return HTCAPTION;
                 }
@@ -3685,6 +2853,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 int cRow = -1, cAct = 0;
                 const HitId h = HitTest(*st, dx, dy, cRow, cAct);
                 if (h != st->hoveredHit || cRow != st->hoveredClipRow || cAct != st->hoveredClipAction) {
+                    if (h == HitId::RecordBtn || st->hoveredHit == HitId::RecordBtn) StartUiAnimation(*st);
                     st->hoveredHit = h;
                     st->hoveredClipRow = cRow;
                     st->hoveredClipAction = cAct;
@@ -3898,12 +3067,12 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     if (it.kind == 1) {
                         st->lastSavedPath = it.path;
                         ui::PlayCueBeepAsync(st->settings.audioCue, 760, 70, it.doubleBeep);
-                        if (st->activeTab == 1) RefreshClipsList(*st);
+                        RefreshClipsList(*st);
                         UpdateStorageFreeText(*st);
                         SetUiStatus(*st, it.text);
                     } else if (it.kind == 2) {
                         if (st->lastSavedPath == it.path) st->lastSavedPath.clear();
-                        if (st->activeTab == 1) RefreshClipsList(*st);
+                        RefreshClipsList(*st);
                         UpdateStorageFreeText(*st);
                         SetUiStatus(*st, it.text);
                     } else {
@@ -4003,8 +3172,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                         ComputeLayout(*st);
                         if (st->wasMinimized && wParam == SIZE_RESTORED) {
                             st->wasMinimized = false;
-                            if (st->activeTab == 1) RefreshClipsList(*st);
+                            RefreshClipsList(*st);
                             RestartLivePreviewIfEnabled(*st);
+                            if (st->activeTab == 0 || (st->engine.IsRecording() && !st->engine.IsPaused())) StartUiAnimation(*st);
                         }
                         RequestRepaint(*st);
                     }
@@ -4043,9 +3213,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 ShowWindow(hwnd, SW_RESTORE);
                 SetForegroundWindow(hwnd);
                 if (st) {
-                    if (st->activeTab == 1) RefreshClipsList(*st);
+                    RefreshClipsList(*st);
                     RestartLivePreviewIfEnabled(*st);
-                    if (st->engine.IsRecording() && !st->engine.IsPaused()) StartUiAnimation(*st);
+                    if (st->activeTab == 0 || (st->engine.IsRecording() && !st->engine.IsPaused())) StartUiAnimation(*st);
                 }
             } else if (lParam == WM_RBUTTONUP && st) {
                 HMENU menu = CreatePopupMenu();
@@ -4071,9 +3241,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                         st->wasMinimized = false;
                         ShowWindow(hwnd, SW_RESTORE);
                         SetForegroundWindow(hwnd);
-                        if (st->activeTab == 1) RefreshClipsList(*st);
+                        RefreshClipsList(*st);
                         RestartLivePreviewIfEnabled(*st);
-                        if (st->engine.IsRecording() && !st->engine.IsPaused()) StartUiAnimation(*st);
+                        if (st->activeTab == 0 || (st->engine.IsRecording() && !st->engine.IsPaused())) StartUiAnimation(*st);
                     } else if (cmd == 2) {
                         ToggleRecording(*st);
                     } else if (cmd == 3) {
@@ -4164,6 +3334,7 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow, bool startMinimized) {
         ShowWindow(hwnd, nCmdShow);
         UpdateWindow(hwnd);
         RestartLivePreviewIfEnabled(state);
+        StartUiAnimation(state);
         const std::wstring curVer = ui::Utf8ToWide(kAppVersion);
         if (state.settings.lastSeenVersion != curVer) {
             state.settings.lastSeenVersion = curVer;

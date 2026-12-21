@@ -26,6 +26,10 @@ void D2dRenderer::Shutdown() {
     thumbClipRad_ = 0.0f;
     layoutCache_.clear();
     logoBitmap_.Reset();
+    recCoreAmberBrush_.Reset();
+    recCoreRedBrush_.Reset();
+    recAuraAmberBrush_.Reset();
+    recAuraRedBrush_.Reset();
     brush_.Reset();
     targetBitmap_.Reset();
     if (d2dCtx_) {
@@ -121,6 +125,40 @@ bool D2dRenderer::CreateDeviceResources() {
     if (FAILED(hr) || !brush_) {
         return false;
     }
+
+    auto makeRadial = [&](const D2D1_GRADIENT_STOP* stops, UINT32 count,
+                          Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush>& outBrush) {
+        Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> coll;
+        if (SUCCEEDED(d2dCtx_->CreateGradientStopCollection(stops, count, &coll)) && coll) {
+            const D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES props = D2D1::RadialGradientBrushProperties(
+                D2D1::Point2F(0.0f, 0.0f), D2D1::Point2F(0.0f, 0.0f), 1.0f, 1.0f);
+            d2dCtx_->CreateRadialGradientBrush(props, coll.Get(), &outBrush);
+        }
+    };
+    const D2D1_GRADIENT_STOP auraRedStops[3] = {
+        {0.0f,  theme::Rgba(255, 68, 62, 0.44f)},
+        {0.55f, theme::Rgba(235, 55, 55, 0.16f)},
+        {1.0f,  theme::Rgba(235, 55, 55, 0.00f)},
+    };
+    const D2D1_GRADIENT_STOP auraAmberStops[3] = {
+        {0.0f,  theme::Rgba(251, 191, 73, 0.42f)},
+        {0.55f, theme::Rgba(245, 166, 35, 0.14f)},
+        {1.0f,  theme::Rgba(245, 166, 35, 0.00f)},
+    };
+    const D2D1_GRADIENT_STOP coreRedStops[3] = {
+        {0.0f,  theme::Rgba(255, 102, 92, 1.0f)},
+        {0.55f, theme::Rgba(235, 55, 55, 1.0f)},
+        {1.0f,  theme::Rgba(178, 30, 36, 1.0f)},
+    };
+    const D2D1_GRADIENT_STOP coreAmberStops[3] = {
+        {0.0f,  theme::Rgba(255, 210, 102, 1.0f)},
+        {0.55f, theme::Rgba(245, 166, 35, 1.0f)},
+        {1.0f,  theme::Rgba(196, 118, 16, 1.0f)},
+    };
+    makeRadial(auraRedStops, 3, recAuraRedBrush_);
+    makeRadial(auraAmberStops, 3, recAuraAmberBrush_);
+    makeRadial(coreRedStops, 3, recCoreRedBrush_);
+    makeRadial(coreAmberStops, 3, recCoreAmberBrush_);
 
     hr = DWriteCreateFactory(
         DWRITE_FACTORY_TYPE_SHARED,
@@ -997,6 +1035,173 @@ void D2dRenderer::DrawIcon(VectorIcon icon, const D2D1_RECT_F& rc, const D2D1_CO
                               D2D1::Point2F(rc.right - 1.5f, rc.bottom - 1.5f), brush_.Get(), strokeWidth);
             break;
         }
+        case VectorIcon::Mic:
+        case VectorIcon::MicOff: {
+            const float cw = std::min(w, h) * 0.30f;
+            const D2D1_RECT_F cap{cx - cw * 0.5f, rc.top + 1.5f, cx + cw * 0.5f, cy + h * 0.08f};
+            d2dCtx_->DrawRoundedRectangle(D2D1::RoundedRect(cap, cw * 0.5f, cw * 0.5f), brush_.Get(), strokeWidth);
+            const float arcR = std::min(w, h) * 0.31f;
+            d2dCtx_->DrawLine(D2D1::Point2F(cx - arcR, cy - 0.5f), D2D1::Point2F(cx - arcR, cy + arcR * 0.55f), brush_.Get(), strokeWidth);
+            d2dCtx_->DrawLine(D2D1::Point2F(cx + arcR, cy - 0.5f), D2D1::Point2F(cx + arcR, cy + arcR * 0.55f), brush_.Get(), strokeWidth);
+            d2dCtx_->DrawLine(D2D1::Point2F(cx - arcR, cy + arcR * 0.55f), D2D1::Point2F(cx + arcR, cy + arcR * 0.55f), brush_.Get(), strokeWidth);
+            d2dCtx_->DrawLine(D2D1::Point2F(cx, cy + arcR * 0.55f), D2D1::Point2F(cx, rc.bottom - 1.5f), brush_.Get(), strokeWidth);
+            d2dCtx_->DrawLine(D2D1::Point2F(cx - 2.8f, rc.bottom - 1.5f), D2D1::Point2F(cx + 2.8f, rc.bottom - 1.5f), brush_.Get(), strokeWidth);
+            if (icon == VectorIcon::MicOff) {
+                d2dCtx_->DrawLine(D2D1::Point2F(rc.left + 1.5f, rc.top + 1.5f),
+                                  D2D1::Point2F(rc.right - 1.5f, rc.bottom - 1.5f), brush_.Get(), strokeWidth);
+            }
+            break;
+        }
+        case VectorIcon::Volume: {
+            const float spL = rc.left + 1.5f;
+            const float spM = cx - 1.0f;
+            d2dCtx_->DrawRectangle(D2D1::RectF(spL, cy - 2.2f, spL + 2.5f, cy + 2.2f), brush_.Get(), strokeWidth);
+            d2dCtx_->DrawLine(D2D1::Point2F(spL + 2.5f, cy - 2.2f), D2D1::Point2F(spM, rc.top + 2.0f), brush_.Get(), strokeWidth);
+            d2dCtx_->DrawLine(D2D1::Point2F(spM, rc.top + 2.0f), D2D1::Point2F(spM, rc.bottom - 2.0f), brush_.Get(), strokeWidth);
+            d2dCtx_->DrawLine(D2D1::Point2F(spM, rc.bottom - 2.0f), D2D1::Point2F(spL + 2.5f, cy + 2.2f), brush_.Get(), strokeWidth);
+            d2dCtx_->DrawLine(D2D1::Point2F(spM + 3.0f, cy - 2.4f), D2D1::Point2F(spM + 3.0f, cy + 2.4f), brush_.Get(), strokeWidth);
+            d2dCtx_->DrawLine(D2D1::Point2F(spM + 5.5f, cy - 4.2f), D2D1::Point2F(spM + 5.5f, cy + 4.2f), brush_.Get(), strokeWidth);
+            break;
+        }
+        case VectorIcon::Sliders: {
+            const float y1 = rc.top + h * 0.25f;
+            const float y2 = cy;
+            const float y3 = rc.bottom - h * 0.25f;
+            d2dCtx_->DrawLine(D2D1::Point2F(rc.left + 1.5f, y1), D2D1::Point2F(rc.right - 1.5f, y1), brush_.Get(), strokeWidth);
+            d2dCtx_->DrawLine(D2D1::Point2F(rc.left + 1.5f, y2), D2D1::Point2F(rc.right - 1.5f, y2), brush_.Get(), strokeWidth);
+            d2dCtx_->DrawLine(D2D1::Point2F(rc.left + 1.5f, y3), D2D1::Point2F(rc.right - 1.5f, y3), brush_.Get(), strokeWidth);
+            d2dCtx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rc.left + w * 0.32f, y1), 1.9f, 1.9f), brush_.Get());
+            d2dCtx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rc.left + w * 0.68f, y2), 1.9f, 1.9f), brush_.Get());
+            d2dCtx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rc.left + w * 0.44f, y3), 1.9f, 1.9f), brush_.Get());
+            break;
+        }
+        case VectorIcon::Eye: {
+            const float rx = w * 0.44f;
+            const float ry = h * 0.28f;
+            d2dCtx_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rx, ry), brush_.Get(), strokeWidth);
+            d2dCtx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), std::min(w, h) * 0.16f, std::min(w, h) * 0.16f), brush_.Get());
+            break;
+        }
+        case VectorIcon::Play: {
+            const float l = rc.left + w * 0.28f;
+            const float r = rc.right - w * 0.20f;
+            const float t = rc.top + h * 0.20f;
+            const float b = rc.bottom - h * 0.20f;
+            d2dCtx_->DrawLine(D2D1::Point2F(l, t), D2D1::Point2F(r, cy), brush_.Get(), strokeWidth);
+            d2dCtx_->DrawLine(D2D1::Point2F(r, cy), D2D1::Point2F(l, b), brush_.Get(), strokeWidth);
+            d2dCtx_->DrawLine(D2D1::Point2F(l, b), D2D1::Point2F(l, t), brush_.Get(), strokeWidth);
+            break;
+        }
+        case VectorIcon::Pause: {
+            const float barW = std::max(2.0f, w * 0.18f);
+            const float t = rc.top + h * 0.22f;
+            const float b = rc.bottom - h * 0.22f;
+            d2dCtx_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - barW - 1.5f, t, cx - 1.5f, b), 1.0f, 1.0f), brush_.Get());
+            d2dCtx_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx + 1.5f, t, cx + barW + 1.5f, b), 1.0f, 1.0f), brush_.Get());
+            break;
+        }
+    }
+}
+
+void D2dRenderer::DrawHeroRecordButton(D2D1_POINT_2F center,
+                                       float baseRadius,
+                                       bool recording,
+                                       bool paused,
+                                       float hoverT,
+                                       float pressT,
+                                       float recT,
+                                       float pulsePhase,
+                                       float ripplePhase) {
+    if (!d2dCtx_ || !brush_) return;
+
+    const float h = std::clamp(hoverT, 0.0f, 1.0f);
+    const float p = std::clamp(pressT, 0.0f, 1.0f);
+    const float rt = std::clamp(recT, 0.0f, 1.0f);
+    const float breathe = 0.5f - 0.5f * std::cos(pulsePhase * 6.2831853f);
+
+    const float scale = 1.0f + 0.055f * h - 0.045f * p + (recording && !paused ? 0.020f * breathe : 0.008f * breathe);
+    const float r = baseRadius * scale;
+
+    ID2D1RadialGradientBrush* auraBrush = (recording && paused) ? recAuraAmberBrush_.Get() : recAuraRedBrush_.Get();
+    if (auraBrush) {
+        const float auraR = r * (1.58f + 0.22f * breathe + 0.18f * h + (recording && !paused ? 0.14f : 0.0f));
+        auraBrush->SetCenter(center);
+        auraBrush->SetGradientOriginOffset(D2D1::Point2F(0.0f, 0.0f));
+        auraBrush->SetRadiusX(auraR);
+        auraBrush->SetRadiusY(auraR);
+        auraBrush->SetOpacity(0.55f + 0.28f * breathe + 0.17f * h);
+        d2dCtx_->FillEllipse(D2D1::Ellipse(center, auraR, auraR), auraBrush);
+    }
+
+    if (recording && !paused) {
+        for (int k = 0; k < 2; ++k) {
+            const float ph = std::fmod(ripplePhase + (k == 1 ? 0.5f : 0.0f), 1.0f);
+            const float eased = 1.0f - (1.0f - ph) * (1.0f - ph);
+            const float ripR = r + 6.0f + eased * (baseRadius * 0.72f);
+            const float alpha = (1.0f - ph) * (1.0f - ph) * 0.58f;
+            if (alpha > 0.01f) {
+                brush_->SetColor(theme::Rgba(255, 82, 76, alpha));
+                d2dCtx_->DrawEllipse(D2D1::Ellipse(center, ripR, ripR), brush_.Get(), 1.8f * (1.0f - ph * 0.4f));
+            }
+        }
+    }
+
+    const float haloR = r + 8.5f + 1.5f * h;
+    brush_->SetColor((recording && paused)
+                         ? theme::Rgba(245, 166, 35, 0.12f + 0.08f * breathe + 0.08f * h)
+                         : theme::Rgba(235, 55, 55, 0.12f + 0.07f * breathe + 0.09f * h));
+    d2dCtx_->FillEllipse(D2D1::Ellipse(center, haloR, haloR), brush_.Get());
+    brush_->SetColor((recording && paused)
+                         ? theme::Rgba(251, 191, 73, 0.30f + 0.24f * h)
+                         : theme::Rgba(255, 92, 86, 0.26f + 0.28f * h + (recording ? 0.18f * breathe : 0.0f)));
+    d2dCtx_->DrawEllipse(D2D1::Ellipse(center, haloR, haloR), brush_.Get(), 1.25f);
+
+    ID2D1RadialGradientBrush* coreBrush = (recording && paused) ? recCoreAmberBrush_.Get() : recCoreRedBrush_.Get();
+    if (coreBrush) {
+        coreBrush->SetCenter(center);
+        coreBrush->SetGradientOriginOffset(D2D1::Point2F(-r * 0.24f, -r * 0.28f));
+        coreBrush->SetRadiusX(r * 1.15f);
+        coreBrush->SetRadiusY(r * 1.15f);
+        coreBrush->SetOpacity(1.0f);
+        d2dCtx_->FillEllipse(D2D1::Ellipse(center, r, r), coreBrush);
+    } else {
+        brush_->SetColor((recording && paused) ? theme::kAccentAmber : theme::kAccentRed);
+        d2dCtx_->FillEllipse(D2D1::Ellipse(center, r, r), brush_.Get());
+    }
+
+    brush_->SetColor(theme::Rgba(255, 255, 255, 0.22f + 0.14f * h));
+    d2dCtx_->DrawEllipse(D2D1::Ellipse(center, r - 0.8f, r - 0.8f), brush_.Get(), 1.2f);
+
+    const float iconSize = 13.0f;
+    const float iconCx = center.x - 21.0f;
+    const float iconCy = center.y;
+    const float cornerRad = (iconSize * 0.5f) * (1.0f - rt) + 2.5f * rt;
+
+    if (rt < 0.5f) {
+        brush_->SetColor(theme::Rgba(255, 255, 255, 0.34f * (1.0f - rt * 2.0f)));
+        d2dCtx_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(iconCx, iconCy), 9.0f, 9.0f), brush_.Get(), 1.6f);
+    }
+    brush_->SetColor((recording && paused) ? theme::kDarkText : theme::kText);
+    const float halfS = (iconSize * 0.5f) * (0.82f + 0.18f * rt);
+    const D2D1_RECT_F glyphRc{iconCx - halfS, iconCy - halfS, iconCx + halfS, iconCy + halfS};
+    d2dCtx_->FillRoundedRectangle(D2D1::RoundedRect(glyphRc, cornerRad, cornerRad), brush_.Get());
+
+    const D2D1_RECT_F lblRc{iconCx + 11.0f, center.y - 14.0f, center.x + r - 8.0f, center.y + 14.0f};
+    DrawLabel(recording ? L"STOP" : L"REC", lblRc, TextStyle::Title,
+              (recording && paused) ? theme::kDarkText : theme::kText,
+              DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false);
+}
+
+void D2dRenderer::DrawMiniBarMeter(const D2D1_RECT_F& rc, float level, const D2D1_COLOR_F& color) {
+    if (!d2dCtx_ || !brush_) return;
+    const float clamped = std::clamp(level, 0.0f, 1.0f);
+    const float w = rc.right - rc.left;
+    const float h = rc.bottom - rc.top;
+    if (w <= 2.0f || h <= 0.5f) return;
+    FillRoundRect(rc, h * 0.5f, theme::Rgba(255, 255, 255, 0.05f));
+    const float fillW = w * clamped;
+    if (fillW > 1.5f) {
+        FillRoundRect(D2D1::RectF(rc.left, rc.top, rc.left + fillW, rc.bottom), h * 0.5f, color);
     }
 }
 

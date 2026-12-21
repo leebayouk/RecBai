@@ -69,6 +69,7 @@ void RecorderEngine::Stop() {
     paused_.store(false, std::memory_order_release);
     sysPeak_.store(0.0f, std::memory_order_relaxed);
     micPeak_.store(0.0f, std::memory_order_relaxed);
+    liveBitrateMbps_.store(0.0, std::memory_order_relaxed);
     running_.store(false, std::memory_order_release);
 }
 

@@ -24,24 +24,24 @@ inline D2D1_COLOR_F Rgba(uint8_t r, uint8_t g, uint8_t b, float a = 1.0f) noexce
     return D2D1::ColorF(r / 255.0f, g / 255.0f, b / 255.0f, a);
 }
 
-inline const D2D1_COLOR_F kBg           = Rgba(18, 20, 24);
-inline const D2D1_COLOR_F kSidebar      = Rgba(21, 23, 28);
-inline const D2D1_COLOR_F kCard         = Rgba(26, 29, 35);
-inline const D2D1_COLOR_F kCardHover    = Rgba(33, 37, 45);
-inline const D2D1_COLOR_F kCardBorder   = Rgba(44, 48, 58);
-inline const D2D1_COLOR_F kSurface      = Rgba(34, 38, 46);
-inline const D2D1_COLOR_F kSurfaceHover = Rgba(44, 49, 60);
-inline const D2D1_COLOR_F kSurfacePress = Rgba(28, 31, 38);
-inline const D2D1_COLOR_F kWell         = Rgba(14, 16, 20);
-inline const D2D1_COLOR_F kAccentRed    = Rgba(225, 45, 68);
-inline const D2D1_COLOR_F kAccentRedHi  = Rgba(244, 72, 94);
-inline const D2D1_COLOR_F kAccentRedDk  = Rgba(168, 28, 48);
-inline const D2D1_COLOR_F kAccentGreen  = Rgba(34, 197, 132);
+inline const D2D1_COLOR_F kBg           = Rgba(14, 15, 18);
+inline const D2D1_COLOR_F kSidebar      = Rgba(18, 19, 23);
+inline const D2D1_COLOR_F kCard         = Rgba(22, 24, 28);
+inline const D2D1_COLOR_F kCardHover    = Rgba(29, 31, 37);
+inline const D2D1_COLOR_F kCardBorder   = Rgba(38, 41, 48);
+inline const D2D1_COLOR_F kSurface      = Rgba(28, 30, 36);
+inline const D2D1_COLOR_F kSurfaceHover = Rgba(38, 41, 50);
+inline const D2D1_COLOR_F kSurfacePress = Rgba(21, 23, 28);
+inline const D2D1_COLOR_F kWell         = Rgba(11, 12, 15);
+inline const D2D1_COLOR_F kAccentRed    = Rgba(235, 55, 55);
+inline const D2D1_COLOR_F kAccentRedHi  = Rgba(255, 82, 76);
+inline const D2D1_COLOR_F kAccentRedDk  = Rgba(178, 32, 38);
+inline const D2D1_COLOR_F kAccentGreen  = Rgba(46, 204, 138);
 inline const D2D1_COLOR_F kAccentAmber  = Rgba(245, 166, 35);
 inline const D2D1_COLOR_F kAccentAmberHi= Rgba(251, 191, 73);
-inline const D2D1_COLOR_F kText         = Rgba(243, 244, 246);
-inline const D2D1_COLOR_F kTextSec      = Rgba(164, 170, 182);
-inline const D2D1_COLOR_F kTextMuted    = Rgba(112, 118, 130);
+inline const D2D1_COLOR_F kText         = Rgba(244, 245, 248);
+inline const D2D1_COLOR_F kTextSec      = Rgba(160, 166, 178);
+inline const D2D1_COLOR_F kTextMuted    = Rgba(106, 112, 124);
 inline const D2D1_COLOR_F kDisabledBg   = Rgba(23, 25, 31);
 inline const D2D1_COLOR_F kDisabledText = Rgba(82, 88, 100);
 inline const D2D1_COLOR_F kDarkText     = Rgba(16, 18, 22);
@@ -80,6 +80,13 @@ enum class VectorIcon : uint8_t {
     Minimize,
     Close,
     Search,
+    Mic,
+    MicOff,
+    Volume,
+    Sliders,
+    Eye,
+    Play,
+    Pause,
 };
 
 // Direct3D 11 + DXGI Flip-Model SwapChain + Direct2D 1.1 + DirectWrite UI renderer.
@@ -156,6 +163,16 @@ public:
                    bool wordWrap = false,
                    bool cacheLayout = true);
     void DrawIcon(VectorIcon icon, const D2D1_RECT_F& rc, const D2D1_COLOR_F& color, float strokeWidth = 1.5f);
+    void DrawHeroRecordButton(D2D1_POINT_2F center,
+                              float baseRadius,
+                              bool recording,
+                              bool paused,
+                              float hoverT,
+                              float pressT,
+                              float recT,
+                              float pulsePhase,
+                              float ripplePhase);
+    void DrawMiniBarMeter(const D2D1_RECT_F& rc, float level, const D2D1_COLOR_F& color);
 
     IDWriteTextFormat* GetTextFormat(TextStyle style) const noexcept;
 
@@ -201,6 +218,10 @@ private:
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> targetBitmap_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
+    Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> recAuraRedBrush_;
+    Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> recAuraAmberBrush_;
+    Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> recCoreRedBrush_;
+    Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> recCoreAmberBrush_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> logoBitmap_;
     std::vector<uint8_t> logoPixels_;
     uint32_t logoSize_ = 0;
