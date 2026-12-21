@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.5.3
+- **Left-Preview / Right-Controls Minimal Studio (`src/app/win32_ui.cpp`, `src/ui/d2d_renderer.h/.cpp`):**
+  - Implemented the balanced two-column Hero Card when Live Preview is enabled: exact 16:9 Live Preview frame on the left with `LIVE 15 FPS` badge, and a clean right-hand control column stacking the `Active Game | Entire Screen | Custom Window` mode switcher, target selector + refresh row, and the large animated crimson REC button (`Click to Record / or press F11`).
+  - Updated `DrawHeroRecordButton` to a vertical stacked white dot + `REC` (morphing to rounded square + `STOP`) layout, added `StrokeDashedRoundRect` for empty `Recent Captures` slots, and reset sliding pill anchors cleanly on window resize.
+
 ## v2.5.2
 - **Unified Minimalist Live Preview (`src/app/win32_ui.cpp`, `src/ui/d2d_renderer.h/.cpp`):**
   - Replaced the asymmetric split-view preview with a centered vertical layout inside the Hero Card: single-row Source + Target bar on top, exact 16:9 Live Preview frame centered with zero black pillarboxes, and a centered animated crimson REC action capsule directly underneath.

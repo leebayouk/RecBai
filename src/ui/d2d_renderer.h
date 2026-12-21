@@ -138,6 +138,7 @@ public:
     void PopClip();
     void FillRoundRect(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& fill);
     void StrokeRoundRect(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& border, float strokeWidth = 1.0f);
+    void StrokeDashedRoundRect(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& border, float strokeWidth = 1.0f);
     void DrawCard(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& fill, const D2D1_COLOR_F& border);
     void DrawFocusRing(const D2D1_RECT_F& rc, float radius);
     void DrawButton(const D2D1_RECT_F& rc,
@@ -218,6 +219,7 @@ private:
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> targetBitmap_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
+    Microsoft::WRL::ComPtr<ID2D1StrokeStyle> dashedStroke_;
     Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> recAuraRedBrush_;
     Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> recAuraAmberBrush_;
     Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> recCoreRedBrush_;

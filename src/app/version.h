@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.5.2"
+#define RECBAI_VERSION "2.5.3"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.5.2 (Latest)\n"
+    L"v2.5.3 (Latest)\n"
+    L"\u2022 Side-by-Side Minimal Studio Preview: large exact 16:9 Live Preview stage on the left paired with a unified right control column (Active Game / Entire Screen / Custom Window switcher, detected target + refresh row, and large animated crimson REC button with stacked dot + REC label), dashed empty slots in Recent Captures, and resize-safe pill animations.\n\n"
+    L"v2.5.2\n"
     L"\u2022 Unified Minimal Preview & Full 4-Corner Rounding: replaced the split-view Live Preview with a centered single-column layout (single-row source bar, exact 16:9 zero-letterbox preview stage, and centered animated crimson REC capsule below), fixed all 4 rounded window corners on Windows 10/11 (DwmExtendFrameIntoClientArea + true ellipse diameter fallback), upgraded Recent Captures to edge-to-edge aspect-fill thumbnails, and centered the REC glyph.\n\n"
     L"v2.5.1\n"
     L"\u2022 Screenshotable Main Window & Preview Fix: removed WDA_EXCLUDEFROMCAPTURE from the main RecBai window so screenshots always include the app (while keeping the in-game Status Overlay hidden from recordings), isolated DXGI Live Preview onto its own D3D11 device so cursor shaders never corrupt Direct2D or the red REC button, and upgraded Live Preview to a clean split-view layout inside the Hero card.\n\n"

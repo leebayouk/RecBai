@@ -30,6 +30,7 @@ void D2dRenderer::Shutdown() {
     recCoreRedBrush_.Reset();
     recAuraAmberBrush_.Reset();
     recAuraRedBrush_.Reset();
+    dashedStroke_.Reset();
     brush_.Reset();
     targetBitmap_.Reset();
     if (d2dCtx_) {
@@ -159,6 +160,12 @@ bool D2dRenderer::CreateDeviceResources() {
     makeRadial(auraAmberStops, 3, recAuraAmberBrush_);
     makeRadial(coreRedStops, 3, recCoreRedBrush_);
     makeRadial(coreAmberStops, 3, recCoreAmberBrush_);
+    if (d2dFactory_) {
+        const D2D1_STROKE_STYLE_PROPERTIES ssp = D2D1::StrokeStyleProperties(
+            D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
+            D2D1_LINE_JOIN_MITER, 10.0f, D2D1_DASH_STYLE_DASH, 0.0f);
+        d2dFactory_->CreateStrokeStyle(ssp, nullptr, 0, &dashedStroke_);
+    }
 
     hr = DWriteCreateFactory(
         DWRITE_FACTORY_TYPE_SHARED,
@@ -716,6 +723,13 @@ void D2dRenderer::StrokeRoundRect(const D2D1_RECT_F& rc, float radius, const D2D
     }
 }
 
+void D2dRenderer::StrokeDashedRoundRect(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& border, float strokeWidth) {
+    if (!d2dCtx_ || !brush_) return;
+    brush_->SetColor(border);
+    const D2D1_RECT_F inset{rc.left + 0.5f, rc.top + 0.5f, rc.right - 0.5f, rc.bottom - 0.5f};
+    d2dCtx_->DrawRoundedRectangle(D2D1::RoundedRect(inset, radius, radius), brush_.Get(), strokeWidth, dashedStroke_.Get());
+}
+
 void D2dRenderer::DrawCard(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& fill, const D2D1_COLOR_F& border) {
     FillRoundRect(rc, radius, fill);
     StrokeRoundRect(rc, radius, border, 1.0f);
@@ -1176,15 +1190,15 @@ void D2dRenderer::DrawHeroRecordButton(D2D1_POINT_2F center,
     d2dCtx_->DrawEllipse(D2D1::Ellipse(center, r - 0.8f, r - 0.8f), brush_.Get(), 1.2f);
 
     const bool compact = (baseRadius <= 26.0f);
-    const float iconSize = compact ? 10.0f : 12.5f;
-    const float iconCx = compact ? center.x : (center.x - (recording ? 22.0f : 18.0f));
-    const float iconCy = center.y;
-    const float cornerRad = (iconSize * 0.5f) * (1.0f - rt) + 2.2f * rt;
+    const float iconSize = compact ? 10.0f : 14.0f;
+    const float iconCx = center.x;
+    const float iconCy = compact ? center.y : (center.y - 10.5f);
+    const float cornerRad = (iconSize * 0.5f) * (1.0f - rt) + 2.5f * rt;
 
     if (rt < 0.5f) {
-        brush_->SetColor(theme::Rgba(255, 255, 255, 0.34f * (1.0f - rt * 2.0f)));
-        const float ringR = compact ? 7.0f : 8.5f;
-        d2dCtx_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(iconCx, iconCy), ringR, ringR), brush_.Get(), 1.5f);
+        brush_->SetColor(theme::Rgba(255, 255, 255, 0.38f * (1.0f - rt * 2.0f)));
+        const float ringR = compact ? 7.0f : 10.0f;
+        d2dCtx_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(iconCx, iconCy), ringR, ringR), brush_.Get(), 1.6f);
     }
     brush_->SetColor((recording && paused) ? theme::kDarkText : theme::kText);
     const float halfS = (iconSize * 0.5f) * (0.82f + 0.18f * rt);
@@ -1192,10 +1206,10 @@ void D2dRenderer::DrawHeroRecordButton(D2D1_POINT_2F center,
     d2dCtx_->FillRoundedRectangle(D2D1::RoundedRect(glyphRc, cornerRad, cornerRad), brush_.Get());
 
     if (!compact) {
-        const D2D1_RECT_F lblRc{iconCx + 12.0f, center.y - 14.0f, center.x + r - 4.0f, center.y + 14.0f};
-        DrawLabel(recording ? L"STOP" : L"REC", lblRc, TextStyle::Title,
+        const D2D1_RECT_F lblRc{center.x - r + 6.0f, center.y + 3.0f, center.x + r - 6.0f, center.y + 25.0f};
+        DrawLabel(recording ? L"STOP" : L"REC", lblRc, TextStyle::BodyBold,
                   (recording && paused) ? theme::kDarkText : theme::kText,
-                  DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false);
+                  DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false);
     }
 }
 
