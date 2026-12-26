@@ -17,11 +17,79 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cwchar>
 #include <memory>
 #include <string>
 #include <vector>
 
 namespace fr {
+
+Microsoft::WRL::ComPtr<ID3D11Texture2D> CreateBrbStandbyNv12Texture(ID3D11Device* device, uint32_t width, uint32_t height) {
+    if (!device || width < 2 || height < 2) return nullptr;
+    const uint32_t w = width & ~1u;
+    const uint32_t h = height & ~1u;
+    std::vector<uint8_t> nv12(static_cast<size_t>(w) * h * 3u / 2u, 128u);
+    uint8_t* yPlane = nv12.data();
+    uint8_t* uvPlane = yPlane + static_cast<size_t>(w) * h;
+
+    // Subtle dark charcoal-blue studio backdrop with a centered geometric standby emblem
+    const float cx = static_cast<float>(w) * 0.5f;
+    const float cy = static_cast<float>(h) * 0.5f;
+    const float ringR = static_cast<float>(std::min(w, h)) * 0.11f;
+    const float barW = ringR * 0.24f;
+    const float barH = ringR * 0.72f;
+    const float barGap = ringR * 0.26f;
+
+    for (uint32_t y = 0; y < h; ++y) {
+        const float dy = static_cast<float>(y) - cy;
+        for (uint32_t x = 0; x < w; ++x) {
+            const float dx = static_cast<float>(x) - cx;
+            const float dist = std::sqrt(dx * dx + dy * dy);
+            uint8_t luma = 24u;  // Deep neutral dark
+            if (dist >= ringR * 0.90f && dist <= ringR * 1.04f) {
+                luma = 165u;  // Crisp circular ring
+            } else if (dist < ringR * 0.90f) {
+                luma = 36u;
+                // Two centered vertical standby bars inside the circle
+                if (std::fabs(dy) <= barH * 0.5f &&
+                    ((dx >= -barGap - barW && dx <= -barGap) || (dx >= barGap && dx <= barGap + barW))) {
+                    luma = 228u;
+                }
+            }
+            yPlane[static_cast<size_t>(y) * w + x] = luma;
+        }
+    }
+    // Cool winter-blue chroma tint (U=138, V=122)
+    const size_t uvRows = h / 2u;
+    for (size_t row = 0; row < uvRows; ++row) {
+        uint8_t* dst = uvPlane + row * w;
+        for (uint32_t x = 0; x < w; x += 2) {
+            dst[x] = 138u;
+            dst[x + 1] = 122u;
+        }
+    }
+
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = w;
+    desc.Height = h;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_NV12;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_IMMUTABLE;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+    D3D11_SUBRESOURCE_DATA initData{};
+    initData.pSysMem = nv12.data();
+    initData.SysMemPitch = w;
+
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
+    if (FAILED(device->CreateTexture2D(&desc, &initData, &tex))) {
+        return nullptr;
+    }
+    return tex;
+}
+
 RecorderEngine::~RecorderEngine() {
     Stop();
 }
@@ -56,6 +124,10 @@ bool RecorderEngine::Start(const RecorderConfig& config) {
     paused_.store(false, std::memory_order_release);
     startTimeUs_.store(NowMicroseconds(), std::memory_order_relaxed);
     stopRequested_.store(false, std::memory_order_release);
+    streaming_.store(config.outputMode != OutputMode::RecordLocal, std::memory_order_release);
+    brbActive_.store(false, std::memory_order_release);
+    streamHealth_.store(static_cast<uint8_t>(StreamHealth::Good), std::memory_order_release);
+    activeBitrateKbps_.store(config.streamBitrateKbps, std::memory_order_relaxed);
     running_.store(true, std::memory_order_release);
     SetStatus(L"Starting...");
 
@@ -72,11 +144,14 @@ void RecorderEngine::Stop() {
     sysPeak_.store(0.0f, std::memory_order_relaxed);
     micPeak_.store(0.0f, std::memory_order_relaxed);
     liveBitrateMbps_.store(0.0, std::memory_order_relaxed);
+    streaming_.store(false, std::memory_order_release);
+    brbActive_.store(false, std::memory_order_release);
+    streamHealth_.store(static_cast<uint8_t>(StreamHealth::Good), std::memory_order_release);
     running_.store(false, std::memory_order_release);
 }
 
 bool RecorderEngine::TogglePause() {
-    if (!running_.load(std::memory_order_acquire)) {
+    if (!running_.load(std::memory_order_acquire) || streaming_.load(std::memory_order_acquire)) {
         return false;
     }
     const bool currentlyPaused = paused_.load(std::memory_order_acquire);
@@ -95,6 +170,16 @@ bool RecorderEngine::TogglePause() {
         SetStatus(L"Recording");
         return false;
     }
+}
+
+bool RecorderEngine::ToggleBrb() {
+    if (!running_.load(std::memory_order_acquire) || !streaming_.load(std::memory_order_acquire)) {
+        return false;
+    }
+    const bool next = !brbActive_.load(std::memory_order_acquire);
+    brbActive_.store(next, std::memory_order_release);
+    SetStatus(next ? L"BRB Privacy Active" : L"LIVE");
+    return next;
 }
 
 RecorderStats RecorderEngine::GetStats() const {
@@ -132,7 +217,10 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
 
     auto finishWithError = [&](const std::wstring& msg) {
         SetStatus(msg);
-        running_.store(false, std::memory_order_release);
+        streaming_.store(false, std::memory_order_release);
+    brbActive_.store(false, std::memory_order_release);
+    streamHealth_.store(static_cast<uint8_t>(StreamHealth::Good), std::memory_order_release);
+    running_.store(false, std::memory_order_release);
         winrt::uninit_apartment();
     };
     try {
@@ -317,13 +405,16 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     const uint32_t outW = std::max(2u, rawOutW & ~1u);
     const uint32_t outH = std::max(2u, rawOutH & ~1u);
 
+    const bool wantStream = (config.outputMode == OutputMode::LiveStream || config.outputMode == OutputMode::StreamAndRecord);
+    const bool wantLocalFile = (config.outputMode == OutputMode::RecordLocal || config.outputMode == OutputMode::StreamAndRecord);
+
     EncodeConfig encCfg{};
     encCfg.width = outW;
     encCfg.height = outH;
-    encCfg.fpsNum = std::max(1u, config.fps);
+    encCfg.fpsNum = wantStream ? std::min<uint32_t>(60u, std::max(1u, config.fps)) : std::max(1u, config.fps);
     encCfg.fpsDen = 1;
-    encCfg.gopSeconds = 5u;
-    encCfg.rateControl = config.rateControl;
+    encCfg.gopSeconds = wantStream ? 2u : 5u;
+    encCfg.rateControl = wantStream ? RateControlMode::CBR : config.rateControl;
     encCfg.qp = std::clamp(config.qp, 16u, 38u);
     const double pixelScale = (static_cast<double>(encCfg.width) * static_cast<double>(encCfg.height)) / (1920.0 * 1080.0);
     const double fpsScale = static_cast<double>(encCfg.fpsNum) / 60.0;
@@ -331,10 +422,12 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     const double codecBaseKbps = (config.codec == VideoCodec::HEVC || config.codec == VideoCodec::AV1) ? 7500.0 : 11000.0;
     const uint32_t smartCapKbps = static_cast<uint32_t>(
         std::clamp(codecBaseKbps * std::max(0.25, pixelScale) * std::max(0.55, fpsScale) * qualScale, 800.0, 60000.0));
-    encCfg.bitrateKbps = (config.rateControl == RateControlMode::QVBR) ? smartCapKbps : std::max(500u, config.bitrateKbps);
-    encCfg.codec = config.codec;
+    encCfg.bitrateKbps = wantStream
+                             ? std::clamp(config.streamBitrateKbps, 1500u, 15000u)
+                             : ((config.rateControl == RateControlMode::QVBR) ? smartCapKbps : std::max(500u, config.bitrateKbps));
+    encCfg.codec = wantStream ? VideoCodec::H264 : config.codec;
     encCfg.preset = config.encoderPreset;
-    encCfg.lowLatency = false;
+    encCfg.lowLatency = wantStream;
 
     auto encoder = CreateHardwareEncoder(gpu, encCfg, config.encodeAdapterIndex);
     if (!encoder) {
@@ -357,7 +450,13 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     AudioMixer mixer;
     mixer.ResetCleanMic();
     AsyncWriter writer;
-    encoder->SetVideoBufferAcquirer([&](std::vector<uint8_t>& buf) { writer.AcquireVideoBuffer(buf); });
+    AsyncWriter streamWriter;
+    std::atomic<bool> streamActive{wantStream};
+    std::atomic<bool> streamReconnecting{false};
+    encoder->SetVideoBufferAcquirer([&](std::vector<uint8_t>& buf) {
+        if (wantLocalFile) writer.AcquireVideoBuffer(buf);
+        else streamWriter.AcquireVideoBuffer(buf);
+    });
     WasapiCapture sysAudio;
     WasapiCapture micAudio;
     AudioFormat activeAudioFmt{};
@@ -387,8 +486,22 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                                          ? micGain_.load(std::memory_order_relaxed)
                                          : 0.0f;
             mixer.MixIntoSystem(chunk.samples, sg, mixMicGain);
-            if (!writer.PushAudio(std::move(chunk))) {
-                audioDrops_.fetch_add(1, std::memory_order_relaxed);
+            if (wantStream && wantLocalFile) {
+                auto sharedAudio = std::make_shared<const std::vector<float>>(std::move(chunk.samples));
+                chunk.sharedSamples = sharedAudio;
+                AudioChunk streamChunk{};
+                streamChunk.sharedSamples = std::move(sharedAudio);
+                streamChunk.timestampUs = chunk.timestampUs;
+                streamChunk.frameCount = chunk.frameCount;
+                if (streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) {
+                    if (!streamWriter.PushAudio(std::move(streamChunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
+                }
+                if (!writer.PushAudio(std::move(chunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
+            } else if (wantStream) {
+                if (streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) {
+                    if (!streamWriter.PushAudio(std::move(chunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
+                }
+                if (!writer.PushAudio(std::move(chunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
             }
         }, config.sysAudioDeviceId, [&](std::vector<float>& buf) {
             writer.AcquireAudioBuffer(buf);
@@ -407,7 +520,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         const bool micOk = micAudio.Start(false, [&](AudioChunk&& chunk) {
             if (paused_.load(std::memory_order_acquire)) return;
             const AudioFormat mf = micAudio.Format();
-            const bool muted = micMuted_.load(std::memory_order_acquire);
+            const bool muted = micMuted_.load(std::memory_order_acquire) || brbActive_.load(std::memory_order_acquire);
             if (muted) {
                 mixer.NotifyMuted();
                 std::fill(chunk.samples.begin(), chunk.samples.end(), 0.0f);
@@ -428,8 +541,22 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                 chunk.timestampUs = std::max<int64_t>(
                     0, chunk.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
                 AudioMixer::ApplyGainInPlace(chunk.samples, mg);
-                if (!writer.PushAudio(std::move(chunk))) {
-                    audioDrops_.fetch_add(1, std::memory_order_relaxed);
+                if (wantStream && wantLocalFile) {
+                    auto sharedAudio = std::make_shared<const std::vector<float>>(std::move(chunk.samples));
+                    chunk.sharedSamples = sharedAudio;
+                    AudioChunk streamChunk{};
+                    streamChunk.sharedSamples = std::move(sharedAudio);
+                    streamChunk.timestampUs = chunk.timestampUs;
+                    streamChunk.frameCount = chunk.frameCount;
+                    if (streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) {
+                        if (!streamWriter.PushAudio(std::move(streamChunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    if (!writer.PushAudio(std::move(chunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
+                } else if (wantStream) {
+                    if (streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) {
+                        if (!streamWriter.PushAudio(std::move(chunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    if (!writer.PushAudio(std::move(chunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
                 }
             }
         }, config.micAudioDeviceId, (!sysRunning || wantSepTracks)
@@ -458,24 +585,46 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     const bool micStarted = micRunning.load(std::memory_order_acquire);
     const bool anyAudio = sysRunning || micStarted;
 
-    WriterConfig wCfg{};
-    wCfg.outputPath = config.outputPath;
-    wCfg.video = encCfg;
-    wCfg.audio = activeAudioFmt;
-    wCfg.micAudio = micAudioFmt;
-    wCfg.audioBitrateKbps = config.audioBitrateKbps;
-    wCfg.enableAudio = anyAudio;
-    wCfg.enableSeparateTracks = (wantSepTracks && sysRunning && micStarted);
-    if (!writer.Start(wCfg)) {
-        sysAudio.Stop();
-        micAudio.Stop();
-        finishWithError(L"Error: Failed to open output file.");
-        return;
+    if (wantLocalFile) {
+        WriterConfig wCfg{};
+        wCfg.outputPath = config.outputPath;
+        wCfg.video = encCfg;
+        wCfg.audio = activeAudioFmt;
+        wCfg.micAudio = micAudioFmt;
+        wCfg.audioBitrateKbps = config.audioBitrateKbps;
+        wCfg.enableAudio = anyAudio;
+        wCfg.enableSeparateTracks = (wantSepTracks && sysRunning && micStarted);
+        wCfg.isStream = false;
+        if (!writer.Start(wCfg)) {
+            sysAudio.Stop();
+            micAudio.Stop();
+            finishWithError(L"Error: Failed to open output file.");
+            return;
+        }
+    }
+
+    WriterConfig sCfg{};
+    if (wantStream) {
+        SetStatus(L"Connecting to Live Server...");
+        sCfg.outputPath = config.streamUrl;
+        sCfg.video = encCfg;
+        sCfg.audio = activeAudioFmt;
+        sCfg.audioBitrateKbps = 128u;
+        sCfg.enableAudio = anyAudio;
+        sCfg.enableSeparateTracks = false;
+        sCfg.isStream = true;
+        if (!streamWriter.Start(sCfg)) {
+            if (wantLocalFile) writer.Stop();
+            sysAudio.Stop();
+            micAudio.Stop();
+            finishWithError(L"Error: Could not connect to RTMPS server (check URL & Stream Key).");
+            return;
+        }
     }
 
     MmcssGuard mmcss(L"Capture");
     TimerResolutionGuard timerRes(1);
-    SetStatus(L"Recording");
+    SetStatus(wantStream ? (wantLocalFile ? L"LIVE + REC" : L"LIVE") : L"Recording");
 
     const int64_t minFrameIntervalUs = 1'000'000LL / static_cast<int64_t>(std::max(1u, config.fps));
     const int64_t jitterToleranceUs = minFrameIntervalUs / 4;
@@ -492,6 +641,19 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
 
     std::vector<EncodedPacket> batchPackets;
     batchPackets.reserve(8);
+
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> brbNv12Tex;
+    bool wasBrb = false;
+    const uint32_t targetStreamKbps = encCfg.bitrateKbps;
+    const uint32_t minStreamKbps = std::max(1500u, targetStreamKbps / 2u);
+    uint32_t curStreamKbps = targetStreamKbps;
+    int64_t lastAbrCheckUs = sessionStartUs;
+    int64_t lastCongestionUs = 0;
+    uint64_t lastStreamDrops = 0;
+
+    int reconnectAttempts = 0;
+    int64_t nextReconnectUs = 0;
+    constexpr int kMaxReconnectAttempts = 6;
 
     while (!stopRequested_.load(std::memory_order_acquire)) {
         const bool isPaused = paused_.load(std::memory_order_acquire);
@@ -512,7 +674,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             micAudio.SetPaused(false);
             nextFrameDueUs = 0;
             lastRateSampleUs = NowMicroseconds();
-            lastRateBytes = writer.BytesWritten();
+            lastRateBytes = wantLocalFile ? writer.BytesWritten() : streamWriter.BytesWritten();
         }
 
         if (config.autoStopSeconds > 0) {
@@ -524,10 +686,136 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                 break;
             }
         }
-        if (effectiveMaxBytes > 0 && writer.BytesWritten() >= effectiveMaxBytes) {
+        if (wantLocalFile && effectiveMaxBytes > 0 && writer.BytesWritten() >= effectiveMaxBytes) {
             autoStopped = true;
             SetStatus(L"Auto-stopped (size limit reached)");
             break;
+        }
+
+        // Auto-Reconnect with exponential backoff (3s -> 6s -> 12s) while keeping capture & local recording alive
+        if (streamActive.load(std::memory_order_acquire) && streamReconnecting.load(std::memory_order_acquire)) {
+            const int64_t nowUs = NowMicroseconds();
+            if (nowUs >= nextReconnectUs) {
+                ++reconnectAttempts;
+                wchar_t rMsg[96]{};
+                std::swprintf(rMsg, 96, L"Reconnecting (%d/%d)...", reconnectAttempts, kMaxReconnectAttempts);
+                SetStatus(rMsg);
+                if (streamWriter.Start(sCfg)) {
+                    streamReconnecting.store(false, std::memory_order_release);
+                    reconnectAttempts = 0;
+                    streamHealth_.store(static_cast<uint8_t>(StreamHealth::Good), std::memory_order_release);
+                    encoder->ForceNextKeyframe();
+                    SetStatus(brbActive_.load(std::memory_order_acquire) ? L"BRB Privacy Active"
+                                                                         : (wantLocalFile ? L"LIVE + REC" : L"LIVE"));
+                } else if (reconnectAttempts >= kMaxReconnectAttempts) {
+                    SetStatus(wantLocalFile ? L"Stream lost (recording locally)" : L"Stream disconnected (max reconnects reached)");
+                    streamActive.store(false, std::memory_order_release);
+                    streamReconnecting.store(false, std::memory_order_release);
+                    streaming_.store(false, std::memory_order_release);
+                    if (!wantLocalFile) break;
+                } else {
+                    const int64_t backoffSec = std::min<int64_t>(12, 3LL << std::min(2, reconnectAttempts - 1));
+                    nextReconnectUs = nowUs + backoffSec * 1'000'000LL;
+                }
+            }
+        }
+
+        // Dynamic Bitrate Adaptation (OBS-style) every 1.5s based on live outbound queue depth & drops
+        if (streamActive.load(std::memory_order_acquire) && config.dynamicBitrate && !streamReconnecting.load(std::memory_order_acquire)) {
+            const int64_t nowUs = NowMicroseconds();
+            if (nowUs - lastAbrCheckUs >= 1'500'000LL) {
+                lastAbrCheckUs = nowUs;
+                const size_t pending = streamWriter.PendingVideoPackets();
+                const uint64_t curDropCount = streamWriter.VideoPacketsDropped();
+                const bool congested = (pending >= 24u) || (curDropCount > lastStreamDrops);
+                lastStreamDrops = curDropCount;
+                if (congested) {
+                    lastCongestionUs = nowUs;
+                    streamHealth_.store(static_cast<uint8_t>(StreamHealth::Congested), std::memory_order_release);
+                    const uint32_t stepped = std::max(minStreamKbps, (curStreamKbps * 4u) / 5u);
+                    if (stepped < curStreamKbps && encoder->UpdateBitrate(stepped)) {
+                        curStreamKbps = stepped;
+                        activeBitrateKbps_.store(curStreamKbps, std::memory_order_relaxed);
+                        LogLine("WARN", "DynamicBitrate: congestion (pending=%zu), lowered CBR to %u Kbps.", pending, curStreamKbps);
+                    }
+                } else if (pending <= 6u && (nowUs - lastCongestionUs) >= 6'000'000LL) {
+                    if (curStreamKbps < targetStreamKbps) {
+                        const uint32_t stepped = std::min(targetStreamKbps, curStreamKbps + 500u);
+                        if (encoder->UpdateBitrate(stepped)) {
+                            curStreamKbps = stepped;
+                            activeBitrateKbps_.store(curStreamKbps, std::memory_order_relaxed);
+                            LogLine("INFO", "DynamicBitrate: network recovered, raised CBR to %u Kbps.", curStreamKbps);
+                        }
+                    }
+                    streamHealth_.store(static_cast<uint8_t>(curStreamKbps < targetStreamKbps ? StreamHealth::Congested : StreamHealth::Good),
+                                        std::memory_order_release);
+                }
+            }
+        }
+
+        // BRB / Privacy Screen fast path: emit GPU standby NV12 frame at stream FPS without capturing desktop
+        const bool isBrb = wantStream && brbActive_.load(std::memory_order_acquire);
+        if (isBrb != wasBrb) {
+            wasBrb = isBrb;
+            encoder->ForceNextKeyframe();
+        }
+        if (isBrb) {
+            if (!brbNv12Tex) {
+                brbNv12Tex = CreateBrbStandbyNv12Texture(gpu.Device(), encCfg.width, encCfg.height);
+            }
+            const int64_t nowUs = NowMicroseconds();
+            if (nextFrameDueUs > 0 && nowUs < nextFrameDueUs) {
+                Sleep(4);
+                continue;
+            }
+            nextFrameDueUs = nowUs + minFrameIntervalUs;
+            if (brbNv12Tex) {
+                const int64_t relPtsUs = std::max<int64_t>(0, nowUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
+                batchPackets.clear();
+                if (encoder->EncodeFrame(brbNv12Tex.Get(), relPtsUs, batchPackets)) {
+                    for (auto& pkt : batchPackets) {
+                        ++totalEncodedPackets;
+                        if (wantStream && wantLocalFile) {
+                            auto sharedBuf = std::make_shared<const std::vector<uint8_t>>(std::move(pkt.data));
+                            pkt.sharedData = sharedBuf;
+                            EncodedPacket streamPkt{};
+                            streamPkt.sharedData = std::move(sharedBuf);
+                            streamPkt.ptsUs = pkt.ptsUs;
+                            streamPkt.dtsUs = pkt.dtsUs;
+                            streamPkt.keyframe = pkt.keyframe;
+                            if (streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) streamWriter.PushVideo(std::move(streamPkt));
+                            writer.PushVideo(std::move(pkt));
+                        } else if (wantStream) {
+                            if (streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) streamWriter.PushVideo(std::move(pkt));
+                        }
+                    }
+                    framesProcessed_.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+            if (streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire) && streamWriter.HasIoError()) {
+                LogLine("WARN", "RecorderEngine: RTMPS connection dropped during BRB; starting auto-reconnect.");
+                streamReconnecting.store(true, std::memory_order_release);
+                streamHealth_.store(static_cast<uint8_t>(StreamHealth::Reconnecting), std::memory_order_release);
+                streamWriter.Stop();
+                reconnectAttempts = 0;
+                nextReconnectUs = NowMicroseconds() + 3'000'000LL;
+                SetStatus(L"Reconnecting to Live Server...");
+            }
+            const uint64_t brbBytes = wantLocalFile ? writer.BytesWritten() : streamWriter.BytesWritten();
+            const uint64_t brbDrops = (wantLocalFile ? writer.VideoPacketsDropped() : 0ULL) +
+                                      (wantStream ? streamWriter.VideoPacketsDropped() : 0ULL);
+            bytesWritten_.store(brbBytes, std::memory_order_relaxed);
+            videoDrops_.store(brbDrops, std::memory_order_relaxed);
+            const int64_t brbRateNowUs = NowMicroseconds();
+            const int64_t brbRateDtUs = brbRateNowUs - lastRateSampleUs;
+            if (brbRateDtUs >= 500'000LL) {
+                const uint64_t deltaB = (brbBytes >= lastRateBytes) ? (brbBytes - lastRateBytes) : 0ULL;
+                const double mbps = (static_cast<double>(deltaB) * 8.0) / static_cast<double>(brbRateDtUs);
+                liveBitrateMbps_.store(mbps, std::memory_order_relaxed);
+                lastRateSampleUs = brbRateNowUs;
+                lastRateBytes = brbBytes;
+            }
+            continue;
         }
 
         CapturedFrame frame{};
@@ -589,13 +877,42 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                                 pkt.data.size(), pkt.keyframe ? 1 : 0);
                     }
                     ++totalEncodedPackets;
-                    writer.PushVideo(std::move(pkt));
+                    if (wantStream && wantLocalFile) {
+                        auto sharedBuf = std::make_shared<const std::vector<uint8_t>>(std::move(pkt.data));
+                        pkt.sharedData = sharedBuf;
+                        EncodedPacket streamPkt{};
+                        streamPkt.sharedData = std::move(sharedBuf);
+                        streamPkt.ptsUs = pkt.ptsUs;
+                        streamPkt.dtsUs = pkt.dtsUs;
+                        streamPkt.keyframe = pkt.keyframe;
+                        if (streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) {
+                            streamWriter.PushVideo(std::move(streamPkt));
+                        }
+                        writer.PushVideo(std::move(pkt));
+                    } else if (wantStream) {
+                        if (streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) {
+                            streamWriter.PushVideo(std::move(pkt));
+                        }
+                    } else {
+                        writer.PushVideo(std::move(pkt));
+                    }
                 }
             }
             framesProcessed_.fetch_add(1, std::memory_order_relaxed);
-            const uint64_t curBytes = writer.BytesWritten();
+            if (streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire) && streamWriter.HasIoError()) {
+                LogLine("WARN", "RecorderEngine: RTMPS connection dropped; starting auto-reconnect.");
+                streamReconnecting.store(true, std::memory_order_release);
+                streamHealth_.store(static_cast<uint8_t>(StreamHealth::Reconnecting), std::memory_order_release);
+                streamWriter.Stop();
+                reconnectAttempts = 0;
+                nextReconnectUs = NowMicroseconds() + 3'000'000LL;
+                SetStatus(L"Reconnecting to Live Server...");
+            }
+            const uint64_t curBytes = wantLocalFile ? writer.BytesWritten() : streamWriter.BytesWritten();
+            const uint64_t curDrops = (wantLocalFile ? writer.VideoPacketsDropped() : 0ULL) +
+                                      (wantStream ? streamWriter.VideoPacketsDropped() : 0ULL);
             bytesWritten_.store(curBytes, std::memory_order_relaxed);
-            videoDrops_.store(writer.VideoPacketsDropped(), std::memory_order_relaxed);
+            videoDrops_.store(curDrops, std::memory_order_relaxed);
             const int64_t rateNowUs = NowMicroseconds();
             const int64_t rateDtUs = rateNowUs - lastRateSampleUs;
             if (rateDtUs >= 500'000LL) {
@@ -615,20 +932,37 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     encoder->Flush(batchPackets);
     for (auto& pkt : batchPackets) {
         ++totalEncodedPackets;
-        writer.PushVideo(std::move(pkt));
+        if (wantStream && wantLocalFile) {
+            auto sharedBuf = std::make_shared<const std::vector<uint8_t>>(std::move(pkt.data));
+            pkt.sharedData = sharedBuf;
+            EncodedPacket streamPkt{};
+            streamPkt.sharedData = std::move(sharedBuf);
+            streamPkt.ptsUs = pkt.ptsUs;
+            streamPkt.dtsUs = pkt.dtsUs;
+            streamPkt.keyframe = pkt.keyframe;
+            if (streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) streamWriter.PushVideo(std::move(streamPkt));
+            writer.PushVideo(std::move(pkt));
+        } else if (wantStream) {
+            if (streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) streamWriter.PushVideo(std::move(pkt));
+        } else {
+            writer.PushVideo(std::move(pkt));
+        }
     }
 
     sysAudio.Stop();
     micAudio.Stop();
     encoder->SetVideoBufferAcquirer(nullptr);
-    writer.Stop();
-    bytesWritten_.store(writer.BytesWritten(), std::memory_order_relaxed);
-    videoDrops_.store(writer.VideoPacketsDropped(), std::memory_order_relaxed);
+    if (wantStream) streamWriter.Stop();
+    if (wantLocalFile) writer.Stop();
+    bytesWritten_.store(wantLocalFile ? writer.BytesWritten() : streamWriter.BytesWritten(), std::memory_order_relaxed);
+    videoDrops_.store((wantLocalFile ? writer.VideoPacketsDropped() : 0ULL) +
+                      (wantStream ? streamWriter.VideoPacketsDropped() : 0ULL),
+                      std::memory_order_relaxed);
 
     LogLine("INFO", "=== Session End: frames=%llu, encoded=%llu, written=%llu, bytes=%llu ===",
             static_cast<unsigned long long>(framesProcessed_.load()),
             static_cast<unsigned long long>(totalEncodedPackets),
-            static_cast<unsigned long long>(writer.VideoPacketsWritten()),
+            static_cast<unsigned long long>(wantLocalFile ? writer.VideoPacketsWritten() : streamWriter.VideoPacketsWritten()),
             static_cast<unsigned long long>(bytesWritten_.load()));
 
     if (stopRequested_.load(std::memory_order_acquire) && !autoStopped) {
@@ -637,6 +971,9 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
 
     sysPeak_.store(0.0f, std::memory_order_relaxed);
     micPeak_.store(0.0f, std::memory_order_relaxed);
+    streaming_.store(false, std::memory_order_release);
+    brbActive_.store(false, std::memory_order_release);
+    streamHealth_.store(static_cast<uint8_t>(StreamHealth::Good), std::memory_order_release);
     running_.store(false, std::memory_order_release);
     winrt::uninit_apartment();
     } catch (const winrt::hresult_error& err) {

@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -26,8 +27,13 @@ struct AudioFormat {
 
 struct AudioChunk {
     std::vector<float> samples;  // Interleaved float32 PCM
+    std::shared_ptr<const std::vector<float>> sharedSamples;  // Zero-copy sharing for Live + Record
     int64_t timestampUs = 0;     // Monotonic QPC microseconds
     uint32_t frameCount = 0;
+
+    const std::vector<float>& Samples() const noexcept {
+        return sharedSamples ? *sharedSamples : samples;
+    }
 };
 
 // Event-driven WASAPI loopback (system audio) or microphone capture on a dedicated MMCSS thread.

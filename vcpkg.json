@@ -1,11 +1,11 @@
 {
   "name": "recbai",
-  "version-string": "2.6.0",
+  "version-string": "2.8.1",
   "dependencies": [
     {
       "name": "ffmpeg",
       "default-features": false,
-      "features": ["avcodec", "avformat"]
+      "features": ["avcodec", "avformat", "openssl"]
     }
   ]
 }

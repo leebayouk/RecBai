@@ -24,6 +24,8 @@ public:
                      int64_t ptsUs,
                      std::vector<EncodedPacket>& outPackets) override;
     bool Flush(std::vector<EncodedPacket>& outPackets) override;
+    bool UpdateBitrate(uint32_t bitrateKbps) override;
+    void ForceNextKeyframe() override { forceKeyframe_ = true; }
     const char* Name() const noexcept override { return "AMD AMF (Direct D3D11)"; }
 
 private:
@@ -34,6 +36,7 @@ private:
     void* component_ = nullptr;
     EncodeConfig config_{};
     bool firstFrame_ = true;
+    bool forceKeyframe_ = false;
     bool bFramesActive_ = false;
     std::deque<int64_t> dtsQueue_;
     std::vector<void*> surfacePool_;              // Pre-allocated amf::AMFSurface* ring pool

@@ -22,6 +22,7 @@ struct WriterConfig {
     uint32_t audioBitrateKbps = 96;
     bool enableAudio = true;
     bool enableSeparateTracks = false;
+    bool isStream = false;
 };
 
 // Event-driven asynchronous muxer / disk writer thread with lock-free SPSC buffer recycling.
@@ -50,6 +51,12 @@ public:
     uint64_t VideoPacketsDropped() const noexcept {
         return videoDropped_.load(std::memory_order_relaxed);
     }
+    size_t PendingVideoPackets() const noexcept {
+        return videoQueue_.Size();
+    }
+    bool HasIoError() const noexcept {
+        return ioError_.load(std::memory_order_acquire);
+    }
     uint64_t BytesWritten() const noexcept {
         return bytesWritten_.load(std::memory_order_relaxed);
     }
@@ -72,6 +79,7 @@ private:
     std::atomic<uint64_t> videoWritten_{0};
     std::atomic<uint64_t> videoDropped_{0};
     std::atomic<uint64_t> bytesWritten_{0};
+    std::atomic<bool> ioError_{false};
     std::thread worker_;
 };
 

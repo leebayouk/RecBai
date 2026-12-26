@@ -11,8 +11,8 @@
 namespace fr {
 namespace {
 
-constexpr float kOverlayDipW = 104.0f;
-constexpr float kOverlayMutedDipW = 144.0f;
+constexpr float kOverlayDipW = 118.0f;
+constexpr float kOverlayMutedDipW = 158.0f;
 constexpr float kOverlayDipH = 24.0f;
 
 }  // namespace

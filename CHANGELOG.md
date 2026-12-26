@@ -1,5 +1,53 @@
 # Changelog
 
+## v2.8.1
+- **NVENC, AMF & Media Foundation Encoder Fixes (`src/encode/nvenc_encoder.h/.cpp`, `src/encode/amf_encoder.cpp`, `src/encode/mf_hw_encoder.cpp`):**
+  - Fixed MSVC compile error in `NvencEncoder` by moving `enableFillerDataInsertion` from `NV_ENC_RC_PARAMS` to `NV_ENC_CONFIG_H264`/`NV_ENC_CONFIG_HEVC`, and persisted exact session `initParams`/`encCfg` so `nvEncReconfigureEncoder` preserves async mode, VUI, and SPS/PPS settings.
+  - Prevented `AmfEncoder::ForceNextKeyframe()` from stamping persistent IDR/SPS/PPS flags onto reusable `surfacePool_` surfaces.
+  - Applied `MfHwEncoder::ForceNextKeyframe()` to both synchronous and asynchronous Media Foundation MFTs.
+- **Zero-Copy, Auto-Reconnect & BRB Hardening (`src/mux/async_writer.cpp`, `src/mux/replay_buffer.h`, `src/app/recorder_engine.cpp`):**
+  - Fixed `ContainsIdrNal(pkt.Payload())` in `AsyncWriter` and `Payload()` accounting in `ReplayBuffer` for zero-copy `Live + Rec` packets.
+  - Drained stale pre-disconnect video/audio SPSC queues inside `AsyncWriter::Start()` before restarting RTMPS on reconnect.
+  - Added missing `<cwchar>` include in `recorder_engine.cpp`, fixed `Live + Rec` infinite reconnect loop after max attempts, and added disconnect detection + bitrate telemetry updates during BRB Privacy Screen frames.
+- **UI Lifetime & Overlay Polish (`src/app/win32_ui.cpp`, `src/ui/status_overlay.cpp`):**
+  - Replaced raw `UiState*` in the `Test Server` background thread with a `std::shared_ptr<StreamTestShared>` guard to eliminate shutdown use-after-free races.
+  - Widened `StatusOverlay` (`118`/`158` DIP) so `RECONN 00:12`, `BRB 00:12`, and `LIVE 1:02:03` never clip, and displayed live ABR bitrate reductions in telemetry.
+
+## v2.8.0
+- **Connection Stability & Zero-Drop Live Streaming (`src/app/recorder_engine.h/.cpp`, `src/mux/async_writer.h/.cpp`, `src/encode/*`, `src/mux/spsc_queue.h`):**
+  - Added **Auto-Reconnect with Exponential Backoff** (3s -> 6s -> 12s, up to 6 attempts) that keeps capture and local `Live + Rec` recording running uninterrupted and forces an immediate IDR keyframe upon reconnect.
+  - Added **OBS-Style Dynamic Bitrate Adaptation (Auto-ABR)** via runtime `IVideoEncoder::UpdateBitrate()` across AMD AMF, NVIDIA NVENC (`nvEncReconfigureEncoder`), and Media Foundation, automatically stepping CBR down during upload congestion and ramping back up once clear.
+  - Added **Smart Congestion Queue Flushing** in `AsyncWriter` (`streamMode`) to drop stale P-frames when queue depth exceeds ~1 second and resync cleanly on the next IDR keyframe.
+  - Added a **Test Server** button in `Settings -> Stream` (`ParseStreamEndpoint` + `TestRtmpEndpointWinHttp`) for pre-stream TCP/TLS reachability and latency verification.
+- **Visual, Audio & Privacy Stream Quality (`src/app/recorder_engine.cpp`, `src/audio/audio_mixer.h`, `src/app/settings.h/.cpp`, `src/app/win32_ui.cpp`):**
+  - Added a dedicated **Stream Resolution** selector (`Match Recording`, `1080p`, `936p (1664x936 Sweet Spot)`, `720p`) paired with the 16-tap Catmull-Rom downscaler.
+  - Added a **BRB / Privacy Screen** button & hotkey (`F12` while live) that encodes a zero-CPU GPU standby NV12 frame and mutes mic/game audio while keeping the Facebook Live connection alive.
+  - Added optional **Stream Mic Ducking (-5 dB)** in `AudioMixer::MixIntoSystem` and a **color-coded Stream Health dot** (Green = Good, Amber = Congested/BRB, Red = Reconnecting) in the in-game `StatusOverlay` and main status pill.
+- **Zero-Copy `Live + Rec` Performance (`src/encode/video_encoder.h`, `src/audio/wasapi_capture.h`, `src/mux/async_writer.cpp`, `src/app/recorder_engine.cpp`):**
+  - Replaced per-frame `EncodedPacket` and `AudioChunk` deep copies in `StreamAndRecord` mode with `std::shared_ptr` payload sharing between the local writer and stream writer.
+  - Added Suite 13 in `tests/recbai_tests.cpp` verifying endpoint parsing, zero-copy payload sharing, `SpscQueue::Size()` wraparound, and mic ducking.
+
+## v2.7.1
+- **Critical NVENC & AMD AMF Streaming Fixes (`src/encode/nvenc_encoder.cpp`, `src/encode/amf_encoder.cpp`):**
+  - Fixed a misplaced `RateControlMode::CBR` branch in `NvencEncoder` that previously sat inside the `CQP` codec switch, enabled `enableFillerDataInsertion = 1` for strict CBR, and disabled B-frames when `lowLatency` is true.
+  - Updated `AmfEncoder` H.264 streaming mode (`lowLatency`) to use `AMF_VIDEO_ENCODER_USAGE_LOW_LATENCY`, `0` B-frames, `AMF_VIDEO_ENCODER_ENFORCE_HRD = true`, and a CBR-preserving Stage 2 fallback.
+- **FLV / RTMPS Audio & Disconnect Hardening (`src/mux/async_writer.cpp`):**
+  - Added automatic 5.1/7.1-to-stereo downmixing in `AudioTrackState` when streaming over FLV/RTMPS so surround headsets never fail header initialization.
+  - Enabled `AVFMT_FLAG_FLUSH_PACKETS` and 1-second `max_interleave_delta` for low-latency live output, propagated audio write errors to `ioError_`, and skipped `av_write_trailer` on dead sockets so stopping after a disconnect never hangs.
+- **Engine & UI Polish (`src/app/recorder_engine.cpp`, `src/app/win32_ui.cpp`):**
+  - Fixed Live-only audio buffer pool recycling, bitrate/packet telemetry, and local file-size auto-stop scoping in `RecorderEngine`.
+  - Guarded Pause during live streaming (preventing Facebook disconnects), fixed `FinalizeStoppedSession` so pure live streams never trigger Post-Record Trim Studio on older files, updated the in-game `StatusOverlay` to display `LIVE 00:00` with a blue dot, and ensured EcoQoS resets on all window restore paths.
+
+## v2.7.0
+- **Facebook Live & Custom RTMPS Streaming Engine (`src/mux/async_writer.h/.cpp`, `src/mux/stream_utils.h`, `src/app/recorder_engine.h/.cpp`, `src/encode/*`, `vcpkg.json`):**
+  - Added `RateControlMode::CBR` with VBV buffer control, filler data, and repeating SPS/PPS headers across AMD AMF, NVIDIA NVENC, and Media Foundation encoders.
+  - Extended `AsyncWriter` with an FLV-over-RTMPS output path (`avformat_network_init`, `rw_timeout`, `flvflags=no_duration_filesize`, and `HasIoError()` disconnect detection) and added `openssl` to `vcpkg.json`.
+  - Added `OutputMode` (`RecordLocal`, `LiveStream`, `StreamAndRecord`) in `RecorderEngine`, automatically enforcing Facebook Live compliance (H.264 CBR, 2s GOP, max 60 FPS, 128 Kbps AAC stereo) and supporting simultaneous Live + Local Recording from a single hardware encode.
+- **Minimalist Live UI & Settings -> Stream (`src/app/win32_ui.cpp`, `src/ui/d2d_renderer.h/.cpp`, `src/app/settings.h/.cpp`, `src/ui/ui_utils.h`):**
+  - Added a left-aligned `Record | Go Live | Live+Rec` segmented switcher in the navigation bar, Facebook Live blue animated hero button (`LIVE` -> `END`), and `LIVE • 00:00:00` status pill.
+  - Added a `Stream` sub-tab in Settings with Service selector (`Facebook Live` / `Custom RTMP`), Server URL Paste/Reset, privacy-masked Stream Key with Show/Hide/Paste/Clear, Bitrate selector (2,500-8,000 Kbps CBR), and an `Open Facebook Live Producer` shortcut.
+  - Added Suite 12 unit tests in `tests/recbai_tests.cpp` covering stream URL validation, normalization, and key masking.
+
 ## v2.6.0
 - **Engine & Crash-Safe Recording (`src/app/recorder_engine.cpp`, `src/gpu/d3d_context.h/.cpp`, `src/mux/async_writer.cpp`, `src/mux/replay_buffer.h`):**
   - Registered the capture/encode worker with Windows MMCSS (`AvSetMmThreadCharacteristicsW` via `avrt.dll`) and enabled `IDXGIDevice::SetGPUThreadPriority(1)` on the recording D3D11 device to prevent micro-stutters under 95%+ GPU game load.

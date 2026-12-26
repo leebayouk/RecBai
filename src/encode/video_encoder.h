@@ -3,6 +3,7 @@
 #include <d3d11.h>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <vector>
 
 namespace fr {
@@ -24,6 +25,7 @@ enum class RateControlMode {
     VBR,
     CQP,
     QVBR,
+    CBR,
 };
 
 enum class EncoderPreset : uint8_t {
@@ -49,9 +51,14 @@ struct EncodeConfig {
 
 struct EncodedPacket {
     std::vector<uint8_t> data;
+    std::shared_ptr<const std::vector<uint8_t>> sharedData;  // Zero-copy sharing for Live + Record
     int64_t ptsUs = 0;
     int64_t dtsUs = 0;
     bool keyframe = false;
+
+    const std::vector<uint8_t>& Payload() const noexcept {
+        return sharedData ? *sharedData : data;
+    }
 };
 
 class IVideoEncoder {
@@ -65,6 +72,8 @@ public:
                              int64_t ptsUs,
                              std::vector<EncodedPacket>& outPackets) = 0;
     virtual bool Flush(std::vector<EncodedPacket>& outPackets) = 0;
+    virtual bool UpdateBitrate(uint32_t /*bitrateKbps*/) { return false; }
+    virtual void ForceNextKeyframe() {}
     virtual const char* Name() const noexcept = 0;
 
     void SetVideoBufferAcquirer(VideoBufferAcquirer acquirer) {

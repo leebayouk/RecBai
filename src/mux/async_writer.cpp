@@ -1,5 +1,6 @@
 #include "mux/async_writer.h"
 #include "mux/nal_utils.h"
+#include "mux/stream_utils.h"
 #include "util/logger.h"
 
 #include <Windows.h>
@@ -60,6 +61,7 @@ struct AudioTrackState {
     AVStream* stream = nullptr;
     AVCodecContext* ctx = nullptr;
     AVFrame* frame = nullptr;
+    int inputChannels = 2;
     int channels = 2;
     int64_t samplesSent = 0;
     bool started = false;
@@ -70,11 +72,13 @@ struct AudioTrackState {
               const std::string& outputPath,
               const AudioFormat& fmt,
               uint32_t bitrateKbps,
-              const char* trackTitle) {
+              const char* trackTitle,
+              bool forceStereoMax = false) {
         if (fmt.sampleRate == 0) return false;
-        channels = std::max<int>(1, fmt.channels);
+        inputChannels = std::max<int>(1, fmt.channels);
+        channels = forceStereoMax ? std::min(2, inputChannels) : inputChannels;
 
-        const bool wantOpus = EndsWithInsensitive(outputPath, ".mkv") &&
+        const bool wantOpus = !forceStereoMax && EndsWithInsensitive(outputPath, ".mkv") &&
                               fmt.sampleRate == 48000u &&
                               channels <= 2;
         const AVCodec* codec = wantOpus ? avcodec_find_encoder(AV_CODEC_ID_OPUS) : nullptr;
@@ -150,7 +154,8 @@ struct AudioTrackState {
         return true;
     }
 
-    void Drain(AVFormatContext* fmtCtx, AVPacket* avPkt, std::atomic<uint64_t>& bytesWritten) {
+    void Drain(AVFormatContext* fmtCtx, AVPacket* avPkt, std::atomic<uint64_t>& bytesWritten,
+               std::atomic<bool>* ioError = nullptr) {
         if (!ctx || !stream) return;
         while (avcodec_receive_packet(ctx, avPkt) == 0) {
             avPkt->stream_index = stream->index;
@@ -159,6 +164,8 @@ struct AudioTrackState {
             const int wr = av_interleaved_write_frame(fmtCtx, avPkt);
             if (wr >= 0 && pktSize > 0) {
                 bytesWritten.fetch_add(static_cast<uint64_t>(pktSize), std::memory_order_relaxed);
+            } else if (wr < 0 && ioError) {
+                ioError->store(true, std::memory_order_release);
             }
             av_packet_unref(avPkt);
         }
@@ -168,12 +175,14 @@ struct AudioTrackState {
                       int64_t firstPtsUs,
                       AVFormatContext* fmtCtx,
                       AVPacket* avPkt,
-                      std::atomic<uint64_t>& bytesWritten) {
+                      std::atomic<uint64_t>& bytesWritten,
+                      std::atomic<bool>* ioError = nullptr) {
         if (!ctx || !frame || chunk.frameCount == 0 || firstPtsUs < 0) return;
 
         size_t frames = chunk.frameCount;
+        const size_t srcCh = static_cast<size_t>(inputChannels);
         const size_t chCount = static_cast<size_t>(channels);
-        if (chunk.samples.size() < frames * chCount) return;
+        if (chunk.Samples().size() < frames * srcCh) return;
 
         size_t startFrame = 0;
         int64_t chunkPtsUs = chunk.timestampUs;
@@ -210,11 +219,39 @@ struct AudioTrackState {
         started = true;
         if (frames == 0) return;
 
-        for (size_t c = 0; c < chCount; ++c) {
-            auto& chBuf = fifo[c];
-            chBuf.reserve(chBuf.size() + frames);
+        if (srcCh == chCount) {
+            for (size_t c = 0; c < chCount; ++c) {
+                auto& chBuf = fifo[c];
+                chBuf.reserve(chBuf.size() + frames);
+                for (size_t i = 0; i < frames; ++i) {
+                    chBuf.push_back(chunk.Samples()[(startFrame + i) * srcCh + c]);
+                }
+            }
+        } else {
+            // Stereo fold-down for 5.1/7.1 surround headsets when streaming over FLV/RTMPS
+            auto& fl = fifo[0];
+            auto& fr = fifo[1];
+            fl.reserve(fl.size() + frames);
+            fr.reserve(fr.size() + frames);
             for (size_t i = 0; i < frames; ++i) {
-                chBuf.push_back(chunk.samples[(startFrame + i) * chCount + c]);
+                const float* s = chunk.Samples().data() + (startFrame + i) * srcCh;
+                float l = s[0];
+                float r = s[1];
+                if (srcCh >= 3) {
+                    const float center = s[2] * 0.7071f;
+                    l += center;
+                    r += center;
+                }
+                if (srcCh >= 6) {
+                    l += s[4] * 0.5f;
+                    r += s[5] * 0.5f;
+                }
+                if (srcCh >= 8) {
+                    l += s[6] * 0.5f;
+                    r += s[7] * 0.5f;
+                }
+                fl.push_back(std::clamp(l, -1.0f, 1.0f));
+                fr.push_back(std::clamp(r, -1.0f, 1.0f));
             }
         }
 
@@ -228,7 +265,7 @@ struct AudioTrackState {
             frame->pts = samplesSent;
             samplesSent += static_cast<int64_t>(needed);
             if (avcodec_send_frame(ctx, frame) >= 0) {
-                Drain(fmtCtx, avPkt, bytesWritten);
+                Drain(fmtCtx, avPkt, bytesWritten, ioError);
             }
         }
         if (fifoOffset > 0 && fifoOffset >= fifo[0].size()) {
@@ -270,10 +307,19 @@ AsyncWriter::~AsyncWriter() {
 
 bool AsyncWriter::Start(const WriterConfig& config) {
     Stop();
+    {
+        EncodedPacket staleV{};
+        while (videoQueue_.TryPop(staleV)) {}
+        AudioChunk staleA{};
+        while (audioQueue_.TryPop(staleA)) {}
+        while (gameAudioQueue_.TryPop(staleA)) {}
+        while (micAudioQueue_.TryPop(staleA)) {}
+    }
     config_ = config;
     videoWritten_.store(0, std::memory_order_relaxed);
     videoDropped_.store(0, std::memory_order_relaxed);
     bytesWritten_.store(0, std::memory_order_relaxed);
+    ioError_.store(false, std::memory_order_release);
     running_.store(true, std::memory_order_release);
 
     std::promise<bool> readyPromise;
@@ -289,8 +335,13 @@ bool AsyncWriter::Start(const WriterConfig& config) {
         };
 
 #ifdef FR_ENABLE_FFMPEG
+        const bool streamMode = config_.isStream || IsRtmpStreamUrl(config_.outputPath);
+        if (streamMode) {
+            static std::once_flag sNetInitOnce;
+            std::call_once(sNetInitOnce, []() { avformat_network_init(); });
+        }
         AVFormatContext* fmtCtx = nullptr;
-        int ret = avformat_alloc_output_context2(&fmtCtx, nullptr, nullptr, config_.outputPath.c_str());
+        int ret = avformat_alloc_output_context2(&fmtCtx, nullptr, streamMode ? "flv" : nullptr, config_.outputPath.c_str());
         if (ret < 0 || !fmtCtx) {
             LogLine("ERROR", "AsyncWriter: avformat_alloc_output_context2 failed (%s) for %s",
                     FfmpegErrStr(ret).c_str(), config_.outputPath.c_str());
@@ -335,9 +386,13 @@ bool AsyncWriter::Start(const WriterConfig& config) {
         AudioTrackState audioTrack{};
         AudioTrackState gameTrack{};
         AudioTrackState micTrack{};
+        if (streamMode) {
+            fmtCtx->max_interleave_delta = 1'000'000;
+            fmtCtx->flags |= AVFMT_FLAG_FLUSH_PACKETS;
+        }
         if (config_.enableAudio && config_.audio.sampleRate > 0) {
             audioTrack.Init(fmtCtx, config_.outputPath, config_.audio, config_.audioBitrateKbps,
-                            config_.enableSeparateTracks ? "Mixed Audio" : "Audio");
+                            config_.enableSeparateTracks ? "Mixed Audio" : "Audio", streamMode);
             if (config_.enableSeparateTracks && config_.micAudio.sampleRate > 0) {
                 gameTrack.Init(fmtCtx, config_.outputPath, config_.audio, config_.audioBitrateKbps, "Game Audio");
                 micTrack.Init(fmtCtx, config_.outputPath, config_.micAudio, config_.audioBitrateKbps, "Microphone");
@@ -359,13 +414,18 @@ bool AsyncWriter::Start(const WriterConfig& config) {
 
         if (!(fmtCtx->oformat->flags & AVFMT_NOFILE)) {
             AVDictionary* ioOpts = nullptr;
-            // Large 1 MB sequential write buffer cuts disk write syscalls by >90% at high bitrates.
-            av_dict_set(&ioOpts, "blocksize", "1048576", 0);
+            if (streamMode) {
+                av_dict_set(&ioOpts, "rw_timeout", "6000000", 0);
+                av_dict_set(&ioOpts, "rtmp_live", "live", 0);
+            } else {
+                av_dict_set(&ioOpts, "blocksize", "1048576", 0);
+            }
             ret = avio_open2(&fmtCtx->pb, config_.outputPath.c_str(), AVIO_FLAG_WRITE, nullptr, &ioOpts);
             av_dict_free(&ioOpts);
             if (ret < 0) {
                 LogLine("ERROR", "AsyncWriter: avio_open2 failed (%s) for %s",
-                        FfmpegErrStr(ret).c_str(), config_.outputPath.c_str());
+                        FfmpegErrStr(ret).c_str(), streamMode ? "<rtmps-stream>" : config_.outputPath.c_str());
+                ioError_.store(true, std::memory_order_release);
                 cleanup();
                 signalReady(false);
                 return;
@@ -389,7 +449,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
         int64_t lastVideoDts = INT64_MIN;
 
         auto writeHeaderWithPacket = [&](const EncodedPacket& firstPkt) -> bool {
-            const std::vector<uint8_t> extra = ExtractAnnexBExtradata(firstPkt.data, config_.video.codec);
+            const std::vector<uint8_t> extra = ExtractAnnexBExtradata(firstPkt.Payload(), config_.video.codec);
             if (!extra.empty()) {
                 videoStream->codecpar->extradata =
                     static_cast<uint8_t*>(av_mallocz(extra.size() + AV_INPUT_BUFFER_PADDING_SIZE));
@@ -401,9 +461,9 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             }
 
             AVDictionary* muxOpts = nullptr;
-            if (EndsWithInsensitive(config_.outputPath, ".mp4")) {
-                // Crash-safe fragmented MP4: instant Stop (no multi-GB moov rewrite) and
-                // recordings remain playable even after a hard crash or power loss.
+            if (streamMode) {
+                av_dict_set(&muxOpts, "flvflags", "no_duration_filesize", 0);
+            } else if (EndsWithInsensitive(config_.outputPath, ".mp4")) {
                 av_dict_set(&muxOpts, "movflags", "+frag_keyframe+empty_moov+default_base_moof", 0);
             }
 
@@ -418,9 +478,9 @@ bool AsyncWriter::Start(const WriterConfig& config) {
         };
 
         auto writeVideoPacket = [&](const EncodedPacket& pkt) -> bool {
-            if (pkt.data.empty()) return true;
+            if (pkt.Payload().empty()) return true;
             const bool isTrueKey = (config_.video.codec == VideoCodec::H264 || config_.video.codec == VideoCodec::HEVC)
-                                       ? (pkt.keyframe || ContainsIdrNal(pkt.data, config_.video.codec))
+                                       ? (pkt.keyframe || ContainsIdrNal(pkt.Payload(), config_.video.codec))
                                        : pkt.keyframe;
             if (!headerWritten) {
                 if (!isTrueKey) return true;
@@ -431,8 +491,8 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             const int64_t relDts = (pkt.dtsUs <= pkt.ptsUs) ? (pkt.dtsUs - firstPtsUs) : relPts;
 
             av_packet_unref(avPkt);
-            const int pktSize = static_cast<int>(pkt.data.size());
-            const size_t paddedSize = pkt.data.size() + AV_INPUT_BUFFER_PADDING_SIZE;
+            const int pktSize = static_cast<int>(pkt.Payload().size());
+            const size_t paddedSize = pkt.Payload().size() + AV_INPUT_BUFFER_PADDING_SIZE;
             AVBufferRef* pktRef = nullptr;
             for (size_t attempt = 0; attempt < videoBufPool.size(); ++attempt) {
                 const size_t idx = (videoBufPoolIdx + attempt) % videoBufPool.size();
@@ -455,8 +515,8 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             avPkt->buf = pktRef;
             avPkt->data = pktRef->data;
             avPkt->size = pktSize;
-            std::memcpy(avPkt->data, pkt.data.data(), pkt.data.size());
-            std::memset(avPkt->data + pkt.data.size(), 0, AV_INPUT_BUFFER_PADDING_SIZE);
+            std::memcpy(avPkt->data, pkt.Payload().data(), pkt.Payload().size());
+            std::memset(avPkt->data + pkt.Payload().size(), 0, AV_INPUT_BUFFER_PADDING_SIZE);
             avPkt->stream_index = videoStream->index;
 
             const int64_t nominalDur = std::max<int64_t>(
@@ -482,8 +542,9 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             const int wr = av_interleaved_write_frame(fmtCtx, avPkt);
             if (wr >= 0) {
                 videoWritten_.fetch_add(1, std::memory_order_relaxed);
-                bytesWritten_.fetch_add(pkt.data.size(), std::memory_order_relaxed);
+                bytesWritten_.fetch_add(pkt.Payload().size(), std::memory_order_relaxed);
             } else {
+                if (streamMode) ioError_.store(true, std::memory_order_release);
                 LogLine("ERROR", "AsyncWriter: video write failed (%s).", FfmpegErrStr(wr).c_str());
             }
             return true;
@@ -495,10 +556,35 @@ bool AsyncWriter::Start(const WriterConfig& config) {
                 (headerWritten && (!audioQueue_.Empty() || !gameAudioQueue_.Empty() || !micAudioQueue_.Empty())))) {
             bool didWork = false;
 
+            bool waitingForKeyAfterFlush = false;
             EncodedPacket pkt{};
             while (videoQueue_.TryPop(pkt)) {
+                if (streamMode && headerWritten) {
+                    if (videoQueue_.Size() > 60 && !pkt.keyframe) {
+                        waitingForKeyAfterFlush = true;
+                        videoDropped_.fetch_add(1, std::memory_order_relaxed);
+                        if (!pkt.sharedData && pkt.data.capacity() > 0) {
+                            pkt.data.clear();
+                            (void)freeVideoBufs_.TryPush(std::move(pkt.data));
+                        }
+                        didWork = true;
+                        continue;
+                    }
+                    if (waitingForKeyAfterFlush) {
+                        if (!pkt.keyframe) {
+                            videoDropped_.fetch_add(1, std::memory_order_relaxed);
+                            if (!pkt.sharedData && pkt.data.capacity() > 0) {
+                                pkt.data.clear();
+                                (void)freeVideoBufs_.TryPush(std::move(pkt.data));
+                            }
+                            didWork = true;
+                            continue;
+                        }
+                        waitingForKeyAfterFlush = false;
+                    }
+                }
                 const bool ok = writeVideoPacket(pkt);
-                if (pkt.data.capacity() > 0) {
+                if (!pkt.sharedData && pkt.data.capacity() > 0) {
                     pkt.data.clear();
                     (void)freeVideoBufs_.TryPush(std::move(pkt.data));
                 }
@@ -513,8 +599,8 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             if (headerWritten) {
                 AudioChunk chunk{};
                 while (audioQueue_.TryPop(chunk)) {
-                    audioTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_);
-                    if (chunk.samples.capacity() > 0) {
+                    audioTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_, streamMode ? &ioError_ : nullptr);
+                    if (!chunk.sharedSamples && chunk.samples.capacity() > 0) {
                         chunk.samples.clear();
                         (void)freeAudioBufs_.TryPush(std::move(chunk.samples));
                     }
@@ -522,7 +608,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
                 }
                 while (gameAudioQueue_.TryPop(chunk)) {
                     gameTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_);
-                    if (chunk.samples.capacity() > 0) {
+                    if (!chunk.sharedSamples && chunk.samples.capacity() > 0) {
                         chunk.samples.clear();
                         (void)freeGameAudioBufs_.TryPush(std::move(chunk.samples));
                     }
@@ -530,7 +616,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
                 }
                 while (micAudioQueue_.TryPop(chunk)) {
                     micTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_);
-                    if (chunk.samples.capacity() > 0) {
+                    if (!chunk.sharedSamples && chunk.samples.capacity() > 0) {
                         chunk.samples.clear();
                         (void)freeMicAudioBufs_.TryPush(std::move(chunk.samples));
                     }
@@ -551,7 +637,9 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             audioTrack.Flush(fmtCtx, avPkt, bytesWritten_);
             gameTrack.Flush(fmtCtx, avPkt, bytesWritten_);
             micTrack.Flush(fmtCtx, avPkt, bytesWritten_);
-            av_write_trailer(fmtCtx);
+            if (!streamMode || !ioError_.load(std::memory_order_acquire)) {
+                av_write_trailer(fmtCtx);
+            }
         }
 
         av_packet_free(&avPkt);
@@ -589,19 +677,19 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             bool didWork = false;
             EncodedPacket pkt{};
             while (videoQueue_.TryPop(pkt)) {
-                if (!pkt.data.empty()) {
-                    out.write(reinterpret_cast<const char*>(pkt.data.data()),
-                              static_cast<std::streamsize>(pkt.data.size()));
+                if (!pkt.Payload().empty()) {
+                    out.write(reinterpret_cast<const char*>(pkt.Payload().data()),
+                              static_cast<std::streamsize>(pkt.Payload().size()));
                     videoWritten_.fetch_add(1, std::memory_order_relaxed);
-                    bytesWritten_.fetch_add(pkt.data.size(), std::memory_order_relaxed);
+                    bytesWritten_.fetch_add(pkt.Payload().size(), std::memory_order_relaxed);
                 }
                 didWork = true;
             }
             AudioChunk chunk{};
             while (audioQueue_.TryPop(chunk)) {
-                if (audioOut.is_open() && !chunk.samples.empty()) {
-                    audioOut.write(reinterpret_cast<const char*>(chunk.samples.data()),
-                                   static_cast<std::streamsize>(chunk.samples.size() * sizeof(float)));
+                if (audioOut.is_open() && !chunk.Samples().empty()) {
+                    audioOut.write(reinterpret_cast<const char*>(chunk.Samples().data()),
+                                   static_cast<std::streamsize>(chunk.Samples().size() * sizeof(float)));
                 }
                 didWork = true;
             }

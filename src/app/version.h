@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.6.0"
+#define RECBAI_VERSION "2.8.1"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,15 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.6.0 (Latest)\n"
+    L"v2.8.1 (Latest)\n"
+    L"\u2022 Deep Stability & Compiler Audit Release: fixed NVENC SDK 13 enableFillerDataInsertion field placement and preserved exact session params in nvEncReconfigureEncoder for dynamic bitrate; prevented AMD AMF ForceNextKeyframe from polluting the surface pool; enabled Media Foundation ForceNextKeyframe on synchronous MFTs; fixed zero-copy ContainsIdrNal(pkt.Payload()) detection and ReplayBuffer shared-buffer accounting; drained stale SPSC queue packets before Auto-Reconnect restarts; fixed Live+Rec max-reconnect exit and BRB disconnect/telemetry tracking; eliminated detached Test Server thread shutdown race via shared lifetime state; widened StatusOverlay for RECONN/BRB/LIVE badges; and added live ABR bitrate readout.\n\n"
+    L"v2.8.0\n"
+    L"\u2022 Pro Live Streaming Engine: added Auto-Reconnect with exponential backoff (3s/6s/12s) so brief drops never kill your broadcast; OBS-style Dynamic Bitrate Adaptation (Auto-ABR) across AMD AMF, NVIDIA NVENC, and Media Foundation; smart congestion queue flushing to prevent viewer delay buildup; Pre-Stream Test Server button with live latency readout; dedicated Stream Resolution selector including the 936p (1664x936) sweet spot; BRB / Privacy Screen toggle & hotkey (GPU standby frame + auto mic mute while keeping stream alive); gentle -5 dB Stream Mic Ducking; color-coded Stream Health dot in overlay & status pill; and zero-copy shared packet/audio buffers in Live + Rec mode.\n\n"
+    L"v2.7.1\n"
+    L"\u2022 Critical Encoder, Streaming & Stability Fixes: fixed NVENC CBR rate-control branch placement (with filler data insertion and 0 B-frames for low-latency streaming); upgraded AMD AMF streaming path to Low-Latency usage, 0 B-frames, Enforce HRD, and CBR-preserving Stage 2 fallback; added automatic 5.1/7.1-to-stereo audio downmixing, immediate packet flushing, audio write disconnect detection, and hang-free stop on network drop in FLV/RTMPS streaming; fixed Live-only audio buffer recycling, bitrate/packet telemetry, EcoQoS restore, LIVE status overlay indicator, and guarded Pause & Post-Record Trim Studio during pure live streams.\n\n"
+    L"v2.7.0\n"
+    L"\u2022 Facebook Live & Custom RTMPS Streaming: added OBS-style live streaming over encrypted FLV/RTMPS (port 443) with strict hardware H.264 CBR, 2-second keyframe GOP, and 128 Kbps AAC stereo audio across AMD AMF, NVIDIA NVENC, and Media Foundation; added a Record | Go Live | Live+Rec output switcher in the top navigation bar (supporting simultaneous Live + Local Recording from a single hardware encode); added a Facebook Live Blue animated hero button state; added Settings -> Stream with one-click Paste Key/URL, masked Stream Key privacy, Bitrate selector, and direct Facebook Live Producer launch; and added Suite 12 unit tests.\n\n"
+    L"v2.6.0\n"
     L"\u2022 Pro Engine, Quality & Efficiency Upgrade: added Windows MMCSS Pro Audio/Capture thread scheduling and DXGI GPU priority boosting so heavy games never starve recording; switched MP4 to crash-safe fragmented output (+frag_keyframe+empty_moov+default_base_moof) with a 1 MB sequential write buffer for instant Stop and crash resilience; upgraded GPU downscaling to a 16-tap Catmull-Rom Bicubic shader with anti-ringing clamp and always-cached D3D11 input views; added Encoder Preset control (Auto / Quality / Balanced / Speed) in Settings -> Video & Output with explicit BT.709 color signaling for AMF & NVENC; added Windows EcoQoS + idle working-set trimming when hidden to tray; and added the ReplayBuffer circular RAM packet ring with Suite 11 unit tests.\n\n"
     L"v2.5.7\n"
     L"\u2022 Zero Yellow Border & Native VSync Engine: Active Game recording now prioritizes zero-copy DXGI Desktop Duplication so Windows never draws a yellow WGC capture border around your game (with borderless WGC request hardened for Window mode too); replaced legacy 16 ms WM_TIMER UI animations with a native DXGI Waitable-Object VSync loop using QPC delta-time smoothing (silky 60/75/120/144/165 Hz lock with 0% unfocused idle); and optimized pause/resume pacing and AMD AMF surface pool texture lookups.\n\n"

@@ -20,6 +20,18 @@ enum class CaptureMode {
     Window,
 };
 
+enum class OutputMode : uint8_t {
+    RecordLocal = 0,
+    LiveStream = 1,
+    StreamAndRecord = 2,
+};
+
+enum class StreamHealth : uint8_t {
+    Good = 0,
+    Congested = 1,
+    Reconnecting = 2,
+};
+
 struct RecorderConfig {
     CaptureMode mode = CaptureMode::Fullscreen;
     uint32_t adapterIndex = 0;
@@ -53,11 +65,20 @@ struct RecorderConfig {
     uint32_t autoStopSeconds = 0;  // 0 = disabled
     uint64_t autoStopBytes = 0;    // 0 = disabled
 
+    OutputMode outputMode = OutputMode::RecordLocal;
+    uint32_t streamBitrateKbps = 4500;
+    bool dynamicBitrate = true;
+    bool streamAudioDucking = true;
+    std::string streamUrl;
     std::string outputPath;
 };
 
 struct RecorderStats {
     bool recording = false;
+    bool streaming = false;
+    bool brbActive = false;
+    StreamHealth streamHealth = StreamHealth::Good;
+    uint32_t activeBitrateKbps = 0;
     bool paused = false;
     uint64_t framesProcessed = 0;
     double elapsedSec = 0.0;
@@ -80,6 +101,7 @@ public:
     void Stop();
 
     bool TogglePause();
+    bool ToggleBrb();
 
     // Live volume adjustment while recording (lock-free atomics).
     void SetSystemVolume(float gain) noexcept { systemGain_.store(gain, std::memory_order_relaxed); }
@@ -88,6 +110,8 @@ public:
     bool IsMicMuted() const noexcept { return micMuted_.load(std::memory_order_acquire); }
 
     bool IsRecording() const noexcept { return running_.load(std::memory_order_acquire); }
+    bool IsStreaming() const noexcept { return streaming_.load(std::memory_order_acquire); }
+    bool IsBrbActive() const noexcept { return brbActive_.load(std::memory_order_acquire); }
     bool IsPaused() const noexcept { return paused_.load(std::memory_order_acquire); }
     RecorderStats GetStats() const;
 
@@ -97,6 +121,10 @@ private:
 
     std::thread worker_;
     std::atomic<bool> running_{false};
+    std::atomic<bool> streaming_{false};
+    std::atomic<bool> brbActive_{false};
+    std::atomic<uint8_t> streamHealth_{0};
+    std::atomic<uint32_t> activeBitrateKbps_{0};
     std::atomic<bool> stopRequested_{false};
     std::atomic<bool> paused_{false};
 

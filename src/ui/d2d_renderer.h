@@ -39,6 +39,8 @@ inline const D2D1_COLOR_F kAccentRedDk  = Rgba(178, 32, 38);
 inline const D2D1_COLOR_F kAccentGreen  = Rgba(46, 204, 138);
 inline const D2D1_COLOR_F kAccentAmber  = Rgba(245, 166, 35);
 inline const D2D1_COLOR_F kAccentAmberHi= Rgba(251, 191, 73);
+inline const D2D1_COLOR_F kAccentBlue   = Rgba(24, 144, 255);
+inline const D2D1_COLOR_F kAccentBlueHi = Rgba(74, 178, 255);
 inline const D2D1_COLOR_F kText         = Rgba(244, 245, 248);
 inline const D2D1_COLOR_F kTextSec      = Rgba(160, 166, 178);
 inline const D2D1_COLOR_F kTextMuted    = Rgba(106, 112, 124);
@@ -174,7 +176,8 @@ public:
                               float pressT,
                               float recT,
                               float pulsePhase,
-                              float ripplePhase);
+                              float ripplePhase,
+                              bool liveMode = false);
     void DrawMiniBarMeter(const D2D1_RECT_F& rc, float level, const D2D1_COLOR_F& color);
     void DrawWinterSnowOverlay(float timeSec);
 
@@ -229,6 +232,8 @@ private:
     Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> recAuraAmberBrush_;
     Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> recCoreRedBrush_;
     Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> recCoreAmberBrush_;
+    Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> recAuraBlueBrush_;
+    Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> recCoreBlueBrush_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> logoBitmap_;
     std::vector<uint8_t> logoPixels_;
     uint32_t logoSize_ = 0;

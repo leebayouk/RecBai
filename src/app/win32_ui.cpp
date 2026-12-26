@@ -8,6 +8,7 @@
 #include "capture/wgc_capture.h"
 #include "encode/encoder_factory.h"
 #include "mux/quick_trim.h"
+#include "mux/stream_utils.h"
 #include "ui/d2d_dropdown.h"
 #include "ui/d2d_renderer.h"
 #include "ui/info_dialogs.h"
@@ -71,13 +72,20 @@ enum class HitId {
     None = 0,
     Logo, VerBadge, GpuPill, UpdateBtn, MinBtn, CloseBtn,
     NavRecord, NavClips, NavSettings,
+    OutModeRecord, OutModeLive, OutModeLiveRec,
     // Record Tab (Concept 1: Minimalist Single-Action Studio)
     ModeGame, ModeScreen, ModeWindow, TargetDrop, RefreshTargetBtn,
     RecordBtn, PauseBtn,
     QuickMicPill, QuickGameAudioPill, QuickPreviewPill, QuickQualityPill,
     RecentShowAllBtn, RecentCard0, RecentCard1, RecentCard2,
     // Settings Sub-Tabs
-    SetSubVideo, SetSubAudio, SetSubGeneral,
+    SetSubVideo, SetSubAudio, SetSubStream, SetSubGeneral,
+    // Settings -> Stream (Facebook Live / Custom RTMPS)
+    StreamServiceDrop, StreamUrlPasteBtn, StreamUrlResetBtn, StreamTestBtn,
+    StreamKeyRevealBtn, StreamKeyPasteBtn, StreamKeyClearBtn,
+    StreamOpenFbBtn, StreamBitrateDrop, StreamResDrop,
+    StreamDynBitrateTog, StreamDuckingTog,
+    StreamOutModeRec, StreamOutModeLive, StreamOutModeBoth,
     // Settings -> Video & Output
     CodecHevc, CodecH264, CodecAv1,
     SizeDrop, FormatMp4, FormatMkv,
@@ -137,6 +145,7 @@ struct ClipRowHit {
 struct UiLayout {
     // Top Header & Sub-Navigation
     D2D1_RECT_F logoRc{}, verRc{}, gpuPillRc{}, progressBarRc{}, updateBtnRc{}, minBtnRc{}, closeBtnRc{};
+    D2D1_RECT_F outModeGroupRc{}, outModeRecRc{}, outModeLiveRc{}, outModeBothRc{};
     D2D1_RECT_F tabGroupRc{}, navRecordRc{}, navClipsRc{}, navSettingsRc{}, statusPillRc{};
     D2D1_RECT_F footerRc{}, statusTextRc{}, footerRightRc{};
 
@@ -150,7 +159,12 @@ struct UiLayout {
     D2D1_RECT_F recentHeaderRc{}, recentShowAllRc{}, recentCardRc[3]{};
 
     // Settings Tab (3 Clean Sub-Tabs: Video & Output | Audio | General)
-    D2D1_RECT_F setSubGroupRc{}, setSubVideoRc{}, setSubAudioRc{}, setSubGeneralRc{}, storageRc{};
+    D2D1_RECT_F setSubGroupRc{}, setSubVideoRc{}, setSubAudioRc{}, setSubStreamRc{}, setSubGeneralRc{}, storageRc{};
+    // Stream sub-tab
+    D2D1_RECT_F streamDestCardRc{}, streamQualCardRc{};
+    D2D1_RECT_F streamServiceDropRc{}, streamUrlBoxRc{}, streamUrlPasteRc{}, streamUrlResetRc{}, streamTestRc{};
+    D2D1_RECT_F streamKeyBoxRc{}, streamKeyRevealRc{}, streamKeyPasteRc{}, streamKeyClearRc{}, streamOpenFbRc{};
+    D2D1_RECT_F streamBitrateDropRc{}, streamResDropRc{}, streamDynBrTogRc{}, streamDuckTogRc{}, streamOutModeRc[3]{}, streamSpecBoxRc{};
     // Video sub-tab
     D2D1_RECT_F videoCardRc{}, codecRc[3]{}, sizeDropRc{}, formatMp4Rc{}, formatMkvRc{};
     D2D1_RECT_F fpsRc[8]{}, qualPresetDropRc{}, qualSliderRc{}, qualReadoutRc{};
@@ -210,7 +224,15 @@ struct UiState {
     int logicalH = 612;
 
     int activeTab = 0;  // 0=Record, 1=Library, 2=Settings
-    int settingsSubTab = 0;  // 0=Video, 1=Audio, 2=General
+    int settingsSubTab = 0;  // 0=Video, 1=Audio, 2=Stream, 3=General
+    struct StreamTestShared {
+        std::atomic<bool> alive{true};
+        std::atomic<bool> busy{false};
+        std::mutex mutex;
+        std::wstring status;
+    };
+    bool streamKeyRevealed = false;
+    std::shared_ptr<StreamTestShared> streamTest = std::make_shared<StreamTestShared>();
     int lastAudioPreset = 2; // Remembers non-zero preset when toggling Game Audio pill
     HitId hoveredHit = HitId::None;
     HitId pressedHit = HitId::None;
@@ -270,6 +292,8 @@ struct UiState {
     bool animNavInit = false;
     float animModeX = 0.0f;
     bool animModeInit = false;
+    float animOutModeX = 0.0f;
+    bool animOutModeInit = false;
     float animSetSubX = 0.0f;
     bool animSetSubInit = false;
     float animRecHover = 0.0f;
@@ -288,6 +312,8 @@ struct UiState {
     float animTogSepTracks = 0.0f;
     float animTogPtt = 0.0f;
     float animTogWinter = 1.0f;
+    float animTogDynBr = 1.0f;
+    float animTogDuck = 1.0f;
 
     std::vector<AdapterInfo> gpus;
     size_t selectedGpuListIdx = 0;
@@ -427,6 +453,49 @@ const wchar_t* ResolutionLabel(int idx) noexcept {
     return kLabels[std::clamp(idx, 0, 4)];
 }
 
+const wchar_t* StreamResolutionLabel(int idx) noexcept {
+    switch (idx) {
+        case 1:  return L"1080p (1920x1080)";
+        case 2:  return L"936p (1664x936 Sweet Spot)";
+        case 3:  return L"720p (1280x720)";
+        default: return L"Match Recording Size";
+    }
+}
+
+const wchar_t* StreamServiceLabel(int svc) noexcept {
+    return (svc == 1) ? L"Custom RTMP / RTMPS" : L"Facebook Live (RTMPS)";
+}
+
+const wchar_t* StreamBitrateLabel(int kbps) noexcept {
+    switch (kbps) {
+        case 2500: return L"2,500 Kbps (720p 30fps)";
+        case 3500: return L"3,500 Kbps (720p 60fps)";
+        case 4500: return L"4,500 Kbps (1080p 30fps)";
+        case 6000: return L"6,000 Kbps (1080p 60fps)";
+        case 8000: return L"8,000 Kbps (1080p60 High)";
+        default:   return L"4,500 Kbps (1080p 30fps)";
+    }
+}
+
+int StreamBitrateToIndex(int kbps) noexcept {
+    constexpr int kRates[5] = {2500, 3500, 4500, 6000, 8000};
+    for (int i = 0; i < 5; ++i) {
+        if (kRates[i] == kbps) return i;
+    }
+    return 2;
+}
+
+int StreamIndexToBitrate(int idx) noexcept {
+    constexpr int kRates[5] = {2500, 3500, 4500, 6000, 8000};
+    return kRates[std::clamp(idx, 0, 4)];
+}
+
+OutputMode OutputModeIndexToEnum(int mode) noexcept {
+    if (mode == 1) return OutputMode::LiveStream;
+    if (mode == 2) return OutputMode::StreamAndRecord;
+    return OutputMode::RecordLocal;
+}
+
 const wchar_t* EncoderPresetLabel(int preset) noexcept {
     switch (preset) {
         case 1:  return L"Quality (Sharpest)";
@@ -498,6 +567,7 @@ void StopUiAnimation(UiState& st) {
 void SyncAnimationTargetsImmediate(UiState& st) {
     st.animNavInit = false;
     st.animModeInit = false;
+    st.animOutModeInit = false;
     st.animSetSubInit = false;
     st.animRecHover = 0.0f;
     st.animRecPress = 0.0f;
@@ -512,6 +582,8 @@ void SyncAnimationTargetsImmediate(UiState& st) {
     st.animTogSepTracks = st.settings.separateAudioTracks ? 1.0f : 0.0f;
     st.animTogPtt = st.settings.pushToTalk ? 1.0f : 0.0f;
     st.animTogWinter = st.settings.winterTheme ? 1.0f : 0.0f;
+    st.animTogDynBr = st.settings.dynamicBitrate ? 1.0f : 0.0f;
+    st.animTogDuck = st.settings.streamAudioDucking ? 1.0f : 0.0f;
     st.animClipsScroll = static_cast<float>(st.clipsScrollOffset);
     st.animHover.clear();
     st.animPress.clear();
@@ -549,6 +621,13 @@ void TickUiAnimation(UiState& st, float dtSec) {
         approach(st.animNavX, targetTabRc.left, 0.28f);
     }
 
+    if (st.layout.outModeRecRc.right > st.layout.outModeRecRc.left) {
+        const D2D1_RECT_F targetOutRc = (st.settings.outputMode == 0) ? st.layout.outModeRecRc
+                                      : (st.settings.outputMode == 1) ? st.layout.outModeLiveRc
+                                                                      : st.layout.outModeBothRc;
+        if (!st.animOutModeInit) { st.animOutModeX = targetOutRc.left; st.animOutModeInit = true; }
+        else approach(st.animOutModeX, targetOutRc.left, 0.30f);
+    }
     if (st.activeTab == 0) {
         const D2D1_RECT_F targetModeRc = (st.settings.captureMode == 1) ? st.layout.modeGameRc
                                        : (st.settings.captureMode == 0) ? st.layout.modeScreenRc
@@ -568,6 +647,7 @@ void TickUiAnimation(UiState& st, float dtSec) {
     } else if (st.activeTab == 2) {
         const D2D1_RECT_F targetSubRc = (st.settingsSubTab == 0) ? st.layout.setSubVideoRc
                                       : (st.settingsSubTab == 1) ? st.layout.setSubAudioRc
+                                      : (st.settingsSubTab == 2) ? st.layout.setSubStreamRc
                                                                  : st.layout.setSubGeneralRc;
         if (!st.animSetSubInit && targetSubRc.right > targetSubRc.left) {
             st.animSetSubX = targetSubRc.left;
@@ -587,6 +667,8 @@ void TickUiAnimation(UiState& st, float dtSec) {
     approach(st.animTogSepTracks, st.settings.separateAudioTracks ? 1.0f : 0.0f, 0.28f);
     approach(st.animTogPtt, st.settings.pushToTalk ? 1.0f : 0.0f, 0.28f);
     approach(st.animTogWinter, st.settings.winterTheme ? 1.0f : 0.0f, 0.28f);
+    approach(st.animTogDynBr, st.settings.dynamicBitrate ? 1.0f : 0.0f, 0.28f);
+    approach(st.animTogDuck, st.settings.streamAudioDucking ? 1.0f : 0.0f, 0.28f);
     if (st.settings.winterTheme && st.windowActive) moving = true;
     if (st.activeTab == 1) {
         approach(st.animClipsScroll, static_cast<float>(st.clipsScrollOffset), 0.30f);
@@ -1831,6 +1913,7 @@ void FinalizeStoppedSession(UiState& st, const RecorderStats& stats, bool always
     KillTimer(st.hwnd, kStatsTimerId);
     st.statusOverlay.Hide();
     st.wasRecording = false;
+    const bool savedLocalFile = !st.activeRecordingPath.empty() && stats.bytesWritten > 0;
     if (!st.activeRecordingPath.empty()) {
         if (stats.bytesWritten > 0) st.lastSavedPath = st.activeRecordingPath;
         st.activeRecordingPath.clear();
@@ -1857,11 +1940,12 @@ void FinalizeStoppedSession(UiState& st, const RecorderStats& stats, bool always
     UpdateStorageFreeText(st);
     if (st.autoMinimizedForRec) {
         st.autoMinimizedForRec = false;
+        ui::SetProcessEcoQos(false);
         ShowWindow(st.hwnd, SW_RESTORE);
     }
     RefreshClipsList(st);
     RestartLivePreviewIfEnabled(st);
-    if (stats.bytesWritten > 0) QueueOrShowPostRecordReview(st);
+    if (savedLocalFile) QueueOrShowPostRecordReview(st);
     ApplyPendingUpdateIfAny(st);
     RequestRepaint(st);
 }
@@ -2012,6 +2096,24 @@ void ToggleRecording(UiState& st) {
         default: break;
     }
 
+    cfg.outputMode = OutputModeIndexToEnum(st.settings.outputMode);
+    cfg.streamBitrateKbps = static_cast<uint32_t>(std::clamp(st.settings.streamBitrateKbps, 1500, 15000));
+    cfg.dynamicBitrate = st.settings.dynamicBitrate;
+    cfg.streamAudioDucking = st.settings.streamAudioDucking;
+    if (cfg.outputMode != OutputMode::RecordLocal) {
+        if (st.settings.streamResolution == 1) { cfg.outWidth = 1920; cfg.outHeight = 1080; }
+        else if (st.settings.streamResolution == 2) { cfg.outWidth = 1664; cfg.outHeight = 936; }
+        else if (st.settings.streamResolution == 3) { cfg.outWidth = 1280; cfg.outHeight = 720; }
+        const std::string serverUtf8 = ui::WideToUtf8(st.settings.streamServerUrl);
+        const std::string keyUtf8 = ui::WideToUtf8(st.settings.streamKey);
+        cfg.streamUrl = BuildFullStreamUrl(serverUtf8, keyUtf8);
+        if (cfg.streamUrl.empty()) {
+            st.settingsSubTab = 2;
+            SwitchActiveTab(st, 2);
+            SetUiStatus(st, L"Paste your Facebook Live / RTMP Stream Key in Settings -> Stream first.");
+            return;
+        }
+    }
     const std::wstring outDir = ExtractDirectory(outW);
     if (!outDir.empty()) CreateDirectoryW(outDir.c_str(), nullptr);
     cfg.outputPath = ui::WideToUtf8(outW);
@@ -2023,16 +2125,18 @@ void ToggleRecording(UiState& st) {
     if (st.engine.Start(cfg)) {
         st.pendingPostRecordReview = false;
         st.trimStudio.Close();
-        st.activeRecordingPath = outW;
+        st.activeRecordingPath = (cfg.outputMode == OutputMode::LiveStream) ? L"" : outW;
         st.wasRecording = true;
         UpdateTrayIconState(st, true, false);
         SetTimer(st.hwnd, kStatsTimerId, 100, nullptr);
         st.timerText = L"00:00:00";
         st.telemetryText = L"Starting capture...";
         st.statusText = L"Recording in progress...";
+        const bool isLiveStart = (cfg.outputMode != OutputMode::RecordLocal);
         st.statusOverlay.ShowOrUpdate(st.settings.showOverlay, st.activeMonitorRect, st.dpi,
                                       st.renderer.Factory(), st.renderer.DWrite(),
-                                      st.settings.overlayCorner, L"REC 00:00", theme::kAccentRedHi, true,
+                                      st.settings.overlayCorner, isLiveStart ? L"LIVE 00:00" : L"REC 00:00",
+                                      isLiveStart ? theme::kAccentBlueHi : theme::kAccentRedHi, true,
                                       cfg.startMicMuted);
         StartUiAnimation(st);
         RequestRepaint(st);
@@ -2068,6 +2172,15 @@ bool IsPushToTalkHeld(const UiState& st) noexcept {
 
 void HandlePauseToggle(UiState& st) {
     if (!st.engine.IsRecording()) return;
+    if (st.engine.IsStreaming()) {
+        const bool brbNow = st.engine.ToggleBrb();
+        ui::PlayUiSoundCue(st.settings.audioCue, brbNow ? ui::UiSoundCue::Pause : ui::UiSoundCue::Resume, false);
+        UpdateTrayIconState(st, true, brbNow);
+        SetUiStatus(st, brbNow ? L"BRB Privacy Screen active (mic muted, stream stays live)."
+                               : L"Returned from BRB Privacy Screen.");
+        RequestRepaint(st);
+        return;
+    }
     if (st.engine.IsPaused()) {
         ui::PlayUiSoundCue(st.settings.audioCue, ui::UiSoundCue::Resume, true);
         const bool nowPaused = st.engine.TogglePause();
@@ -2131,11 +2244,19 @@ void ComputeLayout(UiState& st) {
     const float gpuW = std::clamp(W * 0.24f, 150.0f, 224.0f);
     L.gpuPillRc = D2D1::RectF(gpuRight - gpuW, 13.0f, gpuRight, 37.0f);
 
-    // 2. Centered Segmented Navigation Pill (Record | Library | Settings) + Right Status Pill
+    // 2. Left Output Mode Pill (Record | Live | Live+Rec) + Centered Nav Pill + Right Status Pill
     const float tabW = 86.0f;
     const float tabGroupW = tabW * 3.0f + 6.0f;
     const float tabGroupL = std::max(pad, (W - tabGroupW) * 0.5f);
     L.tabGroupRc = D2D1::RectF(tabGroupL, navT, tabGroupL + tabGroupW, navT + navH);
+
+    const float outAvail = std::max(180.0f, (tabGroupL - 12.0f) - pad);
+    const float outGroupW = std::min(234.0f, outAvail);
+    const float outSegW = (outGroupW - 6.0f) / 3.0f;
+    L.outModeGroupRc = D2D1::RectF(pad, navT, pad + outGroupW, navT + navH);
+    L.outModeRecRc = D2D1::RectF(pad + 3.0f, navT + 3.0f, pad + 3.0f + outSegW, navT + navH - 3.0f);
+    L.outModeLiveRc = D2D1::RectF(L.outModeRecRc.right, navT + 3.0f, L.outModeRecRc.right + outSegW, navT + navH - 3.0f);
+    L.outModeBothRc = D2D1::RectF(L.outModeLiveRc.right, navT + 3.0f, L.outModeGroupRc.right - 3.0f, navT + navH - 3.0f);
     L.navRecordRc = D2D1::RectF(tabGroupL + 3.0f, navT + 3.0f, tabGroupL + 3.0f + tabW, navT + navH - 3.0f);
     L.navClipsRc = D2D1::RectF(L.navRecordRc.right, navT + 3.0f, L.navRecordRc.right + tabW, navT + navH - 3.0f);
     L.navSettingsRc = D2D1::RectF(L.navClipsRc.right, navT + 3.0f, L.navClipsRc.right + tabW, navT + navH - 3.0f);
@@ -2319,11 +2440,12 @@ void ComputeLayout(UiState& st) {
         }
     } else {
         const float subH = 30.0f;
-        const float subW = 112.0f;
-        L.setSubGroupRc = D2D1::RectF(contentL, contentT, contentL + subW * 3.0f + 6.0f, contentT + subH);
+        const float subW = 94.0f;
+        L.setSubGroupRc = D2D1::RectF(contentL, contentT, contentL + subW * 4.0f + 6.0f, contentT + subH);
         L.setSubVideoRc = D2D1::RectF(contentL + 3.0f, contentT + 3.0f, contentL + 3.0f + subW, contentT + subH - 3.0f);
         L.setSubAudioRc = D2D1::RectF(L.setSubVideoRc.right, contentT + 3.0f, L.setSubVideoRc.right + subW, contentT + subH - 3.0f);
-        L.setSubGeneralRc = D2D1::RectF(L.setSubAudioRc.right, contentT + 3.0f, L.setSubAudioRc.right + subW, contentT + subH - 3.0f);
+        L.setSubStreamRc = D2D1::RectF(L.setSubAudioRc.right, contentT + 3.0f, L.setSubAudioRc.right + subW, contentT + subH - 3.0f);
+        L.setSubGeneralRc = D2D1::RectF(L.setSubStreamRc.right, contentT + 3.0f, L.setSubStreamRc.right + subW, contentT + subH - 3.0f);
         L.storageRc = D2D1::RectF(L.setSubGroupRc.right + 12.0f, contentT, contentR, contentT + subH);
 
         const float bodyT = contentT + subH + 10.0f;
@@ -2416,6 +2538,44 @@ void ComputeLayout(UiState& st) {
             L.setSepTracksTogRc = D2D1::RectF(oR - 38.0f, oy, oR, oy + 18.0f);
             oy += optStep;
             L.setPttTogRc = D2D1::RectF(oR - 38.0f, oy, oR, oy + 18.0f);
+        } else if (st.settingsSubTab == 2) {
+            L.streamDestCardRc = D2D1::RectF(contentL, bodyT, leftR, contentB);
+            L.streamQualCardRc = D2D1::RectF(rightL, bodyT, contentR, contentB);
+
+            const float sL = L.streamDestCardRc.left + 16.0f;
+            const float sR = L.streamDestCardRc.right - 16.0f;
+            float sy = L.streamDestCardRc.top + 42.0f;
+            L.streamServiceDropRc = D2D1::RectF(sL + 66.0f, sy, sR, sy + 28.0f);
+            sy += 44.0f;
+            L.streamUrlBoxRc = D2D1::RectF(sL, sy + 18.0f, sR, sy + 46.0f);
+            L.streamUrlPasteRc = D2D1::RectF(sL, sy + 52.0f, sL + 86.0f, sy + 78.0f);
+            L.streamUrlResetRc = D2D1::RectF(L.streamUrlPasteRc.right + 6.0f, sy + 52.0f, L.streamUrlPasteRc.right + 86.0f, sy + 78.0f);
+            L.streamTestRc = D2D1::RectF(L.streamUrlResetRc.right + 6.0f, sy + 52.0f, std::min(sR, L.streamUrlResetRc.right + 114.0f), sy + 78.0f);
+            sy += 92.0f;
+            L.streamKeyBoxRc = D2D1::RectF(sL, sy + 18.0f, sR, sy + 46.0f);
+            L.streamKeyPasteRc = D2D1::RectF(sL, sy + 52.0f, sL + 88.0f, sy + 78.0f);
+            L.streamKeyRevealRc = D2D1::RectF(L.streamKeyPasteRc.right + 6.0f, sy + 52.0f, L.streamKeyPasteRc.right + 76.0f, sy + 78.0f);
+            L.streamKeyClearRc = D2D1::RectF(L.streamKeyRevealRc.right + 6.0f, sy + 52.0f, L.streamKeyRevealRc.right + 68.0f, sy + 78.0f);
+            L.streamOpenFbRc = D2D1::RectF(sL, L.streamDestCardRc.bottom - 44.0f, sR, L.streamDestCardRc.bottom - 14.0f);
+
+            const float qL = L.streamQualCardRc.left + 16.0f;
+            const float qR = L.streamQualCardRc.right - 16.0f;
+            float qy = L.streamQualCardRc.top + 40.0f;
+            L.streamResDropRc = D2D1::RectF(qL + 72.0f, qy, qR, qy + 28.0f);
+            qy += 38.0f;
+            L.streamBitrateDropRc = D2D1::RectF(qL + 72.0f, qy, qR, qy + 28.0f);
+            qy += 42.0f;
+            const float omW = ((qR - qL) - 12.0f) / 3.0f;
+            for (int i = 0; i < 3; ++i) {
+                const float x0 = qL + static_cast<float>(i) * (omW + 6.0f);
+                L.streamOutModeRc[i] = D2D1::RectF(x0, qy + 18.0f, x0 + omW, qy + 44.0f);
+            }
+            qy += 56.0f;
+            L.streamDynBrTogRc = D2D1::RectF(qR - 38.0f, qy + 4.0f, qR, qy + 22.0f);
+            qy += 40.0f;
+            L.streamDuckTogRc = D2D1::RectF(qR - 38.0f, qy + 4.0f, qR, qy + 22.0f);
+            qy += 38.0f;
+            L.streamSpecBoxRc = D2D1::RectF(qL, qy, qR, L.streamQualCardRc.bottom - 14.0f);
         } else {
             L.setHotkeysCardRc = D2D1::RectF(contentL, bodyT, leftR, bodyT + 158.0f);
             L.setAboutCardRc = D2D1::RectF(contentL, L.setHotkeysCardRc.bottom + 10.0f, leftR, contentB);
@@ -2458,6 +2618,9 @@ bool GetRectForHit(const UiState& st, HitId id, D2D1_RECT_F& outRc, float& outRa
         case HitId::NavRecord: outRc = L.navRecordRc; outRad = 7.0f; return true;
         case HitId::NavClips: outRc = L.navClipsRc; outRad = 7.0f; return true;
         case HitId::NavSettings: outRc = L.navSettingsRc; outRad = 7.0f; return true;
+        case HitId::OutModeRecord: outRc = L.outModeRecRc; outRad = 6.0f; return true;
+        case HitId::OutModeLive: outRc = L.outModeLiveRc; outRad = 6.0f; return true;
+        case HitId::OutModeLiveRec: outRc = L.outModeBothRc; outRad = 6.0f; return true;
         case HitId::ModeGame: outRc = L.modeGameRc; return true;
         case HitId::ModeScreen: outRc = L.modeScreenRc; return true;
         case HitId::ModeWindow: outRc = L.modeWindowRc; return true;
@@ -2475,6 +2638,22 @@ bool GetRectForHit(const UiState& st, HitId id, D2D1_RECT_F& outRc, float& outRa
         case HitId::RecentCard2: outRc = L.recentCardRc[2]; outRad = 9.0f; return true;
         case HitId::SetSubVideo: outRc = L.setSubVideoRc; outRad = 7.0f; return true;
         case HitId::SetSubAudio: outRc = L.setSubAudioRc; outRad = 7.0f; return true;
+        case HitId::SetSubStream: outRc = L.setSubStreamRc; outRad = 7.0f; return true;
+        case HitId::StreamServiceDrop: outRc = L.streamServiceDropRc; return true;
+        case HitId::StreamUrlPasteBtn: outRc = L.streamUrlPasteRc; return true;
+        case HitId::StreamUrlResetBtn: outRc = L.streamUrlResetRc; return true;
+        case HitId::StreamTestBtn: outRc = L.streamTestRc; return true;
+        case HitId::StreamKeyRevealBtn: outRc = L.streamKeyRevealRc; return true;
+        case HitId::StreamKeyPasteBtn: outRc = L.streamKeyPasteRc; return true;
+        case HitId::StreamKeyClearBtn: outRc = L.streamKeyClearRc; return true;
+        case HitId::StreamOpenFbBtn: outRc = L.streamOpenFbRc; return true;
+        case HitId::StreamBitrateDrop: outRc = L.streamBitrateDropRc; return true;
+        case HitId::StreamResDrop: outRc = L.streamResDropRc; return true;
+        case HitId::StreamDynBitrateTog: outRc = L.streamDynBrTogRc; outRad = 9.0f; return true;
+        case HitId::StreamDuckingTog: outRc = L.streamDuckTogRc; outRad = 9.0f; return true;
+        case HitId::StreamOutModeRec: outRc = L.streamOutModeRc[0]; outRad = 6.0f; return true;
+        case HitId::StreamOutModeLive: outRc = L.streamOutModeRc[1]; outRad = 6.0f; return true;
+        case HitId::StreamOutModeBoth: outRc = L.streamOutModeRc[2]; outRad = 6.0f; return true;
         case HitId::SetSubGeneral: outRc = L.setSubGeneralRc; outRad = 7.0f; return true;
         case HitId::CodecHevc: outRc = L.codecRc[0]; outRad = 6.0f; return true;
         case HitId::CodecH264: outRc = L.codecRc[1]; outRad = 6.0f; return true;
@@ -2540,6 +2719,9 @@ HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClip
     if (PtInDipRect(x, y, L.navRecordRc)) return HitId::NavRecord;
     if (PtInDipRect(x, y, L.navClipsRc)) return HitId::NavClips;
     if (PtInDipRect(x, y, L.navSettingsRc)) return HitId::NavSettings;
+    if (PtInDipRect(x, y, L.outModeRecRc)) return HitId::OutModeRecord;
+    if (PtInDipRect(x, y, L.outModeLiveRc)) return HitId::OutModeLive;
+    if (PtInDipRect(x, y, L.outModeBothRc)) return HitId::OutModeLiveRec;
 
     if (st.activeTab == 0) {
         const float dx = x - L.recCenter.x;
@@ -2587,6 +2769,7 @@ HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClip
     } else {
         if (PtInDipRect(x, y, L.setSubVideoRc)) return HitId::SetSubVideo;
         if (PtInDipRect(x, y, L.setSubAudioRc)) return HitId::SetSubAudio;
+        if (PtInDipRect(x, y, L.setSubStreamRc)) return HitId::SetSubStream;
         if (PtInDipRect(x, y, L.setSubGeneralRc)) return HitId::SetSubGeneral;
 
         if (st.settingsSubTab == 0) {
@@ -2616,6 +2799,22 @@ HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClip
             if (PtInDipRect(x, y, L.micVolSliderRc)) return HitId::MicVolSlider;
             if (PtInDipRect(x, y, L.setSepTracksTogRc)) return HitId::SetSepTracksToggle;
             if (PtInDipRect(x, y, L.setPttTogRc)) return HitId::SetPttToggle;
+        } else if (st.settingsSubTab == 2) {
+            if (PtInDipRect(x, y, L.streamServiceDropRc)) return HitId::StreamServiceDrop;
+            if (PtInDipRect(x, y, L.streamUrlPasteRc)) return HitId::StreamUrlPasteBtn;
+            if (PtInDipRect(x, y, L.streamUrlResetRc)) return HitId::StreamUrlResetBtn;
+            if (PtInDipRect(x, y, L.streamTestRc)) return HitId::StreamTestBtn;
+            if (PtInDipRect(x, y, L.streamKeyPasteRc)) return HitId::StreamKeyPasteBtn;
+            if (PtInDipRect(x, y, L.streamKeyRevealRc)) return HitId::StreamKeyRevealBtn;
+            if (PtInDipRect(x, y, L.streamKeyClearRc)) return HitId::StreamKeyClearBtn;
+            if (PtInDipRect(x, y, L.streamOpenFbRc)) return HitId::StreamOpenFbBtn;
+            if (PtInDipRect(x, y, L.streamResDropRc)) return HitId::StreamResDrop;
+            if (PtInDipRect(x, y, L.streamBitrateDropRc)) return HitId::StreamBitrateDrop;
+            if (PtInDipRect(x, y, L.streamDynBrTogRc)) return HitId::StreamDynBitrateTog;
+            if (PtInDipRect(x, y, L.streamDuckTogRc)) return HitId::StreamDuckingTog;
+            if (PtInDipRect(x, y, L.streamOutModeRc[0])) return HitId::StreamOutModeRec;
+            if (PtInDipRect(x, y, L.streamOutModeRc[1])) return HitId::StreamOutModeLive;
+            if (PtInDipRect(x, y, L.streamOutModeRc[2])) return HitId::StreamOutModeBoth;
         } else {
             if (PtInDipRect(x, y, L.setHkRecRc)) return HitId::SetHkRecBtn;
             if (PtInDipRect(x, y, L.setHkPauseRc)) return HitId::SetHkPauseBtn;
@@ -2642,7 +2841,8 @@ bool IsHitInteractive(const UiState& st, HitId id) noexcept {
     switch (id) {
         case HitId::Logo: case HitId::VerBadge: case HitId::MinBtn: case HitId::CloseBtn:
         case HitId::NavRecord: case HitId::NavClips: case HitId::NavSettings:
-        case HitId::SetSubVideo: case HitId::SetSubAudio: case HitId::SetSubGeneral:
+        case HitId::SetSubVideo: case HitId::SetSubAudio: case HitId::SetSubStream: case HitId::SetSubGeneral:
+        case HitId::StreamOpenFbBtn: case HitId::StreamKeyRevealBtn: case HitId::StreamTestBtn:
         case HitId::RecordBtn: case HitId::SetOpenDirBtn:
         case HitId::SetWhatsNewBtn: case HitId::SetAboutBtn: case HitId::SetWinterToggle:
         case HitId::RecentShowAllBtn:
@@ -2704,7 +2904,7 @@ std::vector<HitId> GetFocusableOrder(const UiState& st) {
     } else {
         candidates = {
             HitId::NavRecord, HitId::NavClips, HitId::NavSettings,
-            HitId::SetSubVideo, HitId::SetSubAudio, HitId::SetSubGeneral
+            HitId::SetSubVideo, HitId::SetSubAudio, HitId::SetSubStream, HitId::SetSubGeneral
         };
         if (st.settingsSubTab == 0) {
             for (HitId id : {HitId::CodecHevc, HitId::CodecH264, HitId::CodecAv1, HitId::SizeDrop, HitId::FormatMp4, HitId::FormatMkv,
@@ -2716,6 +2916,14 @@ std::vector<HitId> GetFocusableOrder(const UiState& st) {
             for (HitId id : {HitId::AudioQualDrop, HitId::SysDevDrop, HitId::SysVolSlider,
                              HitId::MicToggle, HitId::CleanMicModeBtn, HitId::MicBoostBtn, HitId::MicDevDrop, HitId::MicVolSlider,
                              HitId::SetSepTracksToggle, HitId::SetPttToggle}) {
+                candidates.push_back(id);
+            }
+        } else if (st.settingsSubTab == 2) {
+            for (HitId id : {HitId::StreamServiceDrop, HitId::StreamUrlPasteBtn, HitId::StreamUrlResetBtn,
+                             HitId::StreamKeyPasteBtn, HitId::StreamKeyRevealBtn, HitId::StreamKeyClearBtn,
+                             HitId::StreamTestBtn, HitId::StreamOpenFbBtn, HitId::StreamResDrop, HitId::StreamBitrateDrop,
+                             HitId::StreamDynBitrateTog, HitId::StreamDuckingTog,
+                             HitId::StreamOutModeRec, HitId::StreamOutModeLive, HitId::StreamOutModeBoth}) {
                 candidates.push_back(id);
             }
         } else {
@@ -2830,7 +3038,25 @@ void PaintMainWindowD2d(UiState& st) {
                theme::LerpColor(theme::kCardBorder, theme::kAccentRed, hovT(HitId::CloseBtn)));
     R.DrawIcon(VectorIcon::Close, D2D1::RectF(closeRc.left + 8.0f, closeRc.top + 6.0f, closeRc.right - 8.0f, closeRc.bottom - 6.0f), theme::kText, 1.5f);
 
-    // 2. Centered Segmented Tab Bar (Record | Library | Settings) + Status Pill
+    // 2. Left Output Mode Pill (Record | Go Live | Live+Rec) + Centered Nav Bar + Status Pill
+    const bool liveModeSelected = (st.settings.outputMode != 0);
+    R.DrawCard(L.outModeGroupRc, 8.0f, theme::kCard, liveModeSelected ? theme::Rgba(24, 144, 255, 0.45f) : theme::kCardBorder);
+    const float outPillX = st.animOutModeInit ? st.animOutModeX
+                                              : ((st.settings.outputMode == 0) ? L.outModeRecRc.left
+                                               : (st.settings.outputMode == 1) ? L.outModeLiveRc.left : L.outModeBothRc.left);
+    R.DrawCard(D2D1::RectF(outPillX, L.outModeRecRc.top, outPillX + (L.outModeRecRc.right - L.outModeRecRc.left), L.outModeRecRc.bottom),
+               6.0f, rec ? theme::kDisabledBg : (liveModeSelected ? theme::Rgba(24, 144, 255, 0.28f) : theme::kSurfaceHover),
+               rec ? theme::kCardBorder : (liveModeSelected ? theme::kAccentBlue : theme::Rgba(62, 66, 78)));
+    auto drawOutLbl = [&](const D2D1_RECT_F& rc, HitId id, int mIdx, const wchar_t* lbl) {
+        const bool sel = (st.settings.outputMode == mIdx);
+        R.DrawLabel(lbl, rc, sel ? TextStyle::SmallBold : TextStyle::Caption,
+                    rec ? theme::kDisabledText : (sel ? theme::kText : theme::LerpColor(theme::kTextMuted, theme::kText, hovT(id))),
+                    DWRITE_TEXT_ALIGNMENT_CENTER);
+    };
+    drawOutLbl(L.outModeRecRc, HitId::OutModeRecord, 0, L"Record");
+    drawOutLbl(L.outModeLiveRc, HitId::OutModeLive, 1, L"Go Live");
+    drawOutLbl(L.outModeBothRc, HitId::OutModeLiveRec, 2, L"Live+Rec");
+
     R.DrawCard(L.tabGroupRc, 8.0f, theme::kCard, theme::kCardBorder);
     const float navPillX = st.animNavInit ? st.animNavX
                                           : ((st.activeTab == 0) ? L.navRecordRc.left
@@ -2847,13 +3073,25 @@ void PaintMainWindowD2d(UiState& st) {
     drawTabLbl(L.navClipsRc, HitId::NavClips, 1, L"Library");
     drawTabLbl(L.navSettingsRc, HitId::NavSettings, 2, L"Settings");
 
-    R.DrawCard(L.statusPillRc, 13.0f, theme::kCard, rec ? (paused ? theme::kAccentAmber : theme::kAccentRedDk) : theme::kCardBorder);
-    const D2D1_COLOR_F dotCol = !rec ? theme::kAccentGreen : (paused ? theme::kAccentAmberHi : theme::kAccentRedHi);
+    const auto curStats = rec ? st.engine.GetStats() : RecorderStats{};
+    const D2D1_COLOR_F liveHealthCol = !rec ? theme::kAccentGreen
+                                     : (curStats.streaming
+                                            ? (curStats.brbActive ? theme::kAccentAmberHi
+                                             : (curStats.streamHealth == StreamHealth::Reconnecting ? theme::kAccentRedHi
+                                              : (curStats.streamHealth == StreamHealth::Congested ? theme::kAccentAmberHi : theme::kAccentGreen)))
+                                            : (paused ? theme::kAccentAmberHi : theme::kAccentRedHi));
+    R.DrawCard(L.statusPillRc, 13.0f, theme::kCard, rec ? liveHealthCol : theme::kCardBorder);
+    const D2D1_COLOR_F dotCol = liveHealthCol;
     R.FillRoundRect(D2D1::RectF(L.statusPillRc.left + 10.0f, L.statusPillRc.top + 10.5f,
                                 L.statusPillRc.left + 17.0f, L.statusPillRc.top + 17.5f), 3.5f, dotCol);
     std::wstring pillTxt;
     if (rec) {
-        pillTxt = (paused ? L"Paused  \u2022  " : L"REC  \u2022  ") + st.timerText;
+        const wchar_t* tag = curStats.streaming
+                                 ? (curStats.brbActive ? L"BRB  \u2022  "
+                                  : (curStats.streamHealth == StreamHealth::Reconnecting ? L"RECONN  \u2022  "
+                                   : (curStats.streamHealth == StreamHealth::Congested ? L"LIVE (ABR)  \u2022  " : L"LIVE  \u2022  ")))
+                                 : (paused ? L"Paused  \u2022  " : L"REC  \u2022  ");
+        pillTxt = std::wstring(tag) + st.timerText;
     } else if (st.settings.captureMode == 1) {
         pillTxt = st.detectedGameTitle.empty() ? L"Ready  \u2022  Waiting for game" : (L"Ready  \u2022  " + st.detectedGameTitle);
     } else {
@@ -2923,19 +3161,22 @@ void PaintMainWindowD2d(UiState& st) {
         R.PushClip(L.heroCardRc);
         R.DrawHeroRecordButton(L.recCenter, L.recRadius, rec, paused,
                                st.animRecHover, st.animRecPress, st.animRecMorph,
-                               pulsePhase, ripplePhase);
+                               pulsePhase, ripplePhase, liveModeSelected);
         R.PopClip();
 
         if (rec) {
-            const D2D1_COLOR_F pFill = paused ? theme::Rgba(245, 166, 35, 0.22f)
-                                              : (isHov(HitId::PauseBtn) ? theme::kSurfaceHover : theme::kSurface);
-            R.DrawCard(L.pauseBtnRc, 17.0f, pFill, paused ? theme::kAccentAmber : theme::kCardBorder);
-            R.DrawIcon(paused ? VectorIcon::Play : VectorIcon::Pause,
-                       D2D1::RectF(L.pauseBtnRc.left + 10.0f, L.pauseBtnRc.top + 9.0f, L.pauseBtnRc.left + 24.0f, L.pauseBtnRc.bottom - 9.0f),
-                       paused ? theme::kAccentAmberHi : theme::kText, 1.5f);
-            R.DrawLabel(paused ? L"Resume" : L"Pause",
-                        D2D1::RectF(L.pauseBtnRc.left + 24.0f, L.pauseBtnRc.top, L.pauseBtnRc.right - 8.0f, L.pauseBtnRc.bottom),
-                        TextStyle::SmallBold, paused ? theme::kAccentAmberHi : theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
+            const bool isStream = st.engine.IsStreaming();
+            const bool activeAlt = isStream ? st.engine.IsBrbActive() : paused;
+            const D2D1_COLOR_F pFill = activeAlt ? theme::Rgba(245, 166, 35, 0.22f)
+                                                 : btnFill(HitId::PauseBtn, theme::kSurface, theme::kSurfaceHover);
+            const D2D1_RECT_F pRc = pressRc(L.pauseBtnRc, HitId::PauseBtn);
+            R.DrawCard(pRc, 17.0f, pFill, activeAlt ? theme::kAccentAmber : theme::kCardBorder);
+            R.DrawIcon(activeAlt ? VectorIcon::Play : (isStream ? VectorIcon::Eye : VectorIcon::Pause),
+                       D2D1::RectF(pRc.left + 10.0f, pRc.top + 9.0f, pRc.left + 24.0f, pRc.bottom - 9.0f),
+                       activeAlt ? theme::kAccentAmberHi : theme::kText, 1.5f);
+            const wchar_t* pLbl = isStream ? (activeAlt ? L"Back" : L"BRB") : (paused ? L"Resume" : L"Pause");
+            R.DrawLabel(pLbl, D2D1::RectF(pRc.left + 24.0f, pRc.top, pRc.right - 8.0f, pRc.bottom),
+                        TextStyle::SmallBold, activeAlt ? theme::kAccentAmberHi : theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
         }
 
         if (rec) {
@@ -2945,8 +3186,12 @@ void PaintMainWindowD2d(UiState& st) {
             R.DrawLabel(st.telemetryText, L.heroSubRc, TextStyle::Caption, theme::kTextSec,
                         DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true, false, false);
         } else {
-            R.DrawLabel(st.settings.livePreview ? L"Click to Record" : L"Click to Record Screen & Game",
-                        L.heroTitleRc, TextStyle::BodyBold, theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
+            const wchar_t* idleTitle = (st.settings.outputMode == 1)
+                                           ? (st.settings.livePreview ? L"Click to Go Live" : L"Click to Go Live (Facebook)")
+                                           : (st.settings.outputMode == 2)
+                                                 ? (st.settings.livePreview ? L"Go Live + Record" : L"Click to Go Live + Record")
+                                                 : (st.settings.livePreview ? L"Click to Record" : L"Click to Record Screen & Game");
+            R.DrawLabel(idleTitle, L.heroTitleRc, TextStyle::BodyBold, theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
             const std::wstring hkHint = L"or press " + FormatHotkey(st.settings.hotkeyRecordMod, st.settings.hotkeyRecord);
             R.DrawLabel(hkHint, L.heroSubRc, TextStyle::Caption, theme::kTextMuted, DWRITE_TEXT_ALIGNMENT_CENTER);
         }
@@ -2996,10 +3241,15 @@ void PaintMainWindowD2d(UiState& st) {
                       prevTxt, st.settings.livePreview, rec, theme::kAccentGreen);
 
         wchar_t qualPillBuf[64]{};
-        std::swprintf(qualPillBuf, 64, L"%ls \u2022 %u FPS \u2022 %d%%",
-                      CodecShortName(st.settings.codec), FpsIndexToValue(st.settings.fpsIndex), st.settings.qualityPercent);
+        if (liveModeSelected) {
+            std::swprintf(qualPillBuf, 64, L"%ls \u2022 %d Kbps CBR",
+                          st.settings.streamService == 0 ? L"FB Live" : L"RTMP", st.settings.streamBitrateKbps);
+        } else {
+            std::swprintf(qualPillBuf, 64, L"%ls \u2022 %u FPS \u2022 %d%%",
+                          CodecShortName(st.settings.codec), FpsIndexToValue(st.settings.fpsIndex), st.settings.qualityPercent);
+        }
         drawQuickPill(L.quickQualityRc, HitId::QuickQualityPill, VectorIcon::Sliders,
-                      qualPillBuf, true, rec, theme::kAccentAmber);
+                      qualPillBuf, true, rec, liveModeSelected ? theme::kAccentBlue : theme::kAccentAmber);
 
         R.DrawLabel(L"Recent Captures", L.recentHeaderRc, TextStyle::BodyBold, theme::kText);
         wchar_t showAllBuf[32]{};
@@ -3165,7 +3415,9 @@ void PaintMainWindowD2d(UiState& st) {
         R.DrawCard(L.setSubGroupRc, 8.0f, theme::kCard, theme::kCardBorder);
         const float subPillX = st.animSetSubInit ? st.animSetSubX
                                                  : ((st.settingsSubTab == 0) ? L.setSubVideoRc.left
-                                                  : (st.settingsSubTab == 1) ? L.setSubAudioRc.left : L.setSubGeneralRc.left);
+                                                  : (st.settingsSubTab == 1) ? L.setSubAudioRc.left
+                                                  : (st.settingsSubTab == 2) ? L.setSubStreamRc.left
+                                                                             : L.setSubGeneralRc.left);
         R.DrawCard(D2D1::RectF(subPillX, L.setSubVideoRc.top, subPillX + (L.setSubVideoRc.right - L.setSubVideoRc.left), L.setSubVideoRc.bottom),
                    6.0f, theme::kSurfaceHover, theme::Rgba(62, 66, 78));
         auto drawSubLbl = [&](const D2D1_RECT_F& rc, HitId id, int subIdx, const wchar_t* lbl) {
@@ -3174,9 +3426,10 @@ void PaintMainWindowD2d(UiState& st) {
                         active ? theme::kText : theme::LerpColor(theme::kTextMuted, theme::kText, hovT(id)),
                         DWRITE_TEXT_ALIGNMENT_CENTER);
         };
-        drawSubLbl(L.setSubVideoRc, HitId::SetSubVideo, 0, L"Video & Output");
-        drawSubLbl(L.setSubAudioRc, HitId::SetSubAudio, 1, L"Audio Mixer");
-        drawSubLbl(L.setSubGeneralRc, HitId::SetSubGeneral, 2, L"General");
+        drawSubLbl(L.setSubVideoRc, HitId::SetSubVideo, 0, L"Video");
+        drawSubLbl(L.setSubAudioRc, HitId::SetSubAudio, 1, L"Audio");
+        drawSubLbl(L.setSubStreamRc, HitId::SetSubStream, 2, L"Stream");
+        drawSubLbl(L.setSubGeneralRc, HitId::SetSubGeneral, 3, L"General");
         R.DrawLabel(st.storageText, L.storageRc, TextStyle::Caption, theme::kTextMuted,
                     DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true, false, false);
 
@@ -3288,6 +3541,81 @@ void PaintMainWindowD2d(UiState& st) {
             };
             drawAudioOpt(L.setSepTracksTogRc, HitId::SetSepTracksToggle, L"Separate Audio Tracks", L"Save Mixed (Track 1) + Game (Track 2) + Mic (Track 3) in MP4/MKV", st.animTogSepTracks);
             drawAudioOpt(L.setPttTogRc, HitId::SetPttToggle, L"Push-to-Talk Mic Mode", L"Keep mic muted during recording until Mic Hotkey is held down", st.animTogPtt);
+        } else if (st.settingsSubTab == 2) {
+            R.DrawCard(L.streamDestCardRc, 12.0f, theme::kCard, theme::kCardBorder);
+            const float sL = L.streamDestCardRc.left + 16.0f;
+            const float sR = L.streamDestCardRc.right - 16.0f;
+            R.DrawLabel(L"FACEBOOK LIVE / RTMP DESTINATION", D2D1::RectF(sL, L.streamDestCardRc.top + 14.0f, sR, L.streamDestCardRc.top + 30.0f), TextStyle::Section, theme::kAccentBlueHi);
+
+            R.DrawLabel(L"Service", D2D1::RectF(sL, L.streamServiceDropRc.top, sL + 60.0f, L.streamServiceDropRc.bottom), TextStyle::Small, theme::kTextSec);
+            R.DrawDropdownField(L.streamServiceDropRc, StreamServiceLabel(st.settings.streamService), isHov(HitId::StreamServiceDrop), st.openDropdownId == HitId::StreamServiceDrop, rec);
+
+            R.DrawLabel(L"Server URL (RTMPS / RTMP)", D2D1::RectF(sL, L.streamUrlBoxRc.top - 18.0f, sR, L.streamUrlBoxRc.top - 2.0f), TextStyle::Caption, theme::kTextMuted);
+            R.DrawCard(L.streamUrlBoxRc, 7.0f, theme::kWell, theme::kCardBorder);
+            R.DrawLabel(st.settings.streamServerUrl.empty() ? kFacebookLiveRtmpsUrlW : st.settings.streamServerUrl,
+                        D2D1::RectF(L.streamUrlBoxRc.left + 10.0f, L.streamUrlBoxRc.top, L.streamUrlBoxRc.right - 10.0f, L.streamUrlBoxRc.bottom),
+                        TextStyle::Caption, theme::kTextSec);
+            R.DrawButton(pressRc(L.streamUrlPasteRc, HitId::StreamUrlPasteBtn), 6.0f, L"Paste URL",
+                         btnFill(HitId::StreamUrlPasteBtn, theme::kSurface, theme::kSurfaceHover), theme::kCardBorder, theme::kText, TextStyle::Caption, rec);
+            R.DrawButton(pressRc(L.streamUrlResetRc, HitId::StreamUrlResetBtn), 6.0f, L"Reset FB",
+                         btnFill(HitId::StreamUrlResetBtn, theme::kSurface, theme::kSurfaceHover), theme::kCardBorder, theme::kTextSec, TextStyle::Caption, rec);
+            const bool testBusy = st.streamTest && st.streamTest->busy.load(std::memory_order_acquire);
+            R.DrawButton(pressRc(L.streamTestRc, HitId::StreamTestBtn), 6.0f, testBusy ? L"Testing..." : L"Test Server",
+                         btnFill(HitId::StreamTestBtn, theme::kSurface, theme::kSurfaceHover), theme::kAccentGreen, theme::kText, TextStyle::Caption, testBusy);
+
+            R.DrawLabel(L"Stream Key (kept private on screen)", D2D1::RectF(sL, L.streamKeyBoxRc.top - 18.0f, sR, L.streamKeyBoxRc.top - 2.0f), TextStyle::Caption, theme::kTextMuted);
+            R.DrawCard(L.streamKeyBoxRc, 7.0f, theme::kWell, st.settings.streamKey.empty() ? theme::kAccentAmber : theme::kCardBorder);
+            const std::wstring keyDisp = st.streamKeyRevealed
+                                             ? (st.settings.streamKey.empty() ? L"Not set (click Paste Key)" : st.settings.streamKey)
+                                             : MaskStreamKey(st.settings.streamKey);
+            R.DrawLabel(keyDisp, D2D1::RectF(L.streamKeyBoxRc.left + 10.0f, L.streamKeyBoxRc.top, L.streamKeyBoxRc.right - 10.0f, L.streamKeyBoxRc.bottom),
+                        TextStyle::Caption, st.settings.streamKey.empty() ? theme::kTextMuted : theme::kText);
+            R.DrawButton(pressRc(L.streamKeyPasteRc, HitId::StreamKeyPasteBtn), 6.0f, L"Paste Key",
+                         btnFill(HitId::StreamKeyPasteBtn, theme::kAccentBlue, theme::kAccentBlueHi), theme::kAccentBlue, theme::kText, TextStyle::Caption, rec);
+            R.DrawButton(pressRc(L.streamKeyRevealRc, HitId::StreamKeyRevealBtn), 6.0f, st.streamKeyRevealed ? L"Hide" : L"Show",
+                         btnFill(HitId::StreamKeyRevealBtn, theme::kSurface, theme::kSurfaceHover), theme::kCardBorder, theme::kText, TextStyle::Caption, false);
+            R.DrawButton(pressRc(L.streamKeyClearRc, HitId::StreamKeyClearBtn), 6.0f, L"Clear",
+                         btnFill(HitId::StreamKeyClearBtn, theme::kSurface, theme::kAccentRed), theme::kCardBorder, theme::kTextSec, TextStyle::Caption, rec || st.settings.streamKey.empty());
+
+            R.DrawButton(pressRc(L.streamOpenFbRc, HitId::StreamOpenFbBtn), 7.0f, L"Open Facebook Live Producer (Get Key)",
+                         btnFill(HitId::StreamOpenFbBtn, theme::kSurface, theme::kSurfaceHover), theme::kAccentBlue, theme::kAccentBlueHi, TextStyle::SmallBold, false);
+
+            R.DrawCard(L.streamQualCardRc, 12.0f, theme::kCard, theme::kCardBorder);
+            const float qL = L.streamQualCardRc.left + 16.0f;
+            const float qR = L.streamQualCardRc.right - 16.0f;
+            R.DrawLabel(L"STREAM QUALITY & MODE", D2D1::RectF(qL, L.streamQualCardRc.top + 14.0f, qR, L.streamQualCardRc.top + 30.0f), TextStyle::Section, theme::kTextMuted);
+
+            R.DrawLabel(L"Stream Size", D2D1::RectF(qL, L.streamResDropRc.top, qL + 68.0f, L.streamResDropRc.bottom), TextStyle::Small, theme::kTextSec);
+            R.DrawDropdownField(L.streamResDropRc, StreamResolutionLabel(st.settings.streamResolution), isHov(HitId::StreamResDrop), st.openDropdownId == HitId::StreamResDrop, rec);
+
+            R.DrawLabel(L"Bitrate", D2D1::RectF(qL, L.streamBitrateDropRc.top, qL + 68.0f, L.streamBitrateDropRc.bottom), TextStyle::Small, theme::kTextSec);
+            R.DrawDropdownField(L.streamBitrateDropRc, StreamBitrateLabel(st.settings.streamBitrateKbps), isHov(HitId::StreamBitrateDrop), st.openDropdownId == HitId::StreamBitrateDrop, rec);
+
+            R.DrawLabel(L"Output Mode", D2D1::RectF(qL, L.streamOutModeRc[0].top - 16.0f, qR, L.streamOutModeRc[0].top - 2.0f), TextStyle::Caption, theme::kTextMuted);
+            const wchar_t* omLbls[3] = {L"Record Only", L"Go Live", L"Live + Rec"};
+            const HitId omIds[3] = {HitId::StreamOutModeRec, HitId::StreamOutModeLive, HitId::StreamOutModeBoth};
+            for (int i = 0; i < 3; ++i) {
+                const bool sel = (st.settings.outputMode == i);
+                R.DrawButton(pressRc(L.streamOutModeRc[i], omIds[i]), 6.0f, omLbls[i],
+                             sel ? (i == 0 ? theme::kSurfaceHover : theme::Rgba(24, 144, 255, 0.28f)) : btnFill(omIds[i], theme::kWell, theme::kSurface),
+                             sel ? (i == 0 ? theme::kAccentAmber : theme::kAccentBlue) : theme::kCardBorder,
+                             sel ? theme::kText : theme::kTextSec, sel ? TextStyle::SmallBold : TextStyle::Caption, rec);
+            }
+
+            R.DrawLabel(L"Dynamic Bitrate (Auto-ABR)", D2D1::RectF(qL, L.streamDynBrTogRc.top - 4.0f, L.streamDynBrTogRc.left - 10.0f, L.streamDynBrTogRc.top + 12.0f), TextStyle::Small, theme::kText);
+            R.DrawLabel(L"Adapts CBR on congestion + auto-reconnects", D2D1::RectF(qL, L.streamDynBrTogRc.top + 12.0f, L.streamDynBrTogRc.left - 10.0f, L.streamDynBrTogRc.top + 26.0f), TextStyle::Caption, theme::kTextMuted);
+            R.DrawToggleSwitchAnimated(L.streamDynBrTogRc, st.animTogDynBr, isHov(HitId::StreamDynBitrateTog), rec);
+
+            R.DrawLabel(L"Stream Mic Ducking (-5 dB)", D2D1::RectF(qL, L.streamDuckTogRc.top - 4.0f, L.streamDuckTogRc.left - 10.0f, L.streamDuckTogRc.top + 12.0f), TextStyle::Small, theme::kText);
+            R.DrawLabel(L"Softly lowers game audio while you speak", D2D1::RectF(qL, L.streamDuckTogRc.top + 12.0f, L.streamDuckTogRc.left - 10.0f, L.streamDuckTogRc.top + 26.0f), TextStyle::Caption, theme::kTextMuted);
+            R.DrawToggleSwitchAnimated(L.streamDuckTogRc, st.animTogDuck, isHov(HitId::StreamDuckingTog), rec);
+
+            R.DrawCard(L.streamSpecBoxRc, 8.0f, theme::kWell, theme::kCardBorder);
+            R.DrawLabel(
+                L"FB Live: H.264 CBR \u2022 2s GOP \u2022 AAC 128k \u2022 RTMPS 443\n"
+                L"Press Pause Hotkey while Live to toggle BRB Privacy Screen.",
+                D2D1::RectF(L.streamSpecBoxRc.left + 10.0f, L.streamSpecBoxRc.top + 6.0f, L.streamSpecBoxRc.right - 10.0f, L.streamSpecBoxRc.bottom - 6.0f),
+                TextStyle::Caption, theme::kTextSec, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true);
         } else {
             R.DrawCard(L.setHotkeysCardRc, 12.0f, theme::kCard, theme::kCardBorder);
             const float hL = L.setHotkeysCardRc.left + 16.0f;
@@ -3532,6 +3860,38 @@ void OpenControlDropdown(UiState& st, HitId id) {
             SaveAppSettings(st.settings);
             SetUiStatus(st, L"Encoder preset set to " + std::wstring(EncoderPresetLabel(st.settings.encoderPreset)) + L".");
         };
+    } else if (id == HitId::StreamServiceDrop) {
+        anchor = st.layout.streamServiceDropRc;
+        items.push_back(StreamServiceLabel(0));
+        items.push_back(StreamServiceLabel(1));
+        sel = st.settings.streamService;
+        onSel = [&st](int idx) {
+            st.settings.streamService = std::clamp(idx, 0, 1);
+            if (st.settings.streamService == 0) {
+                st.settings.streamServerUrl = kFacebookLiveRtmpsUrlW;
+            }
+            SaveAppSettings(st.settings);
+            SetUiStatus(st, std::wstring(StreamServiceLabel(st.settings.streamService)) + L" selected.");
+        };
+    } else if (id == HitId::StreamResDrop) {
+        anchor = st.layout.streamResDropRc;
+        for (int i = 0; i < 4; ++i) items.push_back(StreamResolutionLabel(i));
+        sel = st.settings.streamResolution;
+        onSel = [&st](int idx) {
+            st.settings.streamResolution = std::clamp(idx, 0, 3);
+            SaveAppSettings(st.settings);
+            SetUiStatus(st, L"Stream resolution set to " + std::wstring(StreamResolutionLabel(st.settings.streamResolution)) + L".");
+        };
+    } else if (id == HitId::StreamBitrateDrop) {
+        anchor = st.layout.streamBitrateDropRc;
+        constexpr int kRates[5] = {2500, 3500, 4500, 6000, 8000};
+        for (int r : kRates) items.push_back(StreamBitrateLabel(r));
+        sel = StreamBitrateToIndex(st.settings.streamBitrateKbps);
+        onSel = [&st](int idx) {
+            st.settings.streamBitrateKbps = StreamIndexToBitrate(idx);
+            SaveAppSettings(st.settings);
+            SetUiStatus(st, L"Stream bitrate set to " + std::wstring(StreamBitrateLabel(st.settings.streamBitrateKbps)) + L".");
+        };
     } else if (id == HitId::AutoStopDrop) {
         anchor = st.layout.autoStopDropRc;
         for (int i = 0; i < 10; ++i) items.push_back(AutoStopLabel(i));
@@ -3737,8 +4097,9 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
         }
         case HitId::SetSubVideo:
         case HitId::SetSubAudio:
+        case HitId::SetSubStream:
         case HitId::SetSubGeneral: {
-            const int sub = (id == HitId::SetSubVideo) ? 0 : (id == HitId::SetSubAudio ? 1 : 2);
+            const int sub = (id == HitId::SetSubVideo) ? 0 : (id == HitId::SetSubAudio ? 1 : (id == HitId::SetSubStream ? 2 : 3));
             if (st.settingsSubTab != sub) {
                 st.dropdown.Close();
                 st.settingsSubTab = sub;
@@ -3774,6 +4135,7 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             return;
         case HitId::TargetDrop: case HitId::SizeDrop: case HitId::QualPresetDrop:
         case HitId::AudioQualDrop: case HitId::SysDevDrop: case HitId::MicDevDrop: case HitId::EncPresetDrop: case HitId::AutoStopDrop:
+        case HitId::StreamServiceDrop: case HitId::StreamResDrop: case HitId::StreamBitrateDrop:
             OpenControlDropdown(st, id);
             return;
         case HitId::QuickPreviewPill:
@@ -3800,8 +4162,108 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             return;
         case HitId::QuickQualityPill:
             if (rec) return;
-            st.settingsSubTab = 0;
+            st.settingsSubTab = (st.settings.outputMode != 0) ? 2 : 0;
             SwitchActiveTab(st, 2);
+            return;
+        case HitId::OutModeRecord:
+        case HitId::OutModeLive:
+        case HitId::OutModeLiveRec:
+        case HitId::StreamOutModeRec:
+        case HitId::StreamOutModeLive:
+        case HitId::StreamOutModeBoth: {
+            if (rec) return;
+            const int om = (id == HitId::OutModeRecord || id == HitId::StreamOutModeRec) ? 0
+                         : (id == HitId::OutModeLive || id == HitId::StreamOutModeLive) ? 1 : 2;
+            if (st.settings.outputMode != om) {
+                st.settings.outputMode = om;
+                SaveAppSettings(st.settings);
+                StartUiAnimation(st);
+                SetUiStatus(st, om == 0 ? L"Mode: Record Locally."
+                                        : (om == 1 ? L"Mode: Go Live (Facebook Live / RTMPS)."
+                                                   : L"Mode: Go Live + Save Local Recording."));
+            }
+            return;
+        }
+        case HitId::StreamUrlPasteBtn: {
+            if (rec) return;
+            const std::wstring pasted = ui::ReadTextFromClipboard(st.hwnd);
+            if (!pasted.empty() && IsRtmpStreamUrl(ui::WideToUtf8(pasted))) {
+                st.settings.streamServerUrl = pasted;
+                st.settings.streamService = (pasted == kFacebookLiveRtmpsUrlW) ? 0 : 1;
+                SaveAppSettings(st.settings);
+                SetUiStatus(st, L"Stream Server URL pasted.");
+            } else {
+                SetUiStatus(st, L"Clipboard does not contain a valid rtmp:// or rtmps:// URL.");
+            }
+            return;
+        }
+        case HitId::StreamUrlResetBtn:
+            if (rec) return;
+            st.settings.streamService = 0;
+            st.settings.streamServerUrl = kFacebookLiveRtmpsUrlW;
+            SaveAppSettings(st.settings);
+            SetUiStatus(st, L"Server URL reset to Facebook Live (RTMPS).");
+            return;
+        case HitId::StreamKeyPasteBtn: {
+            if (rec) return;
+            const std::wstring pasted = ui::ReadTextFromClipboard(st.hwnd);
+            if (!pasted.empty()) {
+                st.settings.streamKey = pasted;
+                SaveAppSettings(st.settings);
+                SetUiStatus(st, L"Stream Key pasted and saved.");
+            } else {
+                SetUiStatus(st, L"Clipboard is empty. Copy your Stream Key from Facebook Live Producer first.");
+            }
+            return;
+        }
+        case HitId::StreamKeyRevealBtn:
+            st.streamKeyRevealed = !st.streamKeyRevealed;
+            RequestRepaint(st);
+            return;
+        case HitId::StreamKeyClearBtn:
+            if (rec) return;
+            st.settings.streamKey.clear();
+            SaveAppSettings(st.settings);
+            SetUiStatus(st, L"Stream Key cleared.");
+            return;
+        case HitId::StreamTestBtn: {
+            if (!st.streamTest || st.streamTest->busy.exchange(true, std::memory_order_acq_rel)) return;
+            const std::string urlUtf8 = ui::WideToUtf8(st.settings.streamServerUrl.empty() ? kFacebookLiveRtmpsUrlW : st.settings.streamServerUrl);
+            ParsedStreamEndpoint ep{};
+            if (!ParseStreamEndpoint(urlUtf8, ep)) {
+                st.streamTest->busy.store(false, std::memory_order_release);
+                SetUiStatus(st, L"Invalid Server URL. Must start with rtmps:// or rtmp://");
+                return;
+            }
+            SetUiStatus(st, L"Testing connection to " + ui::Utf8ToWide(ep.host) + L"...");
+            HWND targetHwnd = st.hwnd;
+            auto shared = st.streamTest;
+            std::thread([shared, targetHwnd, ep]() {
+                const auto res = ui::TestRtmpEndpointWinHttp(ui::Utf8ToWide(ep.host), ep.port, ep.tls);
+                if (shared->alive.load(std::memory_order_acquire)) {
+                    { std::lock_guard<std::mutex> lk(shared->mutex); shared->status = res.message; }
+                    shared->busy.store(false, std::memory_order_release);
+                    if (IsWindow(targetHwnd)) PostMessageW(targetHwnd, kWmStreamTestDone, 0, 0);
+                }
+            }).detach();
+            return;
+        }
+        case HitId::StreamDynBitrateTog:
+            if (rec) return;
+            st.settings.dynamicBitrate = !st.settings.dynamicBitrate;
+            SaveAppSettings(st.settings);
+            StartUiAnimation(st);
+            SetUiStatus(st, st.settings.dynamicBitrate ? L"Dynamic Bitrate (Auto-ABR) enabled." : L"Dynamic Bitrate disabled.");
+            return;
+        case HitId::StreamDuckingTog:
+            if (rec) return;
+            st.settings.streamAudioDucking = !st.settings.streamAudioDucking;
+            SaveAppSettings(st.settings);
+            StartUiAnimation(st);
+            SetUiStatus(st, st.settings.streamAudioDucking ? L"Stream Mic Ducking (-5 dB) enabled." : L"Stream Mic Ducking disabled.");
+            return;
+        case HitId::StreamOpenFbBtn:
+            ShellExecuteW(nullptr, L"open", L"https://www.facebook.com/live/create", nullptr, nullptr, SW_SHOWNORMAL);
             return;
         case HitId::RecordBtn:
             ToggleRecording(st);
@@ -4498,11 +4960,20 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                                                        st->renderer.Factory(), st->renderer.DWrite(),
                                                        st->settings.overlayCorner, L"PAUSED", theme::kAccentAmber, false, showMicMuteBadge);
                     } else {
-                        if (hrs > 0) std::swprintf(ovBuf, 32, L"REC %d:%02d:%02d", hrs, mins, secs);
-                        else std::swprintf(ovBuf, 32, L"REC %02d:%02d", mins, secs);
+                        const wchar_t* ovTag = stats.streaming
+                                                   ? (stats.brbActive ? L"BRB"
+                                                    : (stats.streamHealth == StreamHealth::Reconnecting ? L"RECONN" : L"LIVE"))
+                                                   : L"REC";
+                        if (hrs > 0) std::swprintf(ovBuf, 32, L"%ls %d:%02d:%02d", ovTag, hrs, mins, secs);
+                        else std::swprintf(ovBuf, 32, L"%ls %02d:%02d", ovTag, mins, secs);
+                        const D2D1_COLOR_F ovCol = stats.streaming
+                                                       ? (stats.brbActive ? theme::kAccentAmberHi
+                                                        : (stats.streamHealth == StreamHealth::Reconnecting ? theme::kAccentRedHi
+                                                         : (stats.streamHealth == StreamHealth::Congested ? theme::kAccentAmberHi : theme::kAccentGreen)))
+                                                       : theme::kAccentRedHi;
                         st->statusOverlay.ShowOrUpdate(st->settings.showOverlay, st->activeMonitorRect, st->dpi,
                                                        st->renderer.Factory(), st->renderer.DWrite(),
-                                                       st->settings.overlayCorner, ovBuf, theme::kAccentRedHi, true, showMicMuteBadge);
+                                                       st->settings.overlayCorner, ovBuf, ovCol, !stats.brbActive, showMicMuteBadge);
                     }
 
                     if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
@@ -4510,12 +4981,21 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                         std::swprintf(timerBuf, 64, L"%02d:%02d:%02d", hrs, mins, secs);
                         st->timerText = timerBuf;
 
-                        wchar_t telBuf[128]{};
-                        std::swprintf(telBuf, 128, L"%.1f FPS  \u2022  %.1f Mbps  \u2022  %.2f MB  \u2022  Drops %llu",
-                                      stats.avgFps,
-                                      stats.bitrateMbps,
-                                      static_cast<double>(stats.bytesWritten) / (1024.0 * 1024.0),
-                                      static_cast<unsigned long long>(stats.videoDrops));
+                        wchar_t telBuf[144]{};
+                        if (stats.streaming && stats.activeBitrateKbps > 0 &&
+                            stats.activeBitrateKbps < static_cast<uint32_t>(st->settings.streamBitrateKbps)) {
+                            std::swprintf(telBuf, 144, L"%.1f FPS  \u2022  %.1f Mbps (ABR %uk)  \u2022  Drops %llu",
+                                          stats.avgFps,
+                                          stats.bitrateMbps,
+                                          stats.activeBitrateKbps,
+                                          static_cast<unsigned long long>(stats.videoDrops));
+                        } else {
+                            std::swprintf(telBuf, 144, L"%.1f FPS  \u2022  %.1f Mbps  \u2022  %.2f MB  \u2022  Drops %llu",
+                                          stats.avgFps,
+                                          stats.bitrateMbps,
+                                          static_cast<double>(stats.bytesWritten) / (1024.0 * 1024.0),
+                                          static_cast<unsigned long long>(stats.videoDrops));
+                        }
                         st->telemetryText = telBuf;
 
                         st->sysPeak = std::max(stats.sysAudioLevel, st->sysPeak * 0.72f);
@@ -4556,10 +5036,12 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                         st->renderer.Resize(static_cast<uint32_t>(cw), static_cast<uint32_t>(ch), st->dpi);
                         st->animNavInit = false;
                         st->animModeInit = false;
+                        st->animOutModeInit = false;
                         st->animSetSubInit = false;
                         ComputeLayout(*st);
                         if (st->wasMinimized && wParam == SIZE_RESTORED) {
                             st->wasMinimized = false;
+                            ui::SetProcessEcoQos(false);
                             RefreshClipsList(*st);
                             RestartLivePreviewIfEnabled(*st);
                             if (st->activeTab == 0 || st->settings.winterTheme || (st->engine.IsRecording() && !st->engine.IsPaused())) StartUiAnimation(*st);
@@ -4592,6 +5074,14 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 if (st->pendingPostRecordReview) {
                     PostMessageW(hwnd, kWmOpenPendingReview, 0, 0);
                 }
+            }
+            return 0;
+        case kWmStreamTestDone:
+            if (st && st->streamTest) {
+                std::wstring msg;
+                { std::lock_guard<std::mutex> lk(st->streamTest->mutex); msg = st->streamTest->status; }
+                if (!msg.empty()) SetUiStatus(*st, msg);
+                RequestRepaint(*st);
             }
             return 0;
         case kWmOpenPendingReview:
@@ -4652,6 +5142,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case WM_CLOSE:
             if (st) {
                 st->shuttingDown.store(true, std::memory_order_release);
+                if (st->streamTest) st->streamTest->alive.store(false, std::memory_order_release);
                 StopLivePreview(*st);
                 StopClipThumbWorker(*st);
                 if (st->engine.IsRecording()) st->engine.Stop();

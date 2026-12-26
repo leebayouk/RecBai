@@ -149,6 +149,14 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"CaptureMode", s.captureMode, ini);
     WriteInt(kSec, L"MonitorIndex", s.monitorIndex, ini);
     WriteInt(kSec, L"OutputFormat", s.outputFormat, ini);
+    WriteInt(kSec, L"OutputMode", s.outputMode, ini);
+    WriteInt(kSec, L"StreamService", s.streamService, ini);
+    WriteInt(kSec, L"StreamBitrateKbps", s.streamBitrateKbps, ini);
+    WriteInt(kSec, L"StreamResolution", s.streamResolution, ini);
+    WriteInt(kSec, L"DynamicBitrate", s.dynamicBitrate ? 1 : 0, ini);
+    WriteInt(kSec, L"StreamAudioDucking", s.streamAudioDucking ? 1 : 0, ini);
+    WritePrivateProfileStringW(kSec, L"StreamServerUrl", s.streamServerUrl.c_str(), ini.c_str());
+    WritePrivateProfileStringW(kSec, L"StreamKey", s.streamKey.c_str(), ini.c_str());
     WriteInt(kSec, L"VideoQualityPreset", s.videoQualityPreset, ini);
     WriteInt(kSec, L"AudioQualityPreset", s.audioQualityPreset, ini);
 

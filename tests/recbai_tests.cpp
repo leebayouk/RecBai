@@ -17,6 +17,7 @@ struct ID3D11Texture2D;
 #include "mux/nal_utils.h"
 #include "mux/quick_trim.h"
 #include "mux/replay_buffer.h"
+#include "mux/stream_utils.h"
 #include "mux/spsc_queue.h"
 #include "util/game_detect.h"
 
@@ -341,6 +342,86 @@ int main() {
         rb.Clear();
         RECBAI_CHECK(rb.VideoPacketCount() == 0);
         RECBAI_CHECK(!rb.ExtractSnapshot(snapV, snapA));
+    }
+
+    // 12. Facebook Live / RTMPS stream URL normalization, validation, and key masking
+    {
+        RECBAI_CHECK(fr::IsRtmpStreamUrl("rtmps://live-api-s.facebook.com:443/rtmp/"));
+        RECBAI_CHECK(fr::IsRtmpStreamUrl("RTMP://a.rtmp.youtube.com/live2"));
+        RECBAI_CHECK(!fr::IsRtmpStreamUrl("https://facebook.com/live"));
+        RECBAI_CHECK(!fr::IsRtmpStreamUrl(""));
+
+        const std::string full1 = fr::BuildFullStreamUrl("  rtmps://live-api-s.facebook.com:443/rtmp  ", " /FB-12345-key ");
+        RECBAI_CHECK(full1 == "rtmps://live-api-s.facebook.com:443/rtmp/FB-12345-key");
+
+        const std::string full2 = fr::BuildFullStreamUrl("rtmps://live-api-s.facebook.com:443/rtmp/", "FB-9999");
+        RECBAI_CHECK(full2 == "rtmps://live-api-s.facebook.com:443/rtmp/FB-9999");
+
+        RECBAI_CHECK(fr::BuildFullStreamUrl("https://bad.url", "key").empty());
+        RECBAI_CHECK(fr::BuildFullStreamUrl("rtmps://live-api-s.facebook.com:443/rtmp/", "   ").empty());
+
+        const std::wstring maskedEmpty = fr::MaskStreamKey(L"");
+        RECBAI_CHECK(maskedEmpty.find(L"Not set") != std::wstring::npos);
+        const std::wstring maskedKey = fr::MaskStreamKey(L"FB-1234567890-ABCD");
+        RECBAI_CHECK(maskedKey.find(L"ABCD") != std::wstring::npos);
+        RECBAI_CHECK(maskedKey.find(L"123456") == std::wstring::npos);
+    }
+
+    // 13. Live Pro Engine: ParseStreamEndpoint, Zero-Copy shared packets, SpscQueue::Size, AudioMixer mic ducking
+    {
+        fr::ParsedStreamEndpoint ep{};
+        RECBAI_CHECK(fr::ParseStreamEndpoint("rtmps://live-api-s.facebook.com:443/rtmp/", ep));
+        RECBAI_CHECK(ep.host == "live-api-s.facebook.com" && ep.port == 443 && ep.tls);
+
+        RECBAI_CHECK(fr::ParseStreamEndpoint("rtmp://a.rtmp.youtube.com/live2", ep));
+        RECBAI_CHECK(ep.host == "a.rtmp.youtube.com" && ep.port == 1935 && !ep.tls);
+
+        RECBAI_CHECK(fr::ParseStreamEndpoint("rtmps://ingest.example.com:1936/app", ep));
+        RECBAI_CHECK(ep.host == "ingest.example.com" && ep.port == 1936 && ep.tls);
+
+        RECBAI_CHECK(!fr::ParseStreamEndpoint("https://not-rtmp.com", ep));
+        RECBAI_CHECK(!fr::ParseStreamEndpoint("rtmps://bad:99999/app", ep));
+
+        // Zero-copy shared packet identity
+        auto buf = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>{0, 0, 0, 1, 0x67});
+        fr::EncodedPacket p1{}, p2{};
+        p1.sharedData = buf;
+        p2.sharedData = buf;
+        RECBAI_CHECK(p1.Payload().data() == p2.Payload().data());
+        RECBAI_CHECK(p1.Payload().size() == 5);
+
+        // SpscQueue::Size wraparound accuracy
+        fr::SpscQueue<int> q(8);
+        RECBAI_CHECK(q.Size() == 0);
+        for (int i = 0; i < 5; ++i) RECBAI_CHECK(q.TryPush(std::move(i)));
+        RECBAI_CHECK(q.Size() == 5);
+        int tmpOut = 0;
+        for (int i = 0; i < 3; ++i) RECBAI_CHECK(q.TryPop(tmpOut));
+        RECBAI_CHECK(q.Size() == 2);
+        for (int i = 10; i < 15; ++i) RECBAI_CHECK(q.TryPush(std::move(i)));
+        RECBAI_CHECK(q.Size() == 7);
+
+        // Gentle mic ducking verification
+        fr::AudioMixer duckMixer;
+        duckMixer.Configure(48000, 2, 48000, 1);
+        std::vector<float> loudMic(2048, 0.35f);
+        duckMixer.PushMicSamples(loudMic.data(), 2048, 48000, 1);
+        std::vector<float> sysNoDuck(4096, 0.40f);
+        std::vector<float> sysDuck(4096, 0.40f);
+        duckMixer.MixIntoSystem(sysDuck, 1.0f, 0.5f, true);
+        // After attack (~960 samples), ducked sum should be lower than unducked (0.40 + 0.175 = 0.575)
+        RECBAI_CHECK(sysDuck[3800] < 0.50f);
+        (void)sysNoDuck;
+
+        // ReplayBuffer zero-copy sharedData packet accounting
+        fr::ReplayBuffer rbShared(5'000'000LL, 64ULL * 1024ULL);
+        fr::EncodedPacket sp{};
+        sp.sharedData = buf;
+        sp.ptsUs = 0;
+        sp.keyframe = true;
+        rbShared.PushVideo(sp);
+        RECBAI_CHECK(rbShared.VideoPacketCount() == 1);
+        RECBAI_CHECK(rbShared.BytesUsed() == 5);
     }
 
     std::cout << "ALL_RECBAI_TESTS_PASSED\n";

@@ -126,7 +126,7 @@ public:
     }
 
     // Consumer thread (WASAPI system loopback thread): lock-free SPSC pop + bounded 100 ms latency cap.
-    void MixIntoSystem(std::vector<float>& sysSamples, float sysGain, float micGain) noexcept {
+    void MixIntoSystem(std::vector<float>& sysSamples, float sysGain, float micGain, bool enableDucking = false) noexcept {
         const size_t n = sysSamples.size();
         const uint32_t tgtRate = targetRate_.load(std::memory_order_acquire);
         const size_t chCount = std::clamp<size_t>(targetChannels_.load(std::memory_order_acquire), 1, kMaxDspChannels);
@@ -148,9 +148,10 @@ public:
             avail -= skip;
         }
 
+        const float duckAttack = 1.0f - std::exp(-1.0f / std::max(1.0f, static_cast<float>(tgtRate) * 0.020f));
+        const float duckRelease = 1.0f - std::exp(-1.0f / std::max(1.0f, static_cast<float>(tgtRate) * 0.350f));
         for (size_t i = 0; i < n; ++i) {
             const size_t ch = i % chCount;
-            float v = sysSamples[i] * sysGain;
             float micSample = 0.0f;
             if (avail > 0) {
                 micSample = micRing_[tail];
@@ -162,7 +163,19 @@ public:
                 lastMicOut_[ch] = FlushDenormal(lastMicOut_[ch] * 0.90f);
                 micSample = lastMicOut_[ch];
             }
-            v += micSample * micGain;
+            float duckMult = 1.0f;
+            if (enableDucking && micGain > 0.01f) {
+                const float absMic = std::fabs(micSample * micGain);
+                if (ch == 0) {
+                    const float targetDuck = (absMic > 0.035f) ? 0.56f : 1.0f;  // -5 dB gentle ducking while speaking
+                    const float coef = (targetDuck < duckGain_) ? duckAttack : duckRelease;
+                    duckGain_ += (targetDuck - duckGain_) * coef;
+                }
+                duckMult = duckGain_;
+            } else if (ch == 0) {
+                duckGain_ = 1.0f;
+            }
+            const float v = sysSamples[i] * sysGain * duckMult + micSample * micGain;
             sysSamples[i] = SoftLimit(v);
         }
         tail_.store(tail, std::memory_order_release);
@@ -487,6 +500,7 @@ private:
     uint32_t micAttackAccum_ = 0;
     float micGateGain_ = 0.0f;
     float micAgcGain_ = 1.0f;
+    float duckGain_ = 1.0f;
 };
 
 #ifdef _MSC_VER

@@ -3,6 +3,7 @@
 #include <Windows.h>
 #include <dwmapi.h>
 #include <mmsystem.h>
+#include <winhttp.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -512,6 +513,80 @@ inline void SetProcessEcoQos(bool enable) noexcept {
 
 inline void TrimIdleWorkingSet() noexcept {
     SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+}
+
+
+inline std::wstring ReadTextFromClipboard(HWND hwnd) noexcept {
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT) || !OpenClipboard(hwnd)) return {};
+    std::wstring result;
+    if (HANDLE hData = GetClipboardData(CF_UNICODETEXT)) {
+        if (const auto* ptr = static_cast<const wchar_t*>(GlobalLock(hData))) {
+            result = ptr;
+            GlobalUnlock(hData);
+        }
+    }
+    CloseClipboard();
+    while (!result.empty() && (result.front() == L' ' || result.front() == L'\t' || result.front() == L'\r' || result.front() == L'\n')) {
+        result.erase(result.begin());
+    }
+    while (!result.empty() && (result.back() == L' ' || result.back() == L'\t' || result.back() == L'\r' || result.back() == L'\n')) {
+        result.pop_back();
+    }
+    return result;
+}
+
+
+struct StreamTestResult {
+    bool reachable = false;
+    int latencyMs = 0;
+    std::wstring message;
+};
+
+inline StreamTestResult TestRtmpEndpointWinHttp(const std::wstring& host, uint16_t port, bool tls) noexcept {
+    StreamTestResult res{};
+    if (host.empty()) {
+        res.message = L"Invalid server host.";
+        return res;
+    }
+    const ULONGLONG t0 = GetTickCount64();
+    HINTERNET hSession = WinHttpOpen(L"RecBai/2.8", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) {
+        res.message = L"WinHTTP init failed.";
+        return res;
+    }
+    WinHttpSetTimeouts(hSession, 3500, 3500, 3500, 3500);
+    HINTERNET hConn = WinHttpConnect(hSession, host.c_str(), port, 0);
+    if (!hConn) {
+        WinHttpCloseHandle(hSession);
+        res.message = L"Could not resolve server host.";
+        return res;
+    }
+    HINTERNET hReq = WinHttpOpenRequest(hConn, L"HEAD", L"/", nullptr, WINHTTP_NO_REFERER,
+                                        WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                        tls ? WINHTTP_FLAG_SECURE : 0u);
+    if (hReq) {
+        const BOOL ok = WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                                           WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
+        const DWORD err = ok ? ERROR_SUCCESS : GetLastError();
+        res.latencyMs = static_cast<int>(std::max<ULONGLONG>(1, GetTickCount64() - t0));
+        if (ok || err == ERROR_WINHTTP_INVALID_SERVER_RESPONSE || err == ERROR_WINHTTP_CONNECTION_ERROR) {
+            res.reachable = true;
+            wchar_t buf[96]{};
+            std::swprintf(buf, 96, L"Server reachable (%d ms, %ls:%u)", res.latencyMs, tls ? L"TLS" : L"TCP", port);
+            res.message = buf;
+        } else {
+            wchar_t buf[96]{};
+            std::swprintf(buf, 96, L"Connection failed (WinHTTP %lu)", static_cast<unsigned long>(err));
+            res.message = buf;
+        }
+        WinHttpCloseHandle(hReq);
+    } else {
+        res.message = L"Could not create test request.";
+    }
+    WinHttpCloseHandle(hConn);
+    WinHttpCloseHandle(hSession);
+    return res;
 }
 
 }  // namespace fr::ui

@@ -27,6 +27,8 @@ void D2dRenderer::Shutdown() {
     thumbClipRad_ = 0.0f;
     layoutCache_.clear();
     logoBitmap_.Reset();
+    recCoreBlueBrush_.Reset();
+    recAuraBlueBrush_.Reset();
     recCoreAmberBrush_.Reset();
     recCoreRedBrush_.Reset();
     recAuraAmberBrush_.Reset();
@@ -166,6 +168,18 @@ bool D2dRenderer::CreateDeviceResources() {
     makeRadial(auraAmberStops, 3, recAuraAmberBrush_);
     makeRadial(coreRedStops, 3, recCoreRedBrush_);
     makeRadial(coreAmberStops, 3, recCoreAmberBrush_);
+    const D2D1_GRADIENT_STOP auraBlueStops[3] = {
+        {0.0f,  theme::Rgba(56, 168, 255, 0.44f)},
+        {0.55f, theme::Rgba(24, 144, 255, 0.16f)},
+        {1.0f,  theme::Rgba(24, 144, 255, 0.00f)},
+    };
+    const D2D1_GRADIENT_STOP coreBlueStops[3] = {
+        {0.0f,  theme::Rgba(92, 190, 255, 1.0f)},
+        {0.55f, theme::Rgba(24, 144, 255, 1.0f)},
+        {1.0f,  theme::Rgba(12, 92, 198, 1.0f)},
+    };
+    makeRadial(auraBlueStops, 3, recAuraBlueBrush_);
+    makeRadial(coreBlueStops, 3, recCoreBlueBrush_);
     if (d2dFactory_) {
         const D2D1_STROKE_STYLE_PROPERTIES ssp = D2D1::StrokeStyleProperties(
             D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
@@ -1161,7 +1175,8 @@ void D2dRenderer::DrawHeroRecordButton(D2D1_POINT_2F center,
                                        float pressT,
                                        float recT,
                                        float pulsePhase,
-                                       float ripplePhase) {
+                                       float ripplePhase,
+                                       bool liveMode) {
     if (!d2dCtx_ || !brush_) return;
 
     const float h = std::clamp(hoverT, 0.0f, 1.0f);
@@ -1172,7 +1187,9 @@ void D2dRenderer::DrawHeroRecordButton(D2D1_POINT_2F center,
     const float scale = 1.0f + 0.055f * h - 0.045f * p + (recording && !paused ? 0.020f * breathe : 0.008f * breathe);
     const float r = baseRadius * scale;
 
-    ID2D1RadialGradientBrush* auraBrush = (recording && paused) ? recAuraAmberBrush_.Get() : recAuraRedBrush_.Get();
+    const bool useBlue = liveMode && !recording;
+    ID2D1RadialGradientBrush* auraBrush = (recording && paused) ? recAuraAmberBrush_.Get()
+                                        : (useBlue ? recAuraBlueBrush_.Get() : recAuraRedBrush_.Get());
     if (auraBrush) {
         const float auraR = r * (1.58f + 0.22f * breathe + 0.18f * h + (recording && !paused ? 0.14f : 0.0f));
         auraBrush->SetCenter(center);
@@ -1200,14 +1217,17 @@ void D2dRenderer::DrawHeroRecordButton(D2D1_POINT_2F center,
     const float haloR = r + haloPad + 1.5f * h;
     brush_->SetColor((recording && paused)
                          ? theme::Rgba(245, 166, 35, 0.12f + 0.08f * breathe + 0.08f * h)
-                         : theme::Rgba(235, 55, 55, 0.12f + 0.07f * breathe + 0.09f * h));
+                         : (useBlue ? theme::Rgba(24, 144, 255, 0.14f + 0.07f * breathe + 0.09f * h)
+                                    : theme::Rgba(235, 55, 55, 0.12f + 0.07f * breathe + 0.09f * h)));
     d2dCtx_->FillEllipse(D2D1::Ellipse(center, haloR, haloR), brush_.Get());
     brush_->SetColor((recording && paused)
                          ? theme::Rgba(251, 191, 73, 0.30f + 0.24f * h)
-                         : theme::Rgba(255, 92, 86, 0.26f + 0.28f * h + (recording ? 0.18f * breathe : 0.0f)));
+                         : (useBlue ? theme::Rgba(92, 190, 255, 0.30f + 0.28f * h)
+                                    : theme::Rgba(255, 92, 86, 0.26f + 0.28f * h + (recording ? 0.18f * breathe : 0.0f))));
     d2dCtx_->DrawEllipse(D2D1::Ellipse(center, haloR, haloR), brush_.Get(), 1.25f);
 
-    ID2D1RadialGradientBrush* coreBrush = (recording && paused) ? recCoreAmberBrush_.Get() : recCoreRedBrush_.Get();
+    ID2D1RadialGradientBrush* coreBrush = (recording && paused) ? recCoreAmberBrush_.Get()
+                                        : (useBlue ? recCoreBlueBrush_.Get() : recCoreRedBrush_.Get());
     if (coreBrush) {
         coreBrush->SetCenter(center);
         coreBrush->SetGradientOriginOffset(D2D1::Point2F(-r * 0.24f, -r * 0.28f));
@@ -1241,7 +1261,7 @@ void D2dRenderer::DrawHeroRecordButton(D2D1_POINT_2F center,
 
     if (!compact) {
         const D2D1_RECT_F lblRc{center.x - r + 6.0f, center.y + 3.0f, center.x + r - 6.0f, center.y + 25.0f};
-        DrawLabel(recording ? L"STOP" : L"REC", lblRc, TextStyle::BodyBold,
+        DrawLabel(recording ? (liveMode ? L"END" : L"STOP") : (liveMode ? L"LIVE" : L"REC"), lblRc, TextStyle::BodyBold,
                   (recording && paused) ? theme::kDarkText : theme::kText,
                   DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false);
     }

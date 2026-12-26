@@ -35,6 +35,8 @@ public:
                      int64_t ptsUs,
                      std::vector<EncodedPacket>& outPackets) override;
     bool Flush(std::vector<EncodedPacket>& outPackets) override;
+    bool UpdateBitrate(uint32_t bitrateKbps) override;
+    void ForceNextKeyframe() override { forceKeyframe_ = true; }
     const char* Name() const noexcept override {
         if (!crossGpu_) return "NVIDIA NVENC (Direct D3D11)";
         return usingSharedHandle_ ? "NVIDIA NVENC (Optimus Shared-GPU)" : "NVIDIA NVENC (Optimus Cross-GPU)";
@@ -70,6 +72,9 @@ private:
     EncodeConfig config_{};
     bool crossGpu_ = false;
     bool bFramesActive_ = false;
+    bool forceKeyframe_ = false;
+    std::vector<uint8_t> savedInitParams_;
+    std::vector<uint8_t> savedEncCfg_;
     std::deque<int64_t> dtsQueue_;
     bool usingSharedHandle_ = false;
     uint64_t framesSubmitted_ = 0;

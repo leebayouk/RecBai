@@ -10,6 +10,14 @@ struct AppSettings {
     int captureMode = 1;          // 0 = Fullscreen, 1 = Game, 2 = Window
     int monitorIndex = 0;         // Selected display index in Entire Screen mode
     int outputFormat = 0;         // 0 = MP4 (Default), 1 = MKV (Crash-Safe)
+    int outputMode = 0;           // 0 = Record Local, 1 = Go Live (FB/RTMP), 2 = Live + Record
+    int streamService = 0;        // 0 = Facebook Live (RTMPS), 1 = Custom RTMP/RTMPS
+    int streamBitrateKbps = 4500; // 2500, 3500, 4500, 6000, 8000 Kbps CBR
+    int streamResolution = 2;     // 0 = Match Recording, 1 = 1080p, 2 = 936p (1664x936), 3 = 720p
+    bool dynamicBitrate = true;   // OBS-style dynamic CBR adaptation on congestion
+    bool streamAudioDucking = true; // Gentle -5 dB game audio ducking while speaking on stream
+    std::wstring streamServerUrl = L"rtmps://live-api-s.facebook.com:443/rtmp/";
+    std::wstring streamKey;
     int videoQualityPreset = 2;   // 0 = Low, 1 = Medium, 2 = High, 3 = Ultra, 4 = Custom
     int audioQualityPreset = 2;   // 0 = Off, 1 = Low (64k), 2 = Med (96k Default), 3 = High (192k), 4 = Ultra (256k)
 

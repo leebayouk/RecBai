@@ -48,6 +48,12 @@ public:
         return tail_.load(std::memory_order_acquire) == head_.load(std::memory_order_acquire);
     }
 
+    size_t Size() const noexcept {
+        const size_t h = head_.load(std::memory_order_acquire);
+        const size_t t = tail_.load(std::memory_order_acquire);
+        return (h - t) & mask_;
+    }
+
 private:
     const size_t mask_;
     std::vector<T> buffer_;

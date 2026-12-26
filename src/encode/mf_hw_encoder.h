@@ -25,6 +25,8 @@ public:
                      int64_t ptsUs,
                      std::vector<EncodedPacket>& outPackets) override;
     bool Flush(std::vector<EncodedPacket>& outPackets) override;
+    bool UpdateBitrate(uint32_t bitrateKbps) override;
+    void ForceNextKeyframe() override { forceKeyframe_ = true; }
     const char* Name() const noexcept override { return "Media Foundation Hardware MFT (D3D11)"; }
 
 private:
@@ -36,6 +38,7 @@ private:
     bool DrainSyncOutputs(std::vector<EncodedPacket>& outPackets);
 
     EncodeConfig config_{};
+    bool forceKeyframe_ = false;
     bool mfStarted_ = false;
     bool isAsyncMft_ = false;
     bool useD3dManager_ = true;

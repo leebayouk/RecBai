@@ -39,9 +39,9 @@ public:
     }
 
     void PushVideo(const EncodedPacket& pkt) {
-        if (pkt.data.empty()) return;
+        if (pkt.Payload().empty()) return;
         std::lock_guard<std::mutex> lock(mutex_);
-        totalBytes_ += pkt.data.size();
+        totalBytes_ += pkt.Payload().size();
         video_.push_back(pkt);
         EvictLocked();
     }
@@ -113,12 +113,12 @@ private:
             }
             if (nextKey < video_.size()) {
                 for (size_t i = 0; i < nextKey; ++i) {
-                    totalBytes_ -= std::min(totalBytes_, video_.front().data.size());
+                    totalBytes_ -= std::min(totalBytes_, video_.front().Payload().size());
                     video_.pop_front();
                 }
             } else {
                 if (totalBytes_ <= maxBytes_) break;
-                totalBytes_ -= std::min(totalBytes_, video_.front().data.size());
+                totalBytes_ -= std::min(totalBytes_, video_.front().Payload().size());
                 video_.pop_front();
             }
         }

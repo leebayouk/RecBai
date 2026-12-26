@@ -294,6 +294,13 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
             encCfg.rcParams.constQP.qpInterP = std::min(40u, qp + 1u);
             encCfg.rcParams.constQP.qpInterB = std::min(42u, qp + 3u);
         }
+    } else if (config_.rateControl == RateControlMode::CBR) {
+        encCfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
+        encCfg.rcParams.averageBitRate = config_.bitrateKbps * 1000u;
+        encCfg.rcParams.maxBitRate = config_.bitrateKbps * 1000u;
+        encCfg.rcParams.vbvBufferSize = config_.bitrateKbps * 1000u;
+        encCfg.rcParams.vbvInitialDelay = config_.bitrateKbps * 500u;
+        encCfg.rcParams.multiPass = NV_ENC_MULTI_PASS_DISABLED;
     } else {
         encCfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_VBR;
         encCfg.rcParams.averageBitRate = config_.bitrateKbps * 1000u;
@@ -304,7 +311,7 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
     encCfg.gopLength = (config_.fpsNum / std::max(1u, config_.fpsDen)) * std::max(1u, config_.gopSeconds);
     // Enable 2 B-frames at 30..60 FPS on H.264/HEVC (~15-20% smaller files at identical sharpness);
     // keep 1-in 1-out (0 B-frames) above 60 FPS for minimum latency.
-    const bool wantBFrames = (config_.fpsNum <= 60u) &&
+    const bool wantBFrames = !config_.lowLatency && (config_.fpsNum <= 60u) &&
                              (config_.codec == VideoCodec::H264 || config_.codec == VideoCodec::HEVC);
     encCfg.frameIntervalP = wantBFrames ? 3 : 1;
 
@@ -330,6 +337,7 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
         encCfg.profileGUID = NV_ENC_H264_PROFILE_HIGH_GUID;
         h264.level = NV_ENC_LEVEL_AUTOSELECT;
         h264.repeatSPSPPS = 1;
+        h264.enableFillerDataInsertion = (config_.rateControl == RateControlMode::CBR) ? 1u : 0u;
         h264.idrPeriod = encCfg.gopLength;
         h264.maxNumRefFrames = targetRefs;
         h264.entropyCodingMode = NV_ENC_H264_ENTROPY_CODING_MODE_CABAC;
@@ -345,6 +353,7 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
         hevc.tier = NV_ENC_TIER_HEVC_HIGH;
         hevc.level = NV_ENC_LEVEL_AUTOSELECT;
         hevc.repeatSPSPPS = 1;
+        hevc.enableFillerDataInsertion = (config_.rateControl == RateControlMode::CBR) ? 1u : 0u;
         hevc.idrPeriod = encCfg.gopLength;
         hevc.maxNumRefFramesInDPB = targetRefs;
         hevc.hevcVUIParameters.videoSignalTypePresentFlag = 1;
@@ -418,6 +427,10 @@ bool NvencEncoder::InitOnDevice(ID3D11Device* nvDevice, const EncodeConfig& conf
 
     asyncMode_ = (initParams.enableEncodeAsync != 0);
     bFramesActive_ = (encCfg.frameIntervalP > 1);
+    savedInitParams_.resize(sizeof(initParams));
+    std::memcpy(savedInitParams_.data(), &initParams, sizeof(initParams));
+    savedEncCfg_.resize(sizeof(encCfg));
+    std::memcpy(savedEncCfg_.data(), &encCfg, sizeof(encCfg));
     activeSlotCount_ = bFramesActive_ ? kBitstreamSlots : (asyncMode_ ? 2u : 1u);
 
     for (size_t i = 0; i < activeSlotCount_; ++i) {
@@ -849,6 +862,42 @@ bool NvencEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
         return false;
     }
     return EncodeNativeTexture(nvTex, encodePts, outPackets);
+}
+
+
+bool NvencEncoder::UpdateBitrate(uint32_t bitrateKbps) {
+    if (!encoder_ || !apiTable_ || config_.rateControl != RateControlMode::CBR) return false;
+    if (savedInitParams_.size() != sizeof(NV_ENC_INITIALIZE_PARAMS) ||
+        savedEncCfg_.size() != sizeof(NV_ENC_CONFIG)) {
+        return false;
+    }
+    auto* api = static_cast<NV_ENCODE_API_FUNCTION_LIST*>(apiTable_);
+    if (!api->nvEncReconfigureEncoder) return false;
+
+    const uint32_t clampedKbps = std::clamp(bitrateKbps, 1000u, 20000u);
+    NV_ENC_INITIALIZE_PARAMS initParams{};
+    NV_ENC_CONFIG encCfg{};
+    std::memcpy(&initParams, savedInitParams_.data(), sizeof(initParams));
+    std::memcpy(&encCfg, savedEncCfg_.data(), sizeof(encCfg));
+
+    encCfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
+    encCfg.rcParams.averageBitRate = clampedKbps * 1000u;
+    encCfg.rcParams.maxBitRate = clampedKbps * 1000u;
+    encCfg.rcParams.vbvBufferSize = clampedKbps * 1000u;
+    encCfg.rcParams.vbvInitialDelay = clampedKbps * 500u;
+    initParams.encodeConfig = &encCfg;
+
+    NV_ENC_RECONFIGURE_PARAMS reconf{};
+    reconf.version = NV_ENC_RECONFIGURE_PARAMS_VER;
+    reconf.reInitEncodeParams = initParams;
+    reconf.forceIDR = 0;
+
+    if (api->nvEncReconfigureEncoder(encoder_, &reconf) == NV_ENC_SUCCESS) {
+        config_.bitrateKbps = clampedKbps;
+        std::memcpy(savedEncCfg_.data(), &encCfg, sizeof(encCfg));
+        return true;
+    }
+    return false;
 }
 
 bool NvencEncoder::Flush(std::vector<EncodedPacket>& outPackets) {

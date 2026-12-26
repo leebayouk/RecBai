@@ -196,6 +196,14 @@ bool MfHwEncoder::TryInitializeCandidate(IMFActivate* activate, bool useD3dManag
             var.vt = VT_UI4;
             var.ulVal = mfQuality;
             codecApi->SetValue(&CODECAPI_AVEncCommonQuality, &var);
+        } else if (config_.rateControl == RateControlMode::CBR) {
+            var.vt = VT_UI4;
+            var.ulVal = eAVEncCommonRateControlMode_CBR;
+            codecApi->SetValue(&CODECAPI_AVEncCommonRateControlMode, &var);
+
+            var.vt = VT_UI4;
+            var.ulVal = config_.bitrateKbps * 1000u;
+            codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var);
         } else {
             var.vt = VT_UI4;
             var.ulVal = eAVEncCommonRateControlMode_UnconstrainedVBR;
@@ -469,6 +477,17 @@ bool MfHwEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
         static_cast<LONGLONG>(std::max(1u, config_.fpsNum));
     sample->SetSampleDuration(frameDur100ns);
 
+    if (forceKeyframe_) {
+        forceKeyframe_ = false;
+        Microsoft::WRL::ComPtr<ICodecAPI> codecApi;
+        if (SUCCEEDED(encoder_.As(&codecApi)) && codecApi) {
+            VARIANT var{};
+            var.vt = VT_UI4;
+            var.ulVal = 1u;
+            codecApi->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &var);
+        }
+    }
+
     if (isAsyncMft_) {
         if (!ProcessAsyncEvents(outPackets, true, false) || pendingNeedInput_ == 0) {
             return false;
@@ -493,6 +512,22 @@ bool MfHwEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     ++framesSubmitted_;
 
     return DrainSyncOutputs(outPackets);
+}
+
+
+bool MfHwEncoder::UpdateBitrate(uint32_t bitrateKbps) {
+    if (!encoder_ || config_.rateControl != RateControlMode::CBR) return false;
+    Microsoft::WRL::ComPtr<ICodecAPI> codecApi;
+    if (FAILED(encoder_.As(&codecApi)) || !codecApi) return false;
+    const uint32_t clampedKbps = std::clamp(bitrateKbps, 1000u, 20000u);
+    VARIANT var{};
+    var.vt = VT_UI4;
+    var.ulVal = clampedKbps * 1000u;
+    if (SUCCEEDED(codecApi->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var))) {
+        config_.bitrateKbps = clampedKbps;
+        return true;
+    }
+    return false;
 }
 
 bool MfHwEncoder::Flush(std::vector<EncodedPacket>& outPackets) {

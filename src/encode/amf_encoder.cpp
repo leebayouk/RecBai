@@ -195,8 +195,8 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
 
     if (config_.codec == VideoCodec::H264) {
         comp->SetProperty(AMF_VIDEO_ENCODER_USAGE,
-                          highFps ? AMF_VIDEO_ENCODER_USAGE_LOW_LATENCY
-                                  : AMF_VIDEO_ENCODER_USAGE_TRANSCONDING);
+                          (highFps || config_.lowLatency) ? AMF_VIDEO_ENCODER_USAGE_LOW_LATENCY
+                                                          : AMF_VIDEO_ENCODER_USAGE_TRANSCONDING);
         const auto h264Preset =
             (config_.preset == EncoderPreset::Quality)  ? AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY
           : (config_.preset == EncoderPreset::Balanced) ? AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED
@@ -221,7 +221,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         comp->SetProperty(AMF_VIDEO_ENCODER_IDR_PERIOD, gop);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEADER_INSERTION_SPACING, gop);
         comp->SetProperty(AMF_VIDEO_ENCODER_MAX_NUM_REFRAMES, targetRefs);
-        if (highFps) {
+        if (highFps || config_.lowLatency) {
             comp->SetProperty(AMF_VIDEO_ENCODER_B_PIC_PATTERN, static_cast<amf_int64>(0));
             bFramesActive_ = false;
         } else {
@@ -251,6 +251,15 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
             comp->SetProperty(AMF_VIDEO_ENCODER_QP_I, std::max<amf_int64>(15, qp - 1));
             comp->SetProperty(AMF_VIDEO_ENCODER_QP_P, std::min<amf_int64>(40, qp + 1));
             comp->SetProperty(AMF_VIDEO_ENCODER_QP_B, std::min<amf_int64>(42, qp + 3));
+        } else if (config_.rateControl == RateControlMode::CBR) {
+            comp->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD,
+                              AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CBR);
+            comp->SetProperty(AMF_VIDEO_ENCODER_TARGET_BITRATE, targetBps);
+            comp->SetProperty(AMF_VIDEO_ENCODER_PEAK_BITRATE, targetBps);
+            comp->SetProperty(AMF_VIDEO_ENCODER_VBV_BUFFER_SIZE, targetBps);
+            comp->SetProperty(AMF_VIDEO_ENCODER_FILLER_DATA_ENABLE, true);
+            comp->SetProperty(AMF_VIDEO_ENCODER_ENFORCE_HRD, true);
+            comp->SetProperty(AMF_VIDEO_ENCODER_HEADER_INSERTION_SPACING, gop);
         } else {
             comp->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD,
                               AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_PEAK_CONSTRAINED_VBR);
@@ -381,10 +390,17 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         if (config_.codec == VideoCodec::H264) {
             comp->SetProperty(AMF_VIDEO_ENCODER_MAX_NUM_REFRAMES, static_cast<amf_int64>(1));
             comp->SetProperty(AMF_VIDEO_ENCODER_B_PIC_PATTERN, static_cast<amf_int64>(0));
-            comp->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD,
-                              AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CONSTANT_QP);
-            comp->SetProperty(AMF_VIDEO_ENCODER_QP_I, std::max<amf_int64>(14, qp - 2));
-            comp->SetProperty(AMF_VIDEO_ENCODER_QP_P, qp);
+            if (config_.rateControl == RateControlMode::CBR) {
+                comp->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD,
+                                  AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CBR);
+                comp->SetProperty(AMF_VIDEO_ENCODER_TARGET_BITRATE, targetBps);
+                comp->SetProperty(AMF_VIDEO_ENCODER_PEAK_BITRATE, targetBps);
+            } else {
+                comp->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD,
+                                  AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CONSTANT_QP);
+                comp->SetProperty(AMF_VIDEO_ENCODER_QP_I, std::max<amf_int64>(14, qp - 2));
+                comp->SetProperty(AMF_VIDEO_ENCODER_QP_P, qp);
+            }
         } else if (config_.codec == VideoCodec::HEVC) {
             comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_PROFILE, AMF_VIDEO_ENCODER_HEVC_PROFILE_MAIN);
             comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_COLOR_BIT_DEPTH, static_cast<amf_int64>(AMF_COLOR_BIT_DEPTH_8));
@@ -449,7 +465,7 @@ bool AmfEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     amf::AMFSurface* surface = nullptr;
     ID3D11Texture2D* dstTex = nullptr;
     bool fromPool = false;
-    if (!firstFrame_) {
+    if (!firstFrame_ && !forceKeyframe_) {
         for (size_t i = 0; i < surfacePool_.size(); ++i) {
             const size_t idx = (surfacePoolIdx_ + i) % surfacePool_.size();
             auto* cand = static_cast<amf::AMFSurface*>(surfacePool_[idx]);
@@ -488,7 +504,7 @@ bool AmfEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     deviceContext_->Flush();
 
     surface->SetPts(ptsUs * 10LL);
-    if (firstFrame_) {
+    if (firstFrame_ || forceKeyframe_) {
         if (config_.codec == VideoCodec::H264) {
             surface->SetProperty(AMF_VIDEO_ENCODER_INSERT_SPS, true);
             surface->SetProperty(AMF_VIDEO_ENCODER_INSERT_PPS, true);
@@ -535,6 +551,23 @@ bool AmfEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     PullAmfOutputs(comp, config_.codec, bFramesActive_, frameDurUs, dtsQueue_, outPackets, false,
                            [this](std::vector<uint8_t>& b) { PreparePacketBuffer(b); });
     return true;
+}
+
+
+bool AmfEncoder::UpdateBitrate(uint32_t bitrateKbps) {
+    if (!component_ || config_.rateControl != RateControlMode::CBR) return false;
+    auto* comp = static_cast<amf::AMFComponent*>(component_);
+    const amf_int64 targetBps = static_cast<amf_int64>(std::clamp(bitrateKbps, 1000u, 20000u)) * 1000LL;
+    if (config_.codec == VideoCodec::H264) {
+        const AMF_RESULT r1 = comp->SetProperty(AMF_VIDEO_ENCODER_TARGET_BITRATE, targetBps);
+        comp->SetProperty(AMF_VIDEO_ENCODER_PEAK_BITRATE, targetBps);
+        comp->SetProperty(AMF_VIDEO_ENCODER_VBV_BUFFER_SIZE, targetBps);
+        if (r1 == AMF_OK) {
+            config_.bitrateKbps = bitrateKbps;
+            return true;
+        }
+    }
+    return false;
 }
 
 bool AmfEncoder::Flush(std::vector<EncodedPacket>& outPackets) {
