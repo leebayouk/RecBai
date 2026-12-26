@@ -52,6 +52,7 @@ constexpr UINT kWmUpdateProgress = WM_APP + 4;
 constexpr UINT kWmTrimCallback = WM_APP + 5;
 constexpr UINT kWmOpenPendingReview = WM_APP + 7;
 constexpr UINT kWmClipThumbReady = WM_APP + 8;
+constexpr UINT kWmStreamTestDone = WM_APP + 9;
 
 constexpr UINT_PTR kStatsTimerId = 1;
 constexpr UINT_PTR kPreviewTimerId = 2;
@@ -1949,6 +1950,8 @@ void FinalizeStoppedSession(UiState& st, const RecorderStats& stats, bool always
     ApplyPendingUpdateIfAny(st);
     RequestRepaint(st);
 }
+
+void SwitchActiveTab(UiState& st, int newTab);
 
 void ToggleRecording(UiState& st) {
     st.dropdown.Close();
@@ -5078,9 +5081,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             return 0;
         case kWmStreamTestDone:
             if (st && st->streamTest) {
-                std::wstring msg;
-                { std::lock_guard<std::mutex> lk(st->streamTest->mutex); msg = st->streamTest->status; }
-                if (!msg.empty()) SetUiStatus(*st, msg);
+                std::wstring testMsg;
+                { std::lock_guard<std::mutex> lk(st->streamTest->mutex); testMsg = st->streamTest->status; }
+                if (!testMsg.empty()) SetUiStatus(*st, testMsg);
                 RequestRepaint(*st);
             }
             return 0;
