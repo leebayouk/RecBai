@@ -1954,6 +1954,7 @@ void FinalizeStoppedSession(UiState& st, const RecorderStats& stats, bool always
     }
     RefreshClipsList(st);
     RestartLivePreviewIfEnabled(st);
+    ComputeLayout(st);
     if (savedLocalFile) QueueOrShowPostRecordReview(st);
     ApplyPendingUpdateIfAny(st);
     RequestRepaint(st);
@@ -2138,11 +2139,17 @@ void ToggleRecording(UiState& st) {
         st.trimStudio.Close();
         st.activeRecordingPath = (cfg.outputMode == OutputMode::LiveStream) ? L"" : outW;
         st.wasRecording = true;
+        UpdateMainWindowCaptureExclusion(st);
+        ComputeLayout(st);
         UpdateTrayIconState(st, true, false);
         SetTimer(st.hwnd, kStatsTimerId, 100, nullptr);
         st.timerText = L"00:00:00";
         st.telemetryText = L"Starting capture...";
-        st.statusText = L"Recording in progress...";
+        st.statusText = (cfg.outputMode == OutputMode::LiveStream)
+                            ? L"Live stream in progress..."
+                            : (cfg.outputMode == OutputMode::StreamAndRecord
+                                   ? L"Live + Recording in progress..."
+                                   : L"Recording in progress...");
         const bool isLiveStart = (cfg.outputMode != OutputMode::RecordLocal);
         st.statusOverlay.ShowOrUpdate(st.settings.showOverlay, st.activeMonitorRect, st.dpi,
                                       st.renderer.Factory(), st.renderer.DWrite(),
@@ -3204,7 +3211,7 @@ void PaintMainWindowD2d(UiState& st) {
                    rec ? theme::kCardBorder : (liveModeSelected ? theme::kAccentBlue : theme::Rgba(62, 66, 78)));
         auto drawOutLbl = [&](const D2D1_RECT_F& rc, HitId id, int mIdx, const wchar_t* lbl) {
             const bool sel = (st.settings.outputMode == mIdx);
-            R.DrawLabel(lbl, rc, sel ? TextStyle::Caption : TextStyle::Caption,
+            R.DrawLabel(lbl, rc, sel ? TextStyle::SmallBold : TextStyle::Caption,
                         rec ? theme::kDisabledText : (sel ? theme::kText : theme::LerpColor(theme::kTextMuted, theme::kText, hovT(id))),
                         DWRITE_TEXT_ALIGNMENT_CENTER);
         };
@@ -4099,6 +4106,7 @@ void SwitchActiveTab(UiState& st, int newTab) {
     } else {
         StopLivePreview(st);
     }
+    ComputeLayout(st);
     StartUiAnimation(st);
     RequestRepaint(st);
 }
@@ -4247,6 +4255,7 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             st.settings.livePreview = !st.settings.livePreview;
             st.animModeInit = false;
             SaveAppSettings(st.settings);
+            ComputeLayout(st);
             StartUiAnimation(st);
             RestartLivePreviewIfEnabled(st);
             return;
@@ -4261,6 +4270,7 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
                 SetUiStatus(st, L"Game Audio enabled.");
             }
             SaveAppSettings(st.settings);
+            StartUiAnimation(st);
             RequestRepaint(st);
             return;
         case HitId::QuickQualityPill:
@@ -4280,6 +4290,7 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             if (st.settings.outputMode != om) {
                 st.settings.outputMode = om;
                 SaveAppSettings(st.settings);
+                ComputeLayout(st);
                 StartUiAnimation(st);
                 SetUiStatus(st, om == 0 ? L"Mode: Record Locally."
                                         : (om == 1 ? L"Mode: Go Live (Facebook Live / RTMPS)."

@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.9.1
+- **Full-Area Bug Fixes & Stability (`src/app/win32_ui.cpp`, `src/gpu/color_convert.cpp`, `src/mux/async_writer.cpp`):**
+  - Fixed Active Game capture exclusion timing in `ToggleRecording` by calling `UpdateMainWindowCaptureExclusion(st)` after `st.engine.Start(cfg)` succeeds (when `IsRecording()` is true), preventing the RecBai window from appearing in DXGI game captures.
+  - Fixed transient DXGI/WGC texture pinning in `ColorConverter::RunSharpenedDownscale` by honoring `cacheInputView`, preventing stale WGC pool frames or `DXGI_ERROR_ACCESS_LOST` when downscaling (1080p -> 936p/720p).
+  - Guarded `AsyncWriter` audio flushes on dead RTMPS sockets (`ioError_`) to prevent 6-second shutdown hangs, skipped `DeleteFileW` on stream URLs when stopped before first keyframe, and added an automatic 48 kHz stereo silent AAC track when going live with both Game Audio and Mic muted (required by Facebook Live).
+- **UI Responsiveness & Render Optimizations (`src/ui/d2d_renderer.cpp`, `src/app/win32_ui.cpp`, `src/ui/info_dialogs.cpp`):**
+  - Fixed double-VSync wait in `D2dRenderer::WaitForVSync` on non-waitable fallback swapchains and precomputed all 48 Winter Snow flake seeds into a static table for lower per-frame CPU overhead.
+  - Fixed missing `StartUiAnimation(st)` on `QuickGameAudioPill`, added immediate `ComputeLayout(st)` on tab/preview/output-mode/recording transitions, bolded the active Output Mode label, fixed Live start status copy, and made `About` / `What's New` headings dynamic.
+
 ## v2.9.0
 - **Two-Column Studio Dashboard UI (`src/app/win32_ui.cpp`, `src/ui/d2d_renderer.h/.cpp`):**
   - Replaced the 3-pill navigation row with a clean left-aligned underline tab bar (`Record`, `Library`, `Settings`).

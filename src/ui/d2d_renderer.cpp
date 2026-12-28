@@ -7,6 +7,7 @@
 #include <dxgi1_3.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -393,11 +394,9 @@ bool D2dRenderer::EndDraw() {
 void D2dRenderer::WaitForVSync(DWORD timeoutMs) const noexcept {
     if (frameLatencyWaitable_) {
         WaitForSingleObjectEx(frameLatencyWaitable_, timeoutMs, TRUE);
-    } else {
-        if (FAILED(DwmFlush())) {
-            Sleep(16);
-        }
     }
+    // On non-waitable fallback swapchains, EndDraw() calls Present(1, 0) which already blocks for VSync;
+    // skipping an extra DwmFlush() avoids double-waiting and halving UI smoothness to 30 FPS.
 }
 
 void D2dRenderer::RecreateLogoBitmapFromPixels() {
@@ -1292,47 +1291,48 @@ void D2dRenderer::DrawWinterSnowOverlay(float timeSec) {
     brush_->SetColor(theme::Rgba(186, 230, 253, 0.14f));
     d2dCtx_->FillRectangle(D2D1::RectF(0.0f, 49.0f, dipW_, 50.0f), brush_.Get());
 
-    // 48 deterministic multi-depth falling snowflakes (zero heap allocations per frame)
+    struct SnowFlake {
+        float uX, uY, uPhase, speedY, radius, swayAmp, swayFreq, driftX, alpha;
+        bool nearLayer;
+    };
     constexpr int kFlakes = 48;
+    static const auto kTable = []() {
+        std::array<SnowFlake, kFlakes> t{};
+        for (int i = 0; i < kFlakes; ++i) {
+            const uint32_t h1 = static_cast<uint32_t>(i * 2654435761u + 1013904223u);
+            const uint32_t h2 = static_cast<uint32_t>(h1 * 1664525u + 1013904223u);
+            const uint32_t h3 = static_cast<uint32_t>(h2 * 1664525u + 1013904223u);
+            const float uS = static_cast<float>(h2 & 0xFFFFu) / 65535.0f;
+            const int layer = (i % 6 == 0) ? 2 : ((i % 2 == 0) ? 1 : 0);
+            SnowFlake& f = t[static_cast<size_t>(i)];
+            f.uX = static_cast<float>(h1 & 0xFFFFu) / 65535.0f;
+            f.uY = static_cast<float>((h1 >> 16) & 0xFFFFu) / 65535.0f;
+            f.uPhase = static_cast<float>(h3 & 0xFFFFu) / 65535.0f * 6.2831853f;
+            f.speedY = (layer == 2) ? (38.0f + 14.0f * uS) : (layer == 1 ? (24.0f + 10.0f * uS) : (13.0f + 7.0f * uS));
+            f.radius = (layer == 2) ? (2.2f + 0.7f * uS) : (layer == 1 ? (1.5f + 0.5f * uS) : (1.0f + 0.35f * uS));
+            f.swayAmp = (layer == 2) ? 18.0f : (layer == 1 ? 12.0f : 7.0f);
+            f.swayFreq = (layer == 2) ? 0.95f : (layer == 1 ? 0.72f : 0.50f);
+            f.driftX = (layer == 2) ? 5.0f : 2.5f;
+            f.alpha = (layer == 2) ? (0.36f + 0.14f * uS) : (layer == 1 ? (0.24f + 0.10f * uS) : (0.14f + 0.08f * uS));
+            f.nearLayer = (layer == 2);
+        }
+        return t;
+    }();
+
     const float spanH = dipH_ + 24.0f;
-    for (int i = 0; i < kFlakes; ++i) {
-        // Deterministic pseudo-random seeds per flake
-        const uint32_t h1 = static_cast<uint32_t>(i * 2654435761u + 1013904223u);
-        const uint32_t h2 = static_cast<uint32_t>(h1 * 1664525u + 1013904223u);
-        const uint32_t h3 = static_cast<uint32_t>(h2 * 1664525u + 1013904223u);
-
-        const float uX = static_cast<float>(h1 & 0xFFFFu) / 65535.0f;
-        const float uY = static_cast<float>((h1 >> 16) & 0xFFFFu) / 65535.0f;
-        const float uS = static_cast<float>(h2 & 0xFFFFu) / 65535.0f;
-        const float uPhase = static_cast<float>(h3 & 0xFFFFu) / 65535.0f * 6.2831853f;
-
-        // 3 depth layers: far (0), mid (1), near (2)
-        const int layer = (i % 6 == 0) ? 2 : ((i % 2 == 0) ? 1 : 0);
-        const float speedY = (layer == 2) ? (38.0f + 14.0f * uS)
-                           : (layer == 1) ? (24.0f + 10.0f * uS)
-                                          : (13.0f + 7.0f * uS);
-        const float radius = (layer == 2) ? (2.2f + 0.7f * uS)
-                           : (layer == 1) ? (1.5f + 0.5f * uS)
-                                          : (1.0f + 0.35f * uS);
-        const float swayAmp = (layer == 2) ? 18.0f : (layer == 1 ? 12.0f : 7.0f);
-        const float swayFreq = (layer == 2) ? 0.95f : (layer == 1 ? 0.72f : 0.50f);
-        const float alpha = (layer == 2) ? (0.36f + 0.14f * uS)
-                          : (layer == 1) ? (0.24f + 0.10f * uS)
-                                         : (0.14f + 0.08f * uS);
-
-        float y = std::fmod(uY * spanH + timeSec * speedY, spanH) - 12.0f;
-        float x = uX * dipW_ + std::sin(timeSec * swayFreq + uPhase) * swayAmp + timeSec * (layer == 2 ? 5.0f : 2.5f);
-        x = std::fmod(x, dipW_ + 20.0f);
-        if (x < 0.0f) x += (dipW_ + 20.0f);
+    const float spanW = dipW_ + 20.0f;
+    for (const auto& f : kTable) {
+        const float y = std::fmod(f.uY * spanH + timeSec * f.speedY, spanH) - 12.0f;
+        float x = std::fmod(f.uX * dipW_ + std::sin(timeSec * f.swayFreq + f.uPhase) * f.swayAmp + timeSec * f.driftX, spanW);
+        if (x < 0.0f) x += spanW;
         x -= 10.0f;
 
-        if (layer == 2) {
-            brush_->SetColor(theme::Rgba(186, 230, 253, alpha * 0.28f));
-            d2dCtx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), radius * 2.2f, radius * 2.2f), brush_.Get());
+        if (f.nearLayer) {
+            brush_->SetColor(theme::Rgba(186, 230, 253, f.alpha * 0.28f));
+            d2dCtx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), f.radius * 2.2f, f.radius * 2.2f), brush_.Get());
         }
-        brush_->SetColor(theme::Rgba(232, 244, 255, alpha));
-        d2dCtx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), radius, radius), brush_.Get());
+        brush_->SetColor(theme::Rgba(232, 244, 255, f.alpha));
+        d2dCtx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), f.radius, f.radius), brush_.Get());
     }
 }
-
 }  // namespace fr

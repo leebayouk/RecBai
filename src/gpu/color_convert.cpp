@@ -212,8 +212,7 @@ ID3D11Texture2D* ColorConverter::RunSharpenedDownscale(ID3D11Texture2D* bgraInpu
 
     ID3D11ShaderResourceView* activeSrv = nullptr;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> transientSrv;
-    (void)cacheInputView;
-    {
+    if (cacheInputView) {
         auto it = downscaleSrvCache_.find(bgraInput);
         if (it != downscaleSrvCache_.end()) {
             activeSrv = it->second.Get();
@@ -224,10 +223,12 @@ ID3D11Texture2D* ColorConverter::RunSharpenedDownscale(ID3D11Texture2D* bgraInpu
             return nullptr;
         }
         activeSrv = transientSrv.Get();
-        if (downscaleSrvCache_.size() >= kMaxCachedInputViews) {
-            downscaleSrvCache_.clear();
+        if (cacheInputView) {
+            if (downscaleSrvCache_.size() >= kMaxCachedInputViews) {
+                downscaleSrvCache_.clear();
+            }
+            downscaleSrvCache_.emplace(bgraInput, std::move(transientSrv));
         }
-        downscaleSrvCache_.emplace(bgraInput, std::move(transientSrv));
     }
 
     DownscaleConstants cb{};

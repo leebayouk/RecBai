@@ -281,10 +281,33 @@ struct AudioTrackState {
         }
     }
 
-    void Flush(AVFormatContext* fmtCtx, AVPacket* avPkt, std::atomic<uint64_t>& bytesWritten) {
+    void FeedSilenceUpTo(int64_t targetPtsUs,
+                         AVFormatContext* fmtCtx,
+                         AVPacket* avPkt,
+                         std::atomic<uint64_t>& bytesWritten,
+                         std::atomic<bool>* ioError = nullptr) {
+        if (!ctx || !frame || targetPtsUs < 0) return;
+        const int64_t targetSamples = (targetPtsUs * ctx->sample_rate) / 1'000'000LL;
+        const int64_t step = static_cast<int64_t>(frame->nb_samples);
+        int maxFramesThisCall = 8;
+        while (samplesSent + step <= targetSamples && maxFramesThisCall-- > 0) {
+            if (av_frame_make_writable(frame) < 0) break;
+            for (int c = 0; c < channels; ++c) {
+                std::memset(frame->data[c], 0, static_cast<size_t>(frame->nb_samples) * sizeof(float));
+            }
+            frame->pts = samplesSent;
+            samplesSent += step;
+            if (avcodec_send_frame(ctx, frame) >= 0) {
+                Drain(fmtCtx, avPkt, bytesWritten, ioError);
+            }
+        }
+    }
+
+    void Flush(AVFormatContext* fmtCtx, AVPacket* avPkt, std::atomic<uint64_t>& bytesWritten,
+               std::atomic<bool>* ioError = nullptr) {
         if (!ctx) return;
         avcodec_send_frame(ctx, nullptr);
-        Drain(fmtCtx, avPkt, bytesWritten);
+        Drain(fmtCtx, avPkt, bytesWritten, ioError);
     }
 
     void Cleanup() {
@@ -390,12 +413,20 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             fmtCtx->max_interleave_delta = 1'000'000;
             fmtCtx->flags |= AVFMT_FLAG_FLUSH_PACKETS;
         }
+        bool silentStreamAudio = false;
         if (config_.enableAudio && config_.audio.sampleRate > 0) {
             audioTrack.Init(fmtCtx, config_.outputPath, config_.audio, config_.audioBitrateKbps,
                             config_.enableSeparateTracks ? "Mixed Audio" : "Audio", streamMode);
             if (config_.enableSeparateTracks && config_.micAudio.sampleRate > 0) {
                 gameTrack.Init(fmtCtx, config_.outputPath, config_.audio, config_.audioBitrateKbps, "Game Audio");
                 micTrack.Init(fmtCtx, config_.outputPath, config_.micAudio, config_.audioBitrateKbps, "Microphone");
+            }
+        } else if (streamMode) {
+            AudioFormat silFmt{};
+            silFmt.sampleRate = 48000;
+            silFmt.channels = 2;
+            if (audioTrack.Init(fmtCtx, config_.outputPath, silFmt, 64u, "Silent Audio", true)) {
+                silentStreamAudio = true;
             }
         }
 
@@ -543,6 +574,9 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             if (wr >= 0) {
                 videoWritten_.fetch_add(1, std::memory_order_relaxed);
                 bytesWritten_.fetch_add(pkt.Payload().size(), std::memory_order_relaxed);
+                if (silentStreamAudio) {
+                    audioTrack.FeedSilenceUpTo(relPts, fmtCtx, avPkt, bytesWritten_, &ioError_);
+                }
             } else {
                 if (streamMode) ioError_.store(true, std::memory_order_release);
                 LogLine("ERROR", "AsyncWriter: video write failed (%s).", FfmpegErrStr(wr).c_str());
@@ -634,11 +668,13 @@ bool AsyncWriter::Start(const WriterConfig& config) {
         }
 
         if (headerWritten) {
-            audioTrack.Flush(fmtCtx, avPkt, bytesWritten_);
-            gameTrack.Flush(fmtCtx, avPkt, bytesWritten_);
-            micTrack.Flush(fmtCtx, avPkt, bytesWritten_);
             if (!streamMode || !ioError_.load(std::memory_order_acquire)) {
-                av_write_trailer(fmtCtx);
+                audioTrack.Flush(fmtCtx, avPkt, bytesWritten_, streamMode ? &ioError_ : nullptr);
+                gameTrack.Flush(fmtCtx, avPkt, bytesWritten_);
+                micTrack.Flush(fmtCtx, avPkt, bytesWritten_);
+                if (!streamMode || !ioError_.load(std::memory_order_acquire)) {
+                    av_write_trailer(fmtCtx);
+                }
             }
         }
 
@@ -647,7 +683,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             av_buffer_unref(&slot);
         }
         cleanup();
-        if (!headerWritten && !config_.outputPath.empty()) {
+        if (!headerWritten && !streamMode && !config_.outputPath.empty()) {
             const int wn = MultiByteToWideChar(CP_UTF8, 0, config_.outputPath.data(),
                                                static_cast<int>(config_.outputPath.size()), nullptr, 0);
             if (wn > 0) {

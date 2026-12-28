@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.9.0"
+#define RECBAI_VERSION "2.9.1"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.9.0 (Latest)\n"
+    L"v2.9.1 (Latest)\n"
+    L"\u2022 Full-Codebase Audit & Optimization Release: fixed Active Game capture exclusion timing so RecBai never shows over game recordings; restored transient DXGI/WGC texture safety in ColorConverter downscaling; prevented 6-second shutdown hangs on dropped RTMPS sockets and added automatic silent AAC compliance when going live muted; fixed non-waitable swapchain VSync double-wait and precomputed the 48-flake Winter Snow table; fixed Game Audio toggle animations and immediate hit-test layout sync on tab, preview, and output mode switches; and updated About/What's New dialogs dynamically.\n\n"
+    L"v2.9.0\n"
     L"\u2022 Two-Column Studio Dashboard Redesign: replaced the crowded top pill bars with a clean left-aligned underline navigation bar (Record | Library | Settings) and a balanced two-column dashboard — Left Studio Control card (Capture Source switcher, target row, animated REC/LIVE/LIVE+REC hero button, and Output Mode switcher) paired with a Right Quick Audio & Stream Mixer card (Microphone, Game Audio, Live Preview, and Stream Destination/Quality rows with animated toggle switches, live peak meters, inline Test button, and integrated Live Preview mode).\n\n"
     L"v2.8.2\n"
     L"\u2022 Critical Active Game & Local Audio Fixes: restored the missing local-recording audio branch in RecorderEngine so system game audio and microphone always record into MP4/MKV clips (and wired BRB mute + stream mic ducking cleanly); upgraded Active Game capture to lock onto the detected game window with live GPU window cropping over DXGI on Windows 10 (no whole-screen capture and zero yellow border) and borderless WGC isolation on Windows 11, while excluding the RecBai window during Active Game recording.\n\n"
