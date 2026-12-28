@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.10.2
+- **Scrollable What's New & InfoDialog Optimizations (`src/ui/info_dialogs.h/.cpp`):**
+  - Added full vertical scrolling for long release notes via `WM_MOUSEWHEEL` (eased smooth scroll with idle-zero timer), keyboard navigation (`Up`/`Down`/`PageUp`/`PageDown`/`Home`/`End`), and a slim Direct2D scrollbar with draggable thumb and click-to-jump track.
+  - Cached `IDWriteTextLayout` across repaints with styled bold version headers (`v2.x.x`), amber `(Latest)` highlight, semi-bold bullet headings, and subtle top/bottom edge fade gradients.
+  - Consolidated duplicate `RegisterClassExW` logic into `EnsureWindowClassRegistered()`, fixed blank dialogs on `D2DERR_RECREATE_TARGET` with immediate `InvalidateRect`, and refreshed the `About RecBai` feature summary.
+
+## v2.10.1
+- **In-Game Status Overlay Reliability & Audit Fixes (`src/ui/status_overlay.h/.cpp`, `src/app/win32_ui.cpp`):**
+  - Added `StatusOverlay::EnsureTopmost()` Z-order auditing (walking `GW_HWNDPREV` and `WS_EX_TOPMOST`) and `SetWindowPos(..., HWND_TOPMOST, ..., SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER)` so borderless fullscreen games and third-party overlays can no longer bury the status pill behind the game.
+  - Added `RefreshActiveOverlayMonitor()` (polled every 500 ms while recording and on `WM_DISPLAYCHANGE`) so resolution switches (including 4:3 stretched), late game launches, and multi-monitor setups always keep the overlay pinned inside the visible corner.
+  - Fixed invisible/blank overlay frames after fullscreen GPU mode switches by invalidating immediately on `D2DERR_RECREATE_TARGET` and `WM_DISPLAYCHANGE`, added `WM_MOUSEACTIVATE` -> `MA_NOACTIVATE`, and added an empty-rect safety fallback.
+
 ## v2.10.0
 - **Instant Replay UI & Zero-Copy Engine (`src/mux/replay_buffer.h`, `src/mux/async_writer.h`, `src/app/recorder_engine.h/.cpp`, `src/app/settings.h/.cpp`, `src/app/win32_ui.cpp`):**
   - Wired `ReplayBuffer` into `RecorderEngine` using a single shared `std::shared_ptr` allocation across Replay, Live Stream, and Local Record (zero extra deep copies) and backpressure-safe background `SaveReplay()` muxing on a joinable `replaySaveThread` so 30s-90s snapshots never overflow SPSC queues.

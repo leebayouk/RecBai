@@ -119,9 +119,42 @@ void StatusOverlay::Paint() {
         }
     }
 
-    if (rt_->EndDraw() == D2DERR_RECREATE_TARGET) {
+    const HRESULT endHr = rt_->EndDraw();
+    if (endHr == D2DERR_RECREATE_TARGET) {
         brush_.Reset();
         rt_.Reset();
+        if (hwnd_ && IsWindow(hwnd_)) {
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+    }
+}
+
+
+void StatusOverlay::EnsureTopmost(bool force) {
+    if (!hwnd_ || !IsWindow(hwnd_)) return;
+    const ULONGLONG now = GetTickCount64();
+    bool needsPromote = force;
+    if (!needsPromote) {
+        const LONG_PTR ex = GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
+        if ((ex & WS_EX_TOPMOST) == 0) {
+            needsPromote = true;
+        } else if ((now - lastTopmostTick_) >= 450ULL) {
+            // Walk up Z-order: if any visible window sits above our overlay (e.g. borderless game
+            // or Steam/Discord overlay that recently gained focus), re-assert HWND_TOPMOST cleanly.
+            for (HWND prev = GetWindow(hwnd_, GW_HWNDPREV); prev != nullptr; prev = GetWindow(prev, GW_HWNDPREV)) {
+                if (!IsWindowVisible(prev)) continue;
+                RECT pr{};
+                if (GetWindowRect(prev, &pr) && (pr.right - pr.left) > 0 && (pr.bottom - pr.top) > 0) {
+                    needsPromote = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (needsPromote) {
+        SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        lastTopmostTick_ = now;
     }
 }
 
@@ -155,6 +188,16 @@ LRESULT CALLBACK StatusOverlay::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         }
         case WM_NCHITTEST:
             return HTTRANSPARENT;
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
+        case WM_DISPLAYCHANGE:
+            if (self) {
+                self->brush_.Reset();
+                self->rt_.Reset();
+                self->EnsureTopmost(true);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
         case WM_ERASEBKGND:
             return 1;
         case WM_SIZE: {
@@ -239,13 +282,18 @@ void StatusOverlay::ShowOrUpdate(bool enabled,
         if (RegisterClassExW(&wc)) classRegistered = true;
     }
 
+    RECT safeMon = monitorRect;
+    if (safeMon.right <= safeMon.left || safeMon.bottom <= safeMon.top) {
+        safeMon = RECT{0, 0, std::max(640, GetSystemMetrics(SM_CXSCREEN)), std::max(480, GetSystemMetrics(SM_CYSCREEN))};
+    }
+
     const int ow = ui::DipToPx(dipW_, dpi_);
     const int oh = ui::DipToPx(kOverlayDipH, dpi_);
     const int margin = ui::S(14, dpi_);
     const bool isRight = (corner_ == 1 || corner_ == 3);
     const bool isBottom = (corner_ == 2 || corner_ == 3);
-    const int x = isRight ? (monitorRect.right - ow - margin) : (monitorRect.left + margin);
-    const int y = isBottom ? (monitorRect.bottom - oh - margin) : (monitorRect.top + margin);
+    const int x = isRight ? (safeMon.right - ow - margin) : (safeMon.left + margin);
+    const int y = isBottom ? (safeMon.bottom - oh - margin) : (safeMon.top + margin);
 
     bool created = false;
     bool geomChanged = false;
@@ -262,7 +310,8 @@ void StatusOverlay::ShowOrUpdate(bool enabled,
         const bool sizeChanged = (ow != lastW_ || oh != lastH_);
         lastX_ = x; lastY_ = y; lastW_ = ow; lastH_ = oh;
         geomChanged = true;
-        SetWindowPos(hwnd_, HWND_TOPMOST, x, y, ow, oh, SWP_NOACTIVATE);
+        SetWindowPos(hwnd_, HWND_TOPMOST, x, y, ow, oh, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        lastTopmostTick_ = GetTickCount64();
         if (sizeChanged && rt_) {
             rt_->Resize(D2D1::SizeU(static_cast<UINT32>(std::max(1, ow)), static_cast<UINT32>(std::max(1, oh))));
         }
@@ -271,11 +320,14 @@ void StatusOverlay::ShowOrUpdate(bool enabled,
     if (hwnd_) {
         const bool wasHidden = !IsWindowVisible(hwnd_);
         if (created || wasHidden) {
+            SetLayeredWindowAttributes(hwnd_, 0, 232, LWA_ALPHA);
             ui::SetWindowCaptureExcluded(hwnd_, true);
-            if (wasHidden) {
-                ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
-                ui::SetWindowCaptureExcluded(hwnd_, true);
-            }
+            SetWindowPos(hwnd_, HWND_TOPMOST, x, y, ow, oh,
+                         SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
+            ui::SetWindowCaptureExcluded(hwnd_, true);
+            lastTopmostTick_ = GetTickCount64();
+        } else {
+            EnsureTopmost(false);
         }
         if (created || wasHidden || geomChanged || visualChanged || pulseDot_) {
             InvalidateRect(hwnd_, nullptr, FALSE);

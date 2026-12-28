@@ -27,11 +27,13 @@ public:
                       bool micMuted = false);
     void Hide();
     void Destroy();
+    HWND Handle() const noexcept { return hwnd_; }
 
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     void EnsureResources();
     void Paint();
+    void EnsureTopmost(bool force);
 
     HWND hwnd_ = nullptr;
     ID2D1Factory1* d2dFactory_ = nullptr;
@@ -46,6 +48,7 @@ private:
     int lastY_ = 0;
     int lastW_ = 0;
     int lastH_ = 0;
+    ULONGLONG lastTopmostTick_ = 0;
     std::wstring text_ = L"REC 00:00";
     D2D1_COLOR_F dotCol_{0.97f, 0.44f, 0.44f, 1.0f};
 

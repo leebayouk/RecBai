@@ -2002,6 +2002,41 @@ void FinalizeStoppedSession(UiState& st, const RecorderStats& stats, bool always
 
 void SwitchActiveTab(UiState& st, int newTab);
 
+void RefreshActiveOverlayMonitor(UiState& st) noexcept {
+    HMONITOR hMon = nullptr;
+    if (st.settings.captureMode == 1) {
+        // Active Game mode: follow the active foreground game window (or best detected game)
+        // so stretched 4:3 resolutions, late game launches, and multi-monitor games keep the overlay on-screen.
+        HWND fg = GetForegroundWindow();
+        if (fg && fg != st.hwnd && fg != st.statusOverlay.Handle() &&
+            fg != GetDesktopWindow() && fg != GetShellWindow() && !IsIconic(fg)) {
+            hMon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        } else if (st.detectedGameHwnd && IsWindow(st.detectedGameHwnd) && !IsIconic(st.detectedGameHwnd)) {
+            hMon = MonitorFromWindow(st.detectedGameHwnd, MONITOR_DEFAULTTONEAREST);
+        }
+    } else if (st.settings.captureMode == 2) {
+        if (st.selectedWindowIdx >= 0 && static_cast<size_t>(st.selectedWindowIdx) < st.windows.size()) {
+            HWND wh = st.windows[static_cast<size_t>(st.selectedWindowIdx)].hwnd;
+            if (wh && IsWindow(wh) && !IsIconic(wh)) {
+                hMon = MonitorFromWindow(wh, MONITOR_DEFAULTTONEAREST);
+            }
+        }
+    }
+    if (!hMon) {
+        POINT center{
+            st.activeMonitorRect.left + (st.activeMonitorRect.right - st.activeMonitorRect.left) / 2,
+            st.activeMonitorRect.top + (st.activeMonitorRect.bottom - st.activeMonitorRect.top) / 2
+        };
+        hMon = MonitorFromPoint(center, MONITOR_DEFAULTTOPRIMARY);
+    }
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (hMon && GetMonitorInfoW(hMon, &mi) &&
+        mi.rcMonitor.right > mi.rcMonitor.left && mi.rcMonitor.bottom > mi.rcMonitor.top) {
+        st.activeMonitorRect = mi.rcMonitor;
+    }
+}
+
 void ToggleRecording(UiState& st) {
     st.dropdown.Close();
     if (st.listeningHotkey != 0) {
@@ -4891,6 +4926,15 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case WM_NCACTIVATE:
             if (st && !st->usesDwmCorners) return TRUE;
             break;
+        case WM_DISPLAYCHANGE: {
+            if (st) {
+                st->monitors = D3DContext::ListDisplayMonitors();
+                if (st->engine.IsRecording()) {
+                    RefreshActiveOverlayMonitor(*st);
+                }
+            }
+            return 0;
+        }
         case WM_DPICHANGED: {
             if (st) {
                 const UINT newDpi = HIWORD(wParam);
@@ -5286,6 +5330,14 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 }
                 const auto stats = st->engine.GetStats();
                 if (stats.recording) {
+                    if (st->settings.showOverlay) {
+                        static ULONGLONG sLastMonCheckTick = 0;
+                        const ULONGLONG nowTick = GetTickCount64();
+                        if ((nowTick - sLastMonCheckTick) >= 500ULL) {
+                            sLastMonCheckTick = nowTick;
+                            RefreshActiveOverlayMonitor(*st);
+                        }
+                    }
                     const int totalSec = static_cast<int>(stats.elapsedSec);
                     const int hrs = totalSec / 3600;
                     const int mins = (totalSec % 3600) / 60;
