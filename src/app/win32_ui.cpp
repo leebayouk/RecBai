@@ -1955,6 +1955,8 @@ void RefreshIdleTelemetry(UiState& st) {
     }
 }
 
+void ComputeLayout(UiState& st);
+
 void FinalizeStoppedSession(UiState& st, const RecorderStats& stats, bool alwaysBeep) {
     KillTimer(st.hwnd, kStatsTimerId);
     st.statusOverlay.Hide();
