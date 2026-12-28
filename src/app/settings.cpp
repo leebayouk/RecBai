@@ -155,8 +155,11 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"StreamResolution", s.streamResolution, ini);
     WriteInt(kSec, L"DynamicBitrate", s.dynamicBitrate ? 1 : 0, ini);
     WriteInt(kSec, L"StreamAudioDucking", s.streamAudioDucking ? 1 : 0, ini);
+    WriteInt(kSec, L"ReplayBufferEnabled", s.replayBufferEnabled ? 1 : 0, ini);
+    WriteInt(kSec, L"ReplayDurationSec", s.replayDurationSec, ini);
     WritePrivateProfileStringW(kSec, L"StreamServerUrl", s.streamServerUrl.c_str(), ini.c_str());
     WritePrivateProfileStringW(kSec, L"StreamKey", s.streamKey.c_str(), ini.c_str());
+    WritePrivateProfileStringW(kSec, L"BrbImagePath", s.brbImagePath.c_str(), ini.c_str());
     WriteInt(kSec, L"VideoQualityPreset", s.videoQualityPreset, ini);
     WriteInt(kSec, L"AudioQualityPreset", s.audioQualityPreset, ini);
 
@@ -194,6 +197,8 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"HotkeyPauseMod", static_cast<int>(s.hotkeyPauseMod), ini);
     WriteInt(kSec, L"HotkeyMicMute", static_cast<int>(s.hotkeyMicMute), ini);
     WriteInt(kSec, L"HotkeyMicMuteMod", static_cast<int>(s.hotkeyMicMuteMod), ini);
+    WriteInt(kSec, L"HotkeySaveReplay", static_cast<int>(s.hotkeySaveReplay), ini);
+    WriteInt(kSec, L"HotkeySaveReplayMod", static_cast<int>(s.hotkeySaveReplayMod), ini);
 
     WritePrivateProfileStringW(kSec, L"SysAudioDeviceId", s.sysAudioDeviceId.c_str(), ini.c_str());
     WritePrivateProfileStringW(kSec, L"MicAudioDeviceId", s.micAudioDeviceId.c_str(), ini.c_str());

@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.9.1"
+#define RECBAI_VERSION "2.10.0"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.9.1 (Latest)\n"
+    L"v2.10.0 (Latest)\n"
+    L"\u2022 Instant Replay Buffer, Inline Mixer Sliders & Custom BRB Image: wired the zero-copy ReplayBuffer end-to-end with backpressure-safe saving, an Instant Replay toggle and duration selector (15s/30s/60s/90s) in Settings -> General, configurable Save Replay global hotkey (default F9), and an in-session Replay button on a joinable background thread; added interactive inline Mic and Game Audio volume sliders (0-150%) directly on the main right-hand mixer card for live rebalancing; and added Custom BRB Privacy Image support (PNG/JPG/BMP via WIC + centered aspect-fill GPU scaling to NV12) with Browse/Clear controls in Settings -> Stream.\n\n"
+    L"v2.9.1\n"
     L"\u2022 Full-Codebase Audit & Optimization Release: fixed Active Game capture exclusion timing so RecBai never shows over game recordings; restored transient DXGI/WGC texture safety in ColorConverter downscaling; prevented 6-second shutdown hangs on dropped RTMPS sockets and added automatic silent AAC compliance when going live muted; fixed non-waitable swapchain VSync double-wait and precomputed the 48-flake Winter Snow table; fixed Game Audio toggle animations and immediate hit-test layout sync on tab, preview, and output mode switches; and updated About/What's New dialogs dynamically.\n\n"
     L"v2.9.0\n"
     L"\u2022 Two-Column Studio Dashboard Redesign: replaced the crowded top pill bars with a clean left-aligned underline navigation bar (Record | Library | Settings) and a balanced two-column dashboard — Left Studio Control card (Capture Source switcher, target row, animated REC/LIVE/LIVE+REC hero button, and Output Mode switcher) paired with a Right Quick Audio & Stream Mixer card (Microphone, Game Audio, Live Preview, and Stream Destination/Quality rows with animated toggle switches, live peak meters, inline Test button, and integrated Live Preview mode).\n\n"

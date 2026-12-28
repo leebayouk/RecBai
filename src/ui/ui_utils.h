@@ -589,4 +589,37 @@ inline StreamTestResult TestRtmpEndpointWinHttp(const std::wstring& host, uint16
     return res;
 }
 
+
+inline bool PickImageFileDialog(HWND owner, std::wstring& outPath) {
+    Microsoft::WRL::ComPtr<IFileOpenDialog> dlg;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))) || !dlg) {
+        return false;
+    }
+    DWORD opts = 0;
+    if (SUCCEEDED(dlg->GetOptions(&opts))) {
+        dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST);
+    }
+    constexpr COMDLG_FILTERSPEC kFilters[] = {
+        {L"Image Files (*.png;*.jpg;*.jpeg;*.bmp)", L"*.png;*.jpg;*.jpeg;*.bmp"},
+        {L"All Files (*.*)", L"*.*"},
+    };
+    dlg->SetFileTypes(2, kFilters);
+    dlg->SetFileTypeIndex(1);
+    dlg->SetTitle(L"Select Custom BRB Privacy Image");
+    if (FAILED(dlg->Show(owner))) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IShellItem> resItem;
+    if (FAILED(dlg->GetResult(&resItem)) || !resItem) {
+        return false;
+    }
+    PWSTR rawPath = nullptr;
+    if (FAILED(resItem->GetDisplayName(SIGDN_FILESYSPATH, &rawPath)) || !rawPath) {
+        return false;
+    }
+    outPath = rawPath;
+    CoTaskMemFree(rawPath);
+    return !outPath.empty();
+}
+
 }  // namespace fr::ui

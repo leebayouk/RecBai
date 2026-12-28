@@ -3,6 +3,7 @@
 #include "audio/wasapi_capture.h"
 #include "encode/video_encoder.h"
 #include "gpu/d3d_context.h"
+#include "mux/replay_buffer.h"
 
 #include <Windows.h>
 
@@ -69,6 +70,9 @@ struct RecorderConfig {
     uint32_t streamBitrateKbps = 4500;
     bool dynamicBitrate = true;
     bool streamAudioDucking = true;
+    bool enableReplayBuffer = false;
+    uint32_t replayDurationSec = 30;
+    std::wstring brbImagePath;
     std::string streamUrl;
     std::string outputPath;
 };
@@ -102,6 +106,7 @@ public:
 
     bool TogglePause();
     bool ToggleBrb();
+    bool SaveReplay(const std::string& outputPath);
 
     // Live volume adjustment while recording (lock-free atomics).
     void SetSystemVolume(float gain) noexcept { systemGain_.store(gain, std::memory_order_relaxed); }
@@ -112,6 +117,7 @@ public:
     bool IsRecording() const noexcept { return running_.load(std::memory_order_acquire); }
     bool IsStreaming() const noexcept { return streaming_.load(std::memory_order_acquire); }
     bool IsBrbActive() const noexcept { return brbActive_.load(std::memory_order_acquire); }
+    bool IsReplayBufferActive() const noexcept { return replayActive_.load(std::memory_order_acquire); }
     bool IsPaused() const noexcept { return paused_.load(std::memory_order_acquire); }
     RecorderStats GetStats() const;
 
@@ -145,6 +151,14 @@ private:
 
     mutable std::mutex statusMutex_;
     std::wstring statusText_ = L"Idle";
+
+    ReplayBuffer replayBuffer_;
+    std::atomic<bool> replayActive_{false};
+    mutable std::mutex replayMetaMutex_;
+    EncodeConfig activeEncodeCfg_{};
+    AudioFormat activeAudioFmt_{};
+    uint32_t activeAudioBitrateKbps_ = 96;
+    bool activeHasAudio_ = false;
 };
 
 }  // namespace fr

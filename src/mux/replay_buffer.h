@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -12,7 +13,13 @@ namespace fr {
 
 struct ReplayAudioPacket {
     std::vector<float> samples;
+    std::shared_ptr<const std::vector<float>> sharedSamples;
     int64_t timestampUs = 0;
+    uint32_t frameCount = 0;
+
+    const std::vector<float>& Samples() const noexcept {
+        return sharedSamples ? *sharedSamples : samples;
+    }
 };
 
 // Bounded circular RAM ring holding the last N seconds of compressed video packets
@@ -47,9 +54,9 @@ public:
     }
 
     void PushAudio(const ReplayAudioPacket& chunk) {
-        if (chunk.samples.empty()) return;
+        if (chunk.Samples().empty()) return;
         std::lock_guard<std::mutex> lock(mutex_);
-        totalBytes_ += chunk.samples.size() * sizeof(float);
+        totalBytes_ += chunk.Samples().size() * sizeof(float);
         audio_.push_back(chunk);
         EvictLocked();
     }
@@ -125,7 +132,7 @@ private:
 
         const int64_t audioCutoffUs = !video_.empty() ? video_.front().ptsUs : cutoffUs;
         while (!audio_.empty() && audio_.front().timestampUs < audioCutoffUs) {
-            totalBytes_ -= std::min(totalBytes_, audio_.front().samples.size() * sizeof(float));
+            totalBytes_ -= std::min(totalBytes_, audio_.front().Samples().size() * sizeof(float));
             audio_.pop_front();
         }
     }

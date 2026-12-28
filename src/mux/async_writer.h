@@ -54,6 +54,9 @@ public:
     size_t PendingVideoPackets() const noexcept {
         return videoQueue_.Size();
     }
+    size_t PendingAudioPackets() const noexcept {
+        return audioQueue_.Size();
+    }
     bool HasIoError() const noexcept {
         return ioError_.load(std::memory_order_acquire);
     }

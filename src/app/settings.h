@@ -16,6 +16,9 @@ struct AppSettings {
     int streamResolution = 2;     // 0 = Match Recording, 1 = 1080p, 2 = 936p (1664x936), 3 = 720p
     bool dynamicBitrate = true;   // OBS-style dynamic CBR adaptation on congestion
     bool streamAudioDucking = true; // Gentle -5 dB game audio ducking while speaking on stream
+    bool replayBufferEnabled = false; // Keep last N seconds in RAM for Instant Replay (F9)
+    int replayDurationSec = 30;       // 15, 30, 60, or 90 seconds
+    std::wstring brbImagePath;        // Optional custom PNG/JPG/BMP image for Live BRB privacy screen
     std::wstring streamServerUrl = L"rtmps://live-api-s.facebook.com:443/rtmp/";
     std::wstring streamKey;
     int videoQualityPreset = 2;   // 0 = Low, 1 = Medium, 2 = High, 3 = Ultra, 4 = Custom
@@ -54,6 +57,8 @@ struct AppSettings {
     UINT hotkeyPauseMod = 0;
     UINT hotkeyMicMute = VK_F10;
     UINT hotkeyMicMuteMod = 0;
+    UINT hotkeySaveReplay = VK_F9;
+    UINT hotkeySaveReplayMod = 0;
 
     std::wstring sysAudioDeviceId;
     std::wstring micAudioDeviceId;

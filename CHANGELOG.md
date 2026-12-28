@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.10.0
+- **Instant Replay UI & Zero-Copy Engine (`src/mux/replay_buffer.h`, `src/mux/async_writer.h`, `src/app/recorder_engine.h/.cpp`, `src/app/settings.h/.cpp`, `src/app/win32_ui.cpp`):**
+  - Wired `ReplayBuffer` into `RecorderEngine` using a single shared `std::shared_ptr` allocation across Replay, Live Stream, and Local Record (zero extra deep copies) and backpressure-safe background `SaveReplay()` muxing on a joinable `replaySaveThread` so 30s-90s snapshots never overflow SPSC queues.
+  - Added **Instant Replay Buffer** toggle + duration cycle (`15s` / `30s` / `60s` / `90s`) in `Settings -> General`, configurable **Save Instant Replay** global hotkey (`F9` default, including fallback LL keyboard hook), and an in-session **Replay** pill button next to the hero STOP/END button.
+- **Interactive Inline Volume Sliders on Main Mixer (`src/app/win32_ui.cpp`):**
+  - Added live interactive `0-150%` horizontal volume sliders with percentage readouts directly inside the Microphone and Game Audio rows of the right-hand Quick Audio & Stream Mixer card (`QuickMicVolSlider`, `QuickSysVolSlider`), updating `RecorderEngine` lock-free atomics in real time.
+- **Custom BRB Privacy Image Overlay (`CMakeLists.txt`, `src/ui/ui_utils.h`, `src/app/recorder_engine.cpp`, `src/app/win32_ui.cpp`):**
+  - Added `PickImageFileDialog` (`*.png;*.jpg;*.jpeg;*.bmp`), `BrbImagePath` persistence, WIC image decoding (`windowscodecs`), and centered aspect-fill GPU BGRA-to-NV12 conversion for custom Live BRB banners with **Browse / Clear** buttons in `Settings -> Stream` (falling back automatically to the built-in standby screen).
+  - Added Suite 14 unit tests in `tests/recbai_tests.cpp` verifying zero-copy `ReplayBuffer` audio/video snapshot extraction and GOP-aligned eviction.
+
 ## v2.9.1
 - **Full-Area Bug Fixes & Stability (`src/app/win32_ui.cpp`, `src/gpu/color_convert.cpp`, `src/mux/async_writer.cpp`):**
   - Fixed Active Game capture exclusion timing in `ToggleRecording` by calling `UpdateMainWindowCaptureExclusion(st)` after `st.engine.Start(cfg)` succeeds (when `IsRecording()` is true), preventing the RecBai window from appearing in DXGI game captures.

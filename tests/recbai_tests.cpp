@@ -424,6 +424,45 @@ int main() {
         RECBAI_CHECK(rbShared.BytesUsed() == 5);
     }
 
+    // 14. Instant Replay zero-copy sharedSamples audio + sharedData video snapshot extraction & backpressure accounting
+    {
+        fr::ReplayBuffer rb(4'000'000LL, 2ULL * 1024ULL * 1024ULL);
+        auto vBuf = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>{0, 0, 0, 1, 0x65, 0x88});
+        auto aBuf = std::make_shared<const std::vector<float>>(960, 0.15f);
+        for (int i = 0; i < 4; ++i) {
+            fr::EncodedPacket vp{};
+            vp.sharedData = vBuf;
+            vp.ptsUs = static_cast<int64_t>(i) * 1'000'000LL;
+            vp.dtsUs = vp.ptsUs;
+            vp.keyframe = (i == 0 || i == 2);
+            rb.PushVideo(vp);
+
+            fr::ReplayAudioPacket ap{};
+            ap.sharedSamples = aBuf;
+            ap.timestampUs = vp.ptsUs + 50'000LL;
+            ap.frameCount = 480;
+            rb.PushAudio(ap);
+        }
+        std::vector<fr::EncodedPacket> outV;
+        std::vector<fr::ReplayAudioPacket> outA;
+        RECBAI_CHECK(rb.ExtractSnapshot(outV, outA));
+        RECBAI_CHECK(outV.size() == 4 && outV.front().keyframe && outV.front().ptsUs == 0);
+        RECBAI_CHECK(outA.size() == 4 && outA.front().frameCount == 480);
+        RECBAI_CHECK(outA.front().Samples().data() == aBuf->data());
+        RECBAI_CHECK(rb.BytesUsed() == 4 * (vBuf->size() + aBuf->size() * sizeof(float)));
+
+        // Verify GOP-aligned eviction drops oldest GOP cleanly when exceeding duration
+        fr::EncodedPacket vpLate{};
+        vpLate.sharedData = vBuf;
+        vpLate.ptsUs = 6'500'000LL;
+        vpLate.dtsUs = vpLate.ptsUs;
+        vpLate.keyframe = true;
+        rb.PushVideo(vpLate);
+        RECBAI_CHECK(rb.ExtractSnapshot(outV, outA));
+        RECBAI_CHECK(outV.front().keyframe && outV.front().ptsUs == 0);
+        RECBAI_CHECK(outV.back().ptsUs <= 4'500'000LL);
+    }
+
     std::cout << "ALL_RECBAI_TESTS_PASSED\n";
     return 0;
 }

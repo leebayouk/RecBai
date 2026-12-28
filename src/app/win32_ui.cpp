@@ -53,6 +53,7 @@ constexpr UINT kWmTrimCallback = WM_APP + 5;
 constexpr UINT kWmOpenPendingReview = WM_APP + 7;
 constexpr UINT kWmClipThumbReady = WM_APP + 8;
 constexpr UINT kWmStreamTestDone = WM_APP + 9;
+constexpr UINT kWmReplaySaved = WM_APP + 10;
 
 constexpr UINT_PTR kStatsTimerId = 1;
 constexpr UINT_PTR kPreviewTimerId = 2;
@@ -60,6 +61,7 @@ constexpr UINT_PTR kPreviewTimerId = 2;
 constexpr int kHotkeyIdRecord = 1001;
 constexpr int kHotkeyIdPause = 1002;
 constexpr int kHotkeyIdMicMute = 1003;
+constexpr int kHotkeyIdSaveReplay = 1004;
 
 constexpr float kMinDipWidth = 840.0f;
 constexpr float kMinDipHeight = 584.0f;
@@ -76,8 +78,9 @@ enum class HitId {
     OutModeRecord, OutModeLive, OutModeLiveRec,
     // Record Tab (Concept 1: Minimalist Single-Action Studio)
     ModeGame, ModeScreen, ModeWindow, TargetDrop, RefreshTargetBtn,
-    RecordBtn, PauseBtn,
-    QuickMicPill, QuickGameAudioPill, QuickPreviewPill, QuickQualityPill, QuickStreamTestBtn,
+    RecordBtn, PauseBtn, SaveReplayBtn,
+    QuickMicPill, QuickGameAudioPill, QuickMicVolSlider, QuickSysVolSlider,
+    QuickPreviewPill, QuickQualityPill, QuickStreamTestBtn,
     RecentShowAllBtn, RecentCard0, RecentCard1, RecentCard2,
     // Settings Sub-Tabs
     SetSubVideo, SetSubAudio, SetSubStream, SetSubGeneral,
@@ -85,7 +88,7 @@ enum class HitId {
     StreamServiceDrop, StreamUrlPasteBtn, StreamUrlResetBtn, StreamTestBtn,
     StreamKeyRevealBtn, StreamKeyPasteBtn, StreamKeyClearBtn,
     StreamOpenFbBtn, StreamBitrateDrop, StreamResDrop,
-    StreamDynBitrateTog, StreamDuckingTog,
+    StreamDynBitrateTog, StreamDuckingTog, StreamBrbBrowseBtn, StreamBrbClearBtn,
     StreamOutModeRec, StreamOutModeLive, StreamOutModeBoth,
     // Settings -> Video & Output
     CodecHevc, CodecH264, CodecAv1,
@@ -97,8 +100,9 @@ enum class HitId {
     MicToggle, CleanMicModeBtn, MicBoostBtn, MicDevDrop, MicVolSlider,
     SetSepTracksToggle, SetPttToggle,
     // Settings -> General & Hotkeys
-    SetHkRecBtn, SetHkPauseBtn, SetHkMicBtn, SetBrowseBtn, SetOpenDirBtn,
+    SetHkRecBtn, SetHkPauseBtn, SetHkMicBtn, SetHkReplayBtn, SetBrowseBtn, SetOpenDirBtn,
     SetCursorToggle, SetBeepToggle, SetHideToggle, SetOverlayToggle, SetOverlayCornerBtn, SetPostPopupToggle, SetPreviewToggle, SetWinterToggle,
+    SetReplayToggle, SetReplayDurBtn,
     SetCheckUpdateBtn, SetWhatsNewBtn, SetAboutBtn,
     // Library (Clips) Tab
     ClipsSearchBox, ClipsSortBtn, ClipsSelectAllBtn, ClipsBulkDeleteBtn, ClipsRefreshBtn, ClipsOpenDirBtn,
@@ -155,8 +159,9 @@ struct UiLayout {
     D2D1_RECT_F targetDropRc{}, refreshTargetRc{};
     D2D1_POINT_2F recCenter{};
     float recRadius = 46.0f;
-    D2D1_RECT_F recordBtnRc{}, pauseBtnRc{}, heroTitleRc{}, heroSubRc{};
-    D2D1_RECT_F quickMicRc{}, quickGameAudioRc{}, quickPreviewRc{}, quickQualityRc{}, quickTestRc{};
+    D2D1_RECT_F recordBtnRc{}, pauseBtnRc{}, saveReplayBtnRc{}, heroTitleRc{}, heroSubRc{};
+    D2D1_RECT_F quickMicRc{}, quickGameAudioRc{}, quickMicVolSliderRc{}, quickSysVolSliderRc{};
+    D2D1_RECT_F quickPreviewRc{}, quickQualityRc{}, quickTestRc{};
     D2D1_RECT_F recentHeaderRc{}, recentShowAllRc{}, recentCardRc[3]{};
 
     // Settings Tab (3 Clean Sub-Tabs: Video & Output | Audio | General)
@@ -165,7 +170,7 @@ struct UiLayout {
     D2D1_RECT_F streamDestCardRc{}, streamQualCardRc{};
     D2D1_RECT_F streamServiceDropRc{}, streamUrlBoxRc{}, streamUrlPasteRc{}, streamUrlResetRc{}, streamTestRc{};
     D2D1_RECT_F streamKeyBoxRc{}, streamKeyRevealRc{}, streamKeyPasteRc{}, streamKeyClearRc{}, streamOpenFbRc{};
-    D2D1_RECT_F streamBitrateDropRc{}, streamResDropRc{}, streamDynBrTogRc{}, streamDuckTogRc{}, streamOutModeRc[3]{}, streamSpecBoxRc{};
+    D2D1_RECT_F streamBitrateDropRc{}, streamResDropRc{}, streamDynBrTogRc{}, streamDuckTogRc{}, streamBrbBoxRc{}, streamBrbBrowseRc{}, streamBrbClearRc{}, streamOutModeRc[3]{}, streamSpecBoxRc{};
     // Video sub-tab
     D2D1_RECT_F videoCardRc{}, codecRc[3]{}, sizeDropRc{}, formatMp4Rc{}, formatMkvRc{};
     D2D1_RECT_F fpsRc[8]{}, qualPresetDropRc{}, qualSliderRc{}, qualReadoutRc{};
@@ -176,8 +181,8 @@ struct UiLayout {
     D2D1_RECT_F micToggleRc{}, cleanMicModeRc{}, micBoostRc{}, micDevDropRc{}, micVolSliderRc{}, micVolValRc{}, micVuRc{};
     D2D1_RECT_F setSepTracksTogRc{}, setPttTogRc{};
     // General sub-tab
-    D2D1_RECT_F setHotkeysCardRc{}, setHkRecRc{}, setHkPauseRc{}, setHkMicRc{}, setSavePathRc{}, setBrowseRc{}, setOpenDirRc{};
-    D2D1_RECT_F setPrefsCardRc{}, setCursorTogRc{}, setBeepTogRc{}, setHideTogRc{}, setOverlayTogRc{}, setOverlayCornerRc{}, setPostPopupTogRc{}, setPreviewTogRc{}, setWinterTogRc{};
+    D2D1_RECT_F setHotkeysCardRc{}, setHkRecRc{}, setHkPauseRc{}, setHkMicRc{}, setHkReplayRc{}, setSavePathRc{}, setBrowseRc{}, setOpenDirRc{};
+    D2D1_RECT_F setPrefsCardRc{}, setCursorTogRc{}, setBeepTogRc{}, setHideTogRc{}, setOverlayTogRc{}, setOverlayCornerRc{}, setPostPopupTogRc{}, setPreviewTogRc{}, setWinterTogRc{}, setReplayTogRc{}, setReplayDurRc{};
     D2D1_RECT_F setAboutCardRc{}, setCheckUpdRc{}, setWhatsNewRc{}, setAboutRc{};
 
     // Library (Clips) Tab
@@ -234,6 +239,15 @@ struct UiState {
     };
     bool streamKeyRevealed = false;
     std::shared_ptr<StreamTestShared> streamTest = std::make_shared<StreamTestShared>();
+    struct ReplaySaveShared {
+        std::atomic<bool> alive{true};
+        std::atomic<bool> busy{false};
+        std::mutex mutex;
+        bool ok = false;
+        std::wstring path;
+    };
+    std::shared_ptr<ReplaySaveShared> replaySave = std::make_shared<ReplaySaveShared>();
+    std::thread replaySaveThread;
     int lastAudioPreset = 2; // Remembers non-zero preset when toggling Game Audio pill
     HitId hoveredHit = HitId::None;
     HitId pressedHit = HitId::None;
@@ -317,6 +331,7 @@ struct UiState {
     float animTogDuck = 1.0f;
     float animTogQuickMic = 0.0f;
     float animTogQuickSys = 1.0f;
+    float animTogReplay = 0.0f;
 
     std::vector<AdapterInfo> gpus;
     size_t selectedGpuListIdx = 0;
@@ -333,14 +348,16 @@ struct UiState {
     std::vector<AudioDeviceInfo> micDevices;
     std::vector<ClipEntry> clips;
 
-    int listeningHotkey = 0;  // 0=none, 1=Rec Key, 2=Pause Key, 3=Mic Mute/PTT Key
+    int listeningHotkey = 0;  // 0=none, 1=Rec Key, 2=Pause Key, 3=Mic Mute/PTT Key, 4=Save Replay Key
     bool recordHotkeyRegistered = false;
     bool pauseHotkeyRegistered = false;
     bool micMuteHotkeyRegistered = false;
+    bool replayHotkeyRegistered = false;
     HHOOK fallbackKeyHook = nullptr;
     bool recordFallbackDown = false;
     bool pauseFallbackDown = false;
     bool micMuteFallbackDown = false;
+    bool replayFallbackDown = false;
 
     NOTIFYICONDATAW trayIcon{};
     HICON trayIconIdle = nullptr;
@@ -589,6 +606,7 @@ void SyncAnimationTargetsImmediate(UiState& st) {
     st.animTogDuck = st.settings.streamAudioDucking ? 1.0f : 0.0f;
     st.animTogQuickMic = (st.settings.enableMic && !(st.engine.IsRecording() && st.engine.IsMicMuted())) ? 1.0f : 0.0f;
     st.animTogQuickSys = (st.settings.audioQualityPreset != 0) ? 1.0f : 0.0f;
+    st.animTogReplay = st.settings.replayBufferEnabled ? 1.0f : 0.0f;
     st.animClipsScroll = static_cast<float>(st.clipsScrollOffset);
     st.animHover.clear();
     st.animPress.clear();
@@ -676,6 +694,7 @@ void TickUiAnimation(UiState& st, float dtSec) {
     approach(st.animTogDuck, st.settings.streamAudioDucking ? 1.0f : 0.0f, 0.28f);
     approach(st.animTogQuickMic, (st.settings.enableMic && !(st.engine.IsRecording() && st.engine.IsMicMuted())) ? 1.0f : 0.0f, 0.28f);
     approach(st.animTogQuickSys, (st.settings.audioQualityPreset != 0) ? 1.0f : 0.0f, 0.28f);
+    approach(st.animTogReplay, st.settings.replayBufferEnabled ? 1.0f : 0.0f, 0.28f);
     if (st.settings.winterTheme && st.windowActive) moving = true;
     if (st.activeTab == 1) {
         approach(st.animClipsScroll, static_cast<float>(st.clipsScrollOffset), 0.30f);
@@ -1216,6 +1235,14 @@ LRESULT CALLBACK FallbackHotkeyProc(int nCode, WPARAM wParam, LPARAM lParam) {
                     checkBinding(st.micMuteHotkeyRegistered, st.settings.hotkeyMicMuteMod, st.settings.hotkeyMicMute,
                                  st.micMuteFallbackDown, kHotkeyIdMicMute);
                 }
+                const bool distinctReplay =
+                    (st.settings.hotkeySaveReplay != st.settings.hotkeyRecord || st.settings.hotkeySaveReplayMod != st.settings.hotkeyRecordMod) &&
+                    (st.settings.hotkeySaveReplay != st.settings.hotkeyPause || st.settings.hotkeySaveReplayMod != st.settings.hotkeyPauseMod) &&
+                    (st.settings.hotkeySaveReplay != st.settings.hotkeyMicMute || st.settings.hotkeySaveReplayMod != st.settings.hotkeyMicMuteMod);
+                if (distinctReplay) {
+                    checkBinding(st.replayHotkeyRegistered, st.settings.hotkeySaveReplayMod, st.settings.hotkeySaveReplay,
+                                 st.replayFallbackDown, kHotkeyIdSaveReplay);
+                }
             }
         }
     }
@@ -1237,10 +1264,12 @@ bool RegisterConfiguredHotkeys(UiState& st) {
     UnregisterHotKey(st.hwnd, kHotkeyIdRecord);
     UnregisterHotKey(st.hwnd, kHotkeyIdPause);
     UnregisterHotKey(st.hwnd, kHotkeyIdMicMute);
+    UnregisterHotKey(st.hwnd, kHotkeyIdSaveReplay);
     UnhookFallbackHotkeys(st);
     st.recordHotkeyRegistered = false;
     st.pauseHotkeyRegistered = false;
     st.micMuteHotkeyRegistered = false;
+    st.replayHotkeyRegistered = false;
     if (st.listeningHotkey != 0) return true;
 
     auto tryRegister = [&](int id, UINT mod, UINT vk) -> bool {
@@ -1261,7 +1290,16 @@ bool RegisterConfiguredHotkeys(UiState& st) {
                                      ? tryRegister(kHotkeyIdMicMute, st.settings.hotkeyMicMuteMod, st.settings.hotkeyMicMute)
                                      : true;
 
-    if (!st.recordHotkeyRegistered || !st.pauseHotkeyRegistered || !st.micMuteHotkeyRegistered) {
+    const bool hasDistinctReplay = (st.settings.hotkeySaveReplay != st.settings.hotkeyRecord ||
+                                    st.settings.hotkeySaveReplayMod != st.settings.hotkeyRecordMod) &&
+                                   (st.settings.hotkeySaveReplay != st.settings.hotkeyPause ||
+                                    st.settings.hotkeySaveReplayMod != st.settings.hotkeyPauseMod) &&
+                                   (st.settings.hotkeySaveReplay != st.settings.hotkeyMicMute ||
+                                    st.settings.hotkeySaveReplayMod != st.settings.hotkeyMicMuteMod);
+    st.replayHotkeyRegistered = hasDistinctReplay
+                                    ? tryRegister(kHotkeyIdSaveReplay, st.settings.hotkeySaveReplayMod, st.settings.hotkeySaveReplay)
+                                    : true;
+    if (!st.recordHotkeyRegistered || !st.pauseHotkeyRegistered || !st.micMuteHotkeyRegistered || !st.replayHotkeyRegistered) {
         gHotkeyHookState = &st;
         st.fallbackKeyHook = SetWindowsHookExW(WH_KEYBOARD_LL, FallbackHotkeyProc, GetModuleHandleW(nullptr), 0);
         if (!st.fallbackKeyHook) {
@@ -2112,6 +2150,9 @@ void ToggleRecording(UiState& st) {
     cfg.streamBitrateKbps = static_cast<uint32_t>(std::clamp(st.settings.streamBitrateKbps, 1500, 15000));
     cfg.dynamicBitrate = st.settings.dynamicBitrate;
     cfg.streamAudioDucking = st.settings.streamAudioDucking;
+    cfg.enableReplayBuffer = st.settings.replayBufferEnabled;
+    cfg.replayDurationSec = static_cast<uint32_t>(std::clamp(st.settings.replayDurationSec, 15, 90));
+    cfg.brbImagePath = st.settings.brbImagePath;
     if (cfg.outputMode != OutputMode::RecordLocal) {
         if (st.settings.streamResolution == 1) { cfg.outWidth = 1920; cfg.outHeight = 1080; }
         else if (st.settings.streamResolution == 2) { cfg.outWidth = 1664; cfg.outHeight = 936; }
@@ -2186,6 +2227,41 @@ bool IsPushToTalkHeld(const UiState& st) noexcept {
     if ((m & MOD_ALT) && (GetAsyncKeyState(VK_MENU) & 0x8000) == 0) return false;
     if ((m & MOD_SHIFT) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) == 0) return false;
     return true;
+}
+
+void HandleSaveReplay(UiState& st) {
+    if (!st.engine.IsRecording() || !st.engine.IsReplayBufferActive()) {
+        SetUiStatus(st, L"Enable Instant Replay Buffer in Settings -> General and start a session first.");
+        return;
+    }
+    if (!st.replaySave || st.replaySave->busy.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    if (st.replaySaveThread.joinable()) {
+        st.replaySaveThread.join();
+    }
+    const std::wstring outDir = st.settings.outputDir.empty() ? GetDefaultVideosDir() : st.settings.outputDir;
+    CreateDirectoryW(outDir.c_str(), nullptr);
+    const VideoCodec activeCodec = st.engine.IsStreaming() ? VideoCodec::H264 : CodecIndexToEnum(st.settings.codec);
+    const std::wstring replayPathW = MakeTimestampedPath(outDir, L"Replay", st.settings.outputFormat, activeCodec);
+    const std::string replayPathUtf8 = ui::WideToUtf8(replayPathW);
+
+    SetUiStatus(st, L"Saving Instant Replay...");
+    HWND targetHwnd = st.hwnd;
+    auto shared = st.replaySave;
+    RecorderEngine* engPtr = &st.engine;
+    st.replaySaveThread = std::thread([shared, engPtr, targetHwnd, replayPathW, replayPathUtf8]() {
+        const bool ok = engPtr->SaveReplay(replayPathUtf8);
+        if (shared->alive.load(std::memory_order_acquire)) {
+            {
+                std::lock_guard<std::mutex> lk(shared->mutex);
+                shared->ok = ok;
+                shared->path = replayPathW;
+            }
+            shared->busy.store(false, std::memory_order_release);
+            if (IsWindow(targetHwnd)) PostMessageW(targetHwnd, kWmReplaySaved, 0, 0);
+        }
+    });
 }
 
 void HandlePauseToggle(UiState& st) {
@@ -2345,6 +2421,8 @@ void ComputeLayout(UiState& st) {
 
         L.pauseBtnRc = D2D1::RectF(std::min(lInR - 78.0f, recCx + L.recRadius + 14.0f), recCy - 16.0f,
                                    std::min(lInR, recCx + L.recRadius + 92.0f), recCy + 16.0f);
+        L.saveReplayBtnRc = D2D1::RectF(std::max(lInL, recCx - L.recRadius - 94.0f), recCy - 16.0f,
+                                        std::max(lInL + 80.0f, recCx - L.recRadius - 14.0f), recCy + 16.0f);
 
         L.heroTitleRc = D2D1::RectF(lInL, recCy + L.recRadius + 8.0f, lInR, recCy + L.recRadius + 26.0f);
         L.heroSubRc = D2D1::RectF(lInL, L.heroTitleRc.bottom + 1.0f, lInR, L.heroTitleRc.bottom + 16.0f);
@@ -2384,6 +2462,8 @@ void ComputeLayout(UiState& st) {
             L.quickGameAudioRc = D2D1::RectF(rInL, L.quickMicRc.bottom + rGap, rInR, L.quickMicRc.bottom + rGap + rowH);
             L.quickPreviewRc = D2D1::RectF(rInL, L.quickGameAudioRc.bottom + rGap, rInR, L.quickGameAudioRc.bottom + rGap + rowH);
             L.quickQualityRc = D2D1::RectF(rInL, L.quickPreviewRc.bottom + rGap, rInR, L.quickPreviewRc.bottom + rGap + rowH);
+            L.quickMicVolSliderRc = D2D1::RectF(L.quickMicRc.left + 38.0f, L.quickMicRc.bottom - 20.0f, L.quickMicRc.right - 50.0f, L.quickMicRc.bottom - 4.0f);
+            L.quickSysVolSliderRc = D2D1::RectF(L.quickGameAudioRc.left + 38.0f, L.quickGameAudioRc.bottom - 20.0f, L.quickGameAudioRc.right - 50.0f, L.quickGameAudioRc.bottom - 4.0f);
             if (st.settings.outputMode != 0) {
                 L.quickTestRc = D2D1::RectF(rInR - 64.0f, L.quickQualityRc.top + (rowH - 24.0f) * 0.5f,
                                             rInR - 10.0f, L.quickQualityRc.top + (rowH + 24.0f) * 0.5f);
@@ -2574,31 +2654,36 @@ void ComputeLayout(UiState& st) {
 
             const float qL = L.streamQualCardRc.left + 16.0f;
             const float qR = L.streamQualCardRc.right - 16.0f;
-            float qy = L.streamQualCardRc.top + 40.0f;
-            L.streamResDropRc = D2D1::RectF(qL + 72.0f, qy, qR, qy + 28.0f);
-            qy += 38.0f;
-            L.streamBitrateDropRc = D2D1::RectF(qL + 72.0f, qy, qR, qy + 28.0f);
-            qy += 42.0f;
+            float qy = L.streamQualCardRc.top + 36.0f;
+            L.streamResDropRc = D2D1::RectF(qL + 72.0f, qy, qR, qy + 26.0f);
+            qy += 34.0f;
+            L.streamBitrateDropRc = D2D1::RectF(qL + 72.0f, qy, qR, qy + 26.0f);
+            qy += 36.0f;
             const float omW = ((qR - qL) - 12.0f) / 3.0f;
             for (int i = 0; i < 3; ++i) {
                 const float x0 = qL + static_cast<float>(i) * (omW + 6.0f);
-                L.streamOutModeRc[i] = D2D1::RectF(x0, qy + 18.0f, x0 + omW, qy + 44.0f);
+                L.streamOutModeRc[i] = D2D1::RectF(x0, qy + 16.0f, x0 + omW, qy + 42.0f);
             }
-            qy += 56.0f;
-            L.streamDynBrTogRc = D2D1::RectF(qR - 38.0f, qy + 4.0f, qR, qy + 22.0f);
-            qy += 40.0f;
-            L.streamDuckTogRc = D2D1::RectF(qR - 38.0f, qy + 4.0f, qR, qy + 22.0f);
+            qy += 50.0f;
+            L.streamDynBrTogRc = D2D1::RectF(qR - 38.0f, qy + 3.0f, qR, qy + 21.0f);
+            qy += 36.0f;
+            L.streamDuckTogRc = D2D1::RectF(qR - 38.0f, qy + 3.0f, qR, qy + 21.0f);
             qy += 38.0f;
-            L.streamSpecBoxRc = D2D1::RectF(qL, qy, qR, L.streamQualCardRc.bottom - 14.0f);
+            L.streamBrbClearRc = D2D1::RectF(qR - 50.0f, qy + 16.0f, qR, qy + 42.0f);
+            L.streamBrbBrowseRc = D2D1::RectF(L.streamBrbClearRc.left - 64.0f, qy + 16.0f, L.streamBrbClearRc.left - 6.0f, qy + 42.0f);
+            L.streamBrbBoxRc = D2D1::RectF(qL, qy + 16.0f, L.streamBrbBrowseRc.left - 6.0f, qy + 42.0f);
+            qy += 52.0f;
+            L.streamSpecBoxRc = D2D1::RectF(qL, qy, qR, L.streamQualCardRc.bottom - 12.0f);
         } else {
-            L.setHotkeysCardRc = D2D1::RectF(contentL, bodyT, leftR, bodyT + 158.0f);
+            L.setHotkeysCardRc = D2D1::RectF(contentL, bodyT, leftR, bodyT + 178.0f);
             L.setAboutCardRc = D2D1::RectF(contentL, L.setHotkeysCardRc.bottom + 10.0f, leftR, contentB);
             L.setPrefsCardRc = D2D1::RectF(rightL, bodyT, contentR, contentB);
 
             const float hR = L.setHotkeysCardRc.right - 16.0f;
-            L.setHkRecRc = D2D1::RectF(hR - 122.0f, L.setHotkeysCardRc.top + 36.0f, hR, L.setHotkeysCardRc.top + 62.0f);
-            L.setHkPauseRc = D2D1::RectF(hR - 122.0f, L.setHotkeysCardRc.top + 72.0f, hR, L.setHotkeysCardRc.top + 98.0f);
-            L.setHkMicRc = D2D1::RectF(hR - 122.0f, L.setHotkeysCardRc.top + 108.0f, hR, L.setHotkeysCardRc.top + 134.0f);
+            L.setHkRecRc = D2D1::RectF(hR - 122.0f, L.setHotkeysCardRc.top + 34.0f, hR, L.setHotkeysCardRc.top + 58.0f);
+            L.setHkPauseRc = D2D1::RectF(hR - 122.0f, L.setHotkeysCardRc.top + 66.0f, hR, L.setHotkeysCardRc.top + 90.0f);
+            L.setHkMicRc = D2D1::RectF(hR - 122.0f, L.setHotkeysCardRc.top + 98.0f, hR, L.setHotkeysCardRc.top + 122.0f);
+            L.setHkReplayRc = D2D1::RectF(hR - 122.0f, L.setHotkeysCardRc.top + 130.0f, hR, L.setHotkeysCardRc.top + 154.0f);
 
             const float aL = L.setAboutCardRc.left + 16.0f;
             const float aB = L.setAboutCardRc.bottom - 16.0f;
@@ -2607,8 +2692,8 @@ void ComputeLayout(UiState& st) {
             L.setAboutRc = D2D1::RectF(L.setWhatsNewRc.right + 8.0f, aB - 30.0f, std::min(L.setAboutCardRc.right - 16.0f, L.setWhatsNewRc.right + 78.0f), aB);
 
             const float pR = L.setPrefsCardRc.right - 16.0f;
-            float py = L.setPrefsCardRc.top + 38.0f;
-            const float step = std::clamp((bodyH - 52.0f) / 7.0f, 38.0f, 52.0f);
+            float py = L.setPrefsCardRc.top + 34.0f;
+            const float step = std::clamp((bodyH - 44.0f) / 8.0f, 36.0f, 48.0f);
             L.setCursorTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
             L.setBeepTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
             L.setHideTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
@@ -2616,7 +2701,9 @@ void ComputeLayout(UiState& st) {
             L.setOverlayCornerRc = D2D1::RectF(L.setOverlayTogRc.left - 88.0f, py - 2.0f, L.setOverlayTogRc.left - 8.0f, py + 20.0f); py += step;
             L.setPostPopupTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
             L.setPreviewTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
-            L.setWinterTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f);
+            L.setWinterTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f); py += step;
+            L.setReplayTogRc = D2D1::RectF(pR - 38.0f, py, pR, py + 18.0f);
+            L.setReplayDurRc = D2D1::RectF(L.setReplayTogRc.left - 56.0f, py - 2.0f, L.setReplayTogRc.left - 8.0f, py + 20.0f);
         }
     }
 }
@@ -2642,6 +2729,9 @@ bool GetRectForHit(const UiState& st, HitId id, D2D1_RECT_F& outRc, float& outRa
         case HitId::RefreshTargetBtn: outRc = L.refreshTargetRc; return true;
         case HitId::RecordBtn: outRc = L.recordBtnRc; outRad = L.recRadius + 10.0f; return true;
         case HitId::PauseBtn: outRc = L.pauseBtnRc; outRad = 16.0f; return true;
+        case HitId::SaveReplayBtn: outRc = L.saveReplayBtnRc; outRad = 16.0f; return true;
+        case HitId::QuickMicVolSlider: outRc = L.quickMicVolSliderRc; outRad = 4.0f; return true;
+        case HitId::QuickSysVolSlider: outRc = L.quickSysVolSliderRc; outRad = 4.0f; return true;
         case HitId::QuickMicPill: outRc = L.quickMicRc; outRad = 9.0f; return true;
         case HitId::QuickGameAudioPill: outRc = L.quickGameAudioRc; outRad = 9.0f; return true;
         case HitId::QuickPreviewPill: outRc = L.quickPreviewRc; outRad = 9.0f; return true;
@@ -2666,6 +2756,8 @@ bool GetRectForHit(const UiState& st, HitId id, D2D1_RECT_F& outRc, float& outRa
         case HitId::StreamResDrop: outRc = L.streamResDropRc; return true;
         case HitId::StreamDynBitrateTog: outRc = L.streamDynBrTogRc; outRad = 9.0f; return true;
         case HitId::StreamDuckingTog: outRc = L.streamDuckTogRc; outRad = 9.0f; return true;
+        case HitId::StreamBrbBrowseBtn: outRc = L.streamBrbBrowseRc; return true;
+        case HitId::StreamBrbClearBtn: outRc = L.streamBrbClearRc; return true;
         case HitId::StreamOutModeRec: outRc = L.streamOutModeRc[0]; outRad = 6.0f; return true;
         case HitId::StreamOutModeLive: outRc = L.streamOutModeRc[1]; outRad = 6.0f; return true;
         case HitId::StreamOutModeBoth: outRc = L.streamOutModeRc[2]; outRad = 6.0f; return true;
@@ -2700,6 +2792,7 @@ bool GetRectForHit(const UiState& st, HitId id, D2D1_RECT_F& outRc, float& outRa
         case HitId::SetHkRecBtn: outRc = L.setHkRecRc; return true;
         case HitId::SetHkPauseBtn: outRc = L.setHkPauseRc; return true;
         case HitId::SetHkMicBtn: outRc = L.setHkMicRc; return true;
+        case HitId::SetHkReplayBtn: outRc = L.setHkReplayRc; return true;
         case HitId::SetBrowseBtn: outRc = L.setBrowseRc; return true;
         case HitId::SetOpenDirBtn: outRc = L.setOpenDirRc; return true;
         case HitId::SetCursorToggle: outRc = L.setCursorTogRc; outRad = 10.0f; return true;
@@ -2710,6 +2803,8 @@ bool GetRectForHit(const UiState& st, HitId id, D2D1_RECT_F& outRc, float& outRa
         case HitId::SetPostPopupToggle: outRc = L.setPostPopupTogRc; outRad = 10.0f; return true;
         case HitId::SetPreviewToggle: outRc = L.setPreviewTogRc; outRad = 10.0f; return true;
         case HitId::SetWinterToggle: outRc = L.setWinterTogRc; outRad = 10.0f; return true;
+        case HitId::SetReplayToggle: outRc = L.setReplayTogRc; outRad = 10.0f; return true;
+        case HitId::SetReplayDurBtn: outRc = L.setReplayDurRc; outRad = 6.0f; return true;
         case HitId::SetSepTracksToggle: outRc = L.setSepTracksTogRc; outRad = 9.0f; return true;
         case HitId::SetPttToggle: outRc = L.setPttTogRc; outRad = 9.0f; return true;
         case HitId::SetCheckUpdateBtn: outRc = L.setCheckUpdRc; return true;
@@ -2742,6 +2837,7 @@ HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClip
         const float hitR = L.recRadius + 10.0f;
         if (dx * dx + dy * dy <= hitR * hitR) return HitId::RecordBtn;
         if (st.engine.IsRecording() && PtInDipRect(x, y, L.pauseBtnRc)) return HitId::PauseBtn;
+        if (st.engine.IsRecording() && st.engine.IsReplayBufferActive() && PtInDipRect(x, y, L.saveReplayBtnRc)) return HitId::SaveReplayBtn;
 
         if (PtInDipRect(x, y, L.modeGameRc)) return HitId::ModeGame;
         if (PtInDipRect(x, y, L.modeScreenRc)) return HitId::ModeScreen;
@@ -2752,6 +2848,8 @@ HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClip
         if (PtInDipRect(x, y, L.targetDropRc)) return HitId::TargetDrop;
         if (PtInDipRect(x, y, L.refreshTargetRc)) return HitId::RefreshTargetBtn;
 
+        if (L.quickMicVolSliderRc.right > L.quickMicVolSliderRc.left && PtInDipRect(x, y, L.quickMicVolSliderRc)) return HitId::QuickMicVolSlider;
+        if (L.quickSysVolSliderRc.right > L.quickSysVolSliderRc.left && PtInDipRect(x, y, L.quickSysVolSliderRc)) return HitId::QuickSysVolSlider;
         if (PtInDipRect(x, y, L.quickMicRc)) return HitId::QuickMicPill;
         if (PtInDipRect(x, y, L.quickGameAudioRc)) return HitId::QuickGameAudioPill;
         if (PtInDipRect(x, y, L.quickPreviewRc)) return HitId::QuickPreviewPill;
@@ -2829,6 +2927,8 @@ HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClip
             if (PtInDipRect(x, y, L.streamBitrateDropRc)) return HitId::StreamBitrateDrop;
             if (PtInDipRect(x, y, L.streamDynBrTogRc)) return HitId::StreamDynBitrateTog;
             if (PtInDipRect(x, y, L.streamDuckTogRc)) return HitId::StreamDuckingTog;
+            if (PtInDipRect(x, y, L.streamBrbBrowseRc)) return HitId::StreamBrbBrowseBtn;
+            if (PtInDipRect(x, y, L.streamBrbClearRc)) return HitId::StreamBrbClearBtn;
             if (PtInDipRect(x, y, L.streamOutModeRc[0])) return HitId::StreamOutModeRec;
             if (PtInDipRect(x, y, L.streamOutModeRc[1])) return HitId::StreamOutModeLive;
             if (PtInDipRect(x, y, L.streamOutModeRc[2])) return HitId::StreamOutModeBoth;
@@ -2836,6 +2936,7 @@ HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClip
             if (PtInDipRect(x, y, L.setHkRecRc)) return HitId::SetHkRecBtn;
             if (PtInDipRect(x, y, L.setHkPauseRc)) return HitId::SetHkPauseBtn;
             if (PtInDipRect(x, y, L.setHkMicRc)) return HitId::SetHkMicBtn;
+            if (PtInDipRect(x, y, L.setHkReplayRc)) return HitId::SetHkReplayBtn;
             if (PtInDipRect(x, y, L.setCursorTogRc)) return HitId::SetCursorToggle;
             if (PtInDipRect(x, y, L.setBeepTogRc)) return HitId::SetBeepToggle;
             if (PtInDipRect(x, y, L.setHideTogRc)) return HitId::SetHideToggle;
@@ -2844,6 +2945,8 @@ HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClip
             if (PtInDipRect(x, y, L.setPostPopupTogRc)) return HitId::SetPostPopupToggle;
             if (PtInDipRect(x, y, L.setPreviewTogRc)) return HitId::SetPreviewToggle;
             if (PtInDipRect(x, y, L.setWinterTogRc)) return HitId::SetWinterToggle;
+            if (PtInDipRect(x, y, L.setReplayTogRc)) return HitId::SetReplayToggle;
+            if (PtInDipRect(x, y, L.setReplayDurRc)) return HitId::SetReplayDurBtn;
             if (PtInDipRect(x, y, L.setCheckUpdRc)) return HitId::SetCheckUpdateBtn;
             if (PtInDipRect(x, y, L.setWhatsNewRc)) return HitId::SetWhatsNewBtn;
             if (PtInDipRect(x, y, L.setAboutRc)) return HitId::SetAboutBtn;
@@ -2879,6 +2982,16 @@ bool IsHitInteractive(const UiState& st, HitId id) noexcept {
             return !rec && !st.updateBusy.load(std::memory_order_acquire);
         case HitId::PauseBtn:
             return rec;
+        case HitId::SaveReplayBtn:
+            return rec && st.engine.IsReplayBufferActive();
+        case HitId::QuickSysVolSlider:
+            return st.settings.audioQualityPreset > 0;
+        case HitId::QuickMicVolSlider:
+            return st.settings.enableMic;
+        case HitId::SetReplayDurBtn:
+            return !rec && st.settings.replayBufferEnabled;
+        case HitId::StreamBrbClearBtn:
+            return !rec && !st.settings.brbImagePath.empty();
         case HitId::TargetDrop:
             return !rec && (st.settings.captureMode == 0 || st.settings.captureMode == 2);
         case HitId::RefreshTargetBtn:
@@ -2910,7 +3023,7 @@ std::vector<HitId> GetFocusableOrder(const UiState& st) {
             HitId::ModeGame, HitId::ModeScreen, HitId::ModeWindow, HitId::TargetDrop, HitId::RefreshTargetBtn,
             HitId::RecordBtn, HitId::PauseBtn,
             HitId::OutModeRecord, HitId::OutModeLive, HitId::OutModeLiveRec,
-                             HitId::QuickMicPill, HitId::QuickGameAudioPill, HitId::QuickPreviewPill, HitId::QuickQualityPill, HitId::QuickStreamTestBtn,
+                             HitId::SaveReplayBtn, HitId::QuickMicPill, HitId::QuickMicVolSlider, HitId::QuickGameAudioPill, HitId::QuickSysVolSlider, HitId::QuickPreviewPill, HitId::QuickQualityPill, HitId::QuickStreamTestBtn,
             HitId::RecentShowAllBtn, HitId::RecentCard0, HitId::RecentCard1, HitId::RecentCard2
         };
     } else if (st.activeTab == 1) {
@@ -2940,14 +3053,14 @@ std::vector<HitId> GetFocusableOrder(const UiState& st) {
             for (HitId id : {HitId::StreamServiceDrop, HitId::StreamUrlPasteBtn, HitId::StreamUrlResetBtn,
                              HitId::StreamKeyPasteBtn, HitId::StreamKeyRevealBtn, HitId::StreamKeyClearBtn,
                              HitId::StreamTestBtn, HitId::StreamOpenFbBtn, HitId::StreamResDrop, HitId::StreamBitrateDrop,
-                             HitId::StreamDynBitrateTog, HitId::StreamDuckingTog,
+                             HitId::StreamDynBitrateTog, HitId::StreamDuckingTog, HitId::StreamBrbBrowseBtn, HitId::StreamBrbClearBtn,
                              HitId::StreamOutModeRec, HitId::StreamOutModeLive, HitId::StreamOutModeBoth}) {
                 candidates.push_back(id);
             }
         } else {
-            for (HitId id : {HitId::SetHkRecBtn, HitId::SetHkPauseBtn, HitId::SetHkMicBtn,
+            for (HitId id : {HitId::SetHkRecBtn, HitId::SetHkPauseBtn, HitId::SetHkMicBtn, HitId::SetHkReplayBtn,
                              HitId::SetCursorToggle, HitId::SetBeepToggle, HitId::SetHideToggle,
-                             HitId::SetOverlayCornerBtn, HitId::SetOverlayToggle, HitId::SetPostPopupToggle, HitId::SetPreviewToggle, HitId::SetWinterToggle,
+                             HitId::SetOverlayCornerBtn, HitId::SetOverlayToggle, HitId::SetPostPopupToggle, HitId::SetPreviewToggle, HitId::SetWinterToggle, HitId::SetReplayDurBtn, HitId::SetReplayToggle,
                              HitId::SetCheckUpdateBtn, HitId::SetWhatsNewBtn, HitId::SetAboutBtn}) {
                 candidates.push_back(id);
             }
@@ -3184,6 +3297,17 @@ void PaintMainWindowD2d(UiState& st) {
                         TextStyle::Caption, activeAlt ? theme::kAccentAmberHi : theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
         }
 
+        if (rec && st.engine.IsReplayBufferActive()) {
+            const bool rpBusy = st.replaySave && st.replaySave->busy.load(std::memory_order_acquire);
+            const D2D1_RECT_F rRc = pressRc(L.saveReplayBtnRc, HitId::SaveReplayBtn);
+            R.DrawCard(rRc, 16.0f, btnFill(HitId::SaveReplayBtn, theme::kSurface, theme::kSurfaceHover),
+                       rpBusy ? theme::kAccentAmber : theme::kAccentGreen);
+            R.DrawIcon(VectorIcon::Film, D2D1::RectF(rRc.left + 9.0f, rRc.top + 8.0f, rRc.left + 22.0f, rRc.bottom - 8.0f),
+                       rpBusy ? theme::kAccentAmberHi : theme::kAccentGreen, 1.45f);
+            R.DrawLabel(rpBusy ? L"Saving" : L"Replay", D2D1::RectF(rRc.left + 22.0f, rRc.top, rRc.right - 6.0f, rRc.bottom),
+                        TextStyle::Caption, theme::kText, DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
+
         if (rec) {
             R.DrawLabel(st.timerText, L.heroTitleRc, TextStyle::Timer,
                         paused ? theme::kAccentAmberHi : theme::kText,
@@ -3297,23 +3421,55 @@ void PaintMainWindowD2d(UiState& st) {
                 R.DrawToggleSwitchAnimated(togRc, togAnim, isHov(id), disabled);
             };
 
-            // Row 1: Microphone
-            std::wstring micTitle = micLiveMuted ? L"Microphone: Muted" : (micOn ? L"Microphone: On" : L"Microphone: Off");
-            std::wstring micSub = micOn
-                                      ? SelectedAudioDeviceLabel(st.micDevices, st.settings.micAudioDeviceId, L"Default Microphone")
-                                      : L"Click to enable voice capture";
-            drawMixerToggleRow(L.quickMicRc, HitId::QuickMicPill,
-                               (micOn && !micLiveMuted) ? VectorIcon::Mic : VectorIcon::MicOff,
-                               micTitle, micSub, micOn && !micLiveMuted, rec && (!micOn || st.settings.pushToTalk),
-                               micLiveMuted ? theme::kAccentRedHi : theme::kAccentBlueHi,
-                               st.animTogQuickMic, (rec && micOn) ? st.micPeak : -1.0f);
+            auto drawMixerAudioSliderRow = [&](const D2D1_RECT_F& rawRc, const D2D1_RECT_F& sliderRc,
+                                               HitId rowId, HitId sliderId, VectorIcon ico,
+                                               const std::wstring& title, int volPct,
+                                               bool active, bool toggleDisabled, bool sliderDisabled,
+                                               const D2D1_COLOR_F& col, float togAnim, float peakLevel) {
+                const D2D1_RECT_F rc = toggleDisabled ? rawRc : pressRc(rawRc, rowId);
+                const float ht = toggleDisabled ? 0.0f : hovT(rowId);
+                R.DrawCard(rc, 9.0f, toggleDisabled ? theme::kDisabledBg : btnFill(rowId, theme::kSurface, theme::kSurfaceHover),
+                           (!toggleDisabled && active) ? theme::LerpColor(theme::kCardBorder, col, 0.25f + 0.50f * ht)
+                                                       : theme::LerpColor(theme::kCardBorder, theme::kSurfaceHover, ht));
+                const float topMidY = rc.top + 15.0f;
+                R.DrawIcon(ico, D2D1::RectF(rc.left + 12.0f, topMidY - 8.0f, rc.left + 28.0f, topMidY + 8.0f),
+                           toggleDisabled ? theme::kDisabledText : (active ? col : theme::kTextMuted), 1.5f);
 
-            // Row 2: Game Audio
-            drawMixerToggleRow(L.quickGameAudioRc, HitId::QuickGameAudioPill, VectorIcon::Volume,
-                               sysAudioOn ? L"Game Audio: On" : L"Game Audio: Off",
-                               sysAudioOn ? L"WASAPI desktop audio loopback" : L"Muted (video only)",
-                               sysAudioOn, rec, theme::kAccentAmber,
-                               st.animTogQuickSys, (rec && sysAudioOn) ? st.sysPeak : -1.0f);
+                const D2D1_RECT_F togRc{rc.right - 46.0f, topMidY - 9.0f, rc.right - 10.0f, topMidY + 9.0f};
+                const float titleRight = (peakLevel >= 0.0f) ? (togRc.left - 74.0f) : (togRc.left - 8.0f);
+                R.DrawLabel(title, D2D1::RectF(rc.left + 38.0f, rc.top + 5.0f, titleRight, rc.top + 24.0f),
+                            TextStyle::SmallBold, toggleDisabled ? theme::kDisabledText : theme::kText);
+                if (peakLevel >= 0.0f) {
+                    R.DrawMiniBarMeter(D2D1::RectF(togRc.left - 68.0f, topMidY - 3.0f, togRc.left - 8.0f, topMidY + 3.0f), peakLevel, col);
+                }
+                R.DrawToggleSwitchAnimated(togRc, togAnim, isHov(rowId), toggleDisabled);
+
+                const float normVol = std::clamp(static_cast<float>(volPct) / 150.0f, 0.0f, 1.0f);
+                R.DrawSlider(sliderRc, normVol, col, isHov(sliderId) || st.draggingSlider == sliderId, sliderDisabled);
+                wchar_t pctBuf[16]{};
+                std::swprintf(pctBuf, 16, L"%d%%", volPct);
+                R.DrawLabel(pctBuf, D2D1::RectF(sliderRc.right + 4.0f, sliderRc.top - 1.0f, rc.right - 10.0f, sliderRc.bottom + 1.0f),
+                            TextStyle::Caption, sliderDisabled ? theme::kDisabledText : theme::kTextSec, DWRITE_TEXT_ALIGNMENT_TRAILING);
+            };
+
+            // Row 1: Microphone + Inline Volume Slider
+            std::wstring micTitle = micLiveMuted ? L"Microphone: Muted" : (micOn ? L"Microphone: On" : L"Microphone: Off");
+            drawMixerAudioSliderRow(L.quickMicRc, L.quickMicVolSliderRc,
+                                    HitId::QuickMicPill, HitId::QuickMicVolSlider,
+                                    (micOn && !micLiveMuted) ? VectorIcon::Mic : VectorIcon::MicOff,
+                                    micTitle, st.settings.micVolumePct,
+                                    micOn && !micLiveMuted, rec && (!micOn || st.settings.pushToTalk), !micOn,
+                                    micLiveMuted ? theme::kAccentRedHi : theme::kAccentBlueHi,
+                                    st.animTogQuickMic, (rec && micOn) ? st.micPeak : -1.0f);
+
+            // Row 2: Game Audio + Inline Volume Slider
+            drawMixerAudioSliderRow(L.quickGameAudioRc, L.quickSysVolSliderRc,
+                                    HitId::QuickGameAudioPill, HitId::QuickSysVolSlider,
+                                    VectorIcon::Volume,
+                                    sysAudioOn ? L"Game Audio: On" : L"Game Audio: Off", st.settings.systemVolumePct,
+                                    sysAudioOn, rec, !sysAudioOn,
+                                    theme::kAccentAmber,
+                                    st.animTogQuickSys, (rec && sysAudioOn) ? st.sysPeak : -1.0f);
 
             // Row 3: Live Preview
             drawMixerToggleRow(L.quickPreviewRc, HitId::QuickPreviewPill, VectorIcon::Eye,
@@ -3720,6 +3876,20 @@ void PaintMainWindowD2d(UiState& st) {
             R.DrawLabel(L"Softly lowers game audio while you speak", D2D1::RectF(qL, L.streamDuckTogRc.top + 12.0f, L.streamDuckTogRc.left - 10.0f, L.streamDuckTogRc.top + 26.0f), TextStyle::Caption, theme::kTextMuted);
             R.DrawToggleSwitchAnimated(L.streamDuckTogRc, st.animTogDuck, isHov(HitId::StreamDuckingTog), rec);
 
+            R.DrawLabel(L"BRB Privacy Image (PNG / JPG)", D2D1::RectF(qL, L.streamBrbBoxRc.top - 16.0f, qR, L.streamBrbBoxRc.top - 1.0f), TextStyle::Caption, theme::kTextMuted);
+            R.DrawCard(L.streamBrbBoxRc, 7.0f, theme::kWell, theme::kCardBorder);
+            std::wstring brbLabel = L"Default Standby Screen";
+            if (!st.settings.brbImagePath.empty()) {
+                const size_t slash = st.settings.brbImagePath.find_last_of(L"\\/");
+                brbLabel = (slash != std::wstring::npos) ? st.settings.brbImagePath.substr(slash + 1) : st.settings.brbImagePath;
+            }
+            R.DrawLabel(brbLabel, D2D1::RectF(L.streamBrbBoxRc.left + 10.0f, L.streamBrbBoxRc.top, L.streamBrbBoxRc.right - 8.0f, L.streamBrbBoxRc.bottom),
+                        TextStyle::Caption, st.settings.brbImagePath.empty() ? theme::kTextMuted : theme::kText);
+            R.DrawButton(pressRc(L.streamBrbBrowseRc, HitId::StreamBrbBrowseBtn), 6.0f, L"Browse",
+                         btnFill(HitId::StreamBrbBrowseBtn, theme::kSurface, theme::kSurfaceHover), theme::kCardBorder, theme::kText, TextStyle::Caption, rec);
+            R.DrawButton(pressRc(L.streamBrbClearRc, HitId::StreamBrbClearBtn), 6.0f, L"Clear",
+                         btnFill(HitId::StreamBrbClearBtn, theme::kSurface, theme::kAccentRed), theme::kCardBorder, theme::kTextSec, TextStyle::Caption, rec || st.settings.brbImagePath.empty());
+
             R.DrawCard(L.streamSpecBoxRc, 8.0f, theme::kWell, theme::kCardBorder);
             R.DrawLabel(
                 L"FB Live: H.264 CBR \u2022 2s GOP \u2022 AAC 128k \u2022 RTMPS 443\n"
@@ -3743,6 +3913,10 @@ void PaintMainWindowD2d(UiState& st) {
             R.DrawLabel(st.settings.pushToTalk ? L"Push-to-Talk Hotkey" : L"Mic Mute Hotkey", D2D1::RectF(hL, L.setHkMicRc.top, L.setHkMicRc.left - 8.0f, L.setHkMicRc.bottom), TextStyle::Small, theme::kText);
             R.DrawButton(L.setHkMicRc, 7.0f, micK, (st.listeningHotkey == 3) ? theme::kAccentAmber : (isHov(HitId::SetHkMicBtn) ? theme::kSurfaceHover : theme::kSurface),
                          (st.listeningHotkey == 3) ? theme::kAccentAmber : theme::kCardBorder, (st.listeningHotkey == 3) ? theme::kDarkText : theme::kText, TextStyle::SmallBold, rec);
+            const std::wstring repK = (st.listeningHotkey == 4) ? L"Press key..." : FormatHotkey(st.settings.hotkeySaveReplayMod, st.settings.hotkeySaveReplay);
+            R.DrawLabel(L"Save Instant Replay", D2D1::RectF(hL, L.setHkReplayRc.top, L.setHkReplayRc.left - 8.0f, L.setHkReplayRc.bottom), TextStyle::Small, theme::kText);
+            R.DrawButton(L.setHkReplayRc, 7.0f, repK, (st.listeningHotkey == 4) ? theme::kAccentAmber : (isHov(HitId::SetHkReplayBtn) ? theme::kSurfaceHover : theme::kSurface),
+                         (st.listeningHotkey == 4) ? theme::kAccentAmber : theme::kCardBorder, (st.listeningHotkey == 4) ? theme::kDarkText : theme::kText, TextStyle::SmallBold, rec);
 
             R.DrawCard(L.setAboutCardRc, 12.0f, theme::kCard, theme::kCardBorder);
             const float aL = L.setAboutCardRc.left + 16.0f;
@@ -3779,6 +3953,12 @@ void PaintMainWindowD2d(UiState& st) {
             drawPrefRow(L.setPostPopupTogRc, HitId::SetPostPopupToggle, L"Review & Trim After Recording", L"Open Direct2D Trim Studio when you switch back after stopping", st.animTogPostPopup);
             drawPrefRow(L.setPreviewTogRc, HitId::SetPreviewToggle, L"Live Confidence Preview", L"15 FPS background preview on the Record screen (auto-pauses on record)", st.animTogPreview);
             drawPrefRow(L.setWinterTogRc, HitId::SetWinterToggle, L"Winter Snow Theme", L"Frosted winter atmosphere with smooth VSync falling snow across the UI", st.animTogWinter);
+            drawPrefRow(L.setReplayTogRc, HitId::SetReplayToggle, L"Instant Replay Buffer", L"Keep last N seconds in RAM to save highlights anytime", st.animTogReplay, L.setReplayDurRc.left - 8.0f);
+            wchar_t durBuf[16]{};
+            std::swprintf(durBuf, 16, L"%ds", st.settings.replayDurationSec);
+            R.DrawButton(L.setReplayDurRc, 6.0f, durBuf,
+                         isHov(HitId::SetReplayDurBtn) ? theme::kSurfaceHover : theme::kSurface,
+                         theme::kCardBorder, theme::kTextSec, TextStyle::Caption, rec || !st.settings.replayBufferEnabled);
         }
     }
 
@@ -3829,9 +4009,11 @@ RECT DipRectToScreenRect(HWND hwnd, const D2D1_RECT_F& r, UINT dpi) {
 }
 
 void UpdateSliderFromDipX(UiState& st, HitId sliderId, float dipX) {
-    const D2D1_RECT_F rc = (sliderId == HitId::QualSlider)   ? st.layout.qualSliderRc
-                         : (sliderId == HitId::SysVolSlider) ? st.layout.sysVolSliderRc
-                                                             : st.layout.micVolSliderRc;
+    const D2D1_RECT_F rc = (sliderId == HitId::QualSlider)        ? st.layout.qualSliderRc
+                         : (sliderId == HitId::SysVolSlider)      ? st.layout.sysVolSliderRc
+                         : (sliderId == HitId::QuickSysVolSlider) ? st.layout.quickSysVolSliderRc
+                         : (sliderId == HitId::QuickMicVolSlider) ? st.layout.quickMicVolSliderRc
+                                                                  : st.layout.micVolSliderRc;
     const float trackL = rc.left + 7.0f;
     const float trackR = std::max(trackL + 1.0f, rc.right - 7.0f);
     const float t = std::clamp((dipX - trackL) / (trackR - trackL), 0.0f, 1.0f);
@@ -3844,14 +4026,14 @@ void UpdateSliderFromDipX(UiState& st, HitId sliderId, float dipX) {
             st.settings.videoQualityPreset = 4;
             RequestRepaint(st);
         }
-    } else if (sliderId == HitId::SysVolSlider && st.settings.audioQualityPreset > 0) {
+    } else if ((sliderId == HitId::SysVolSlider || sliderId == HitId::QuickSysVolSlider) && st.settings.audioQualityPreset > 0) {
         const int pct = std::clamp(static_cast<int>(std::lround(t * 150.0f)), 0, 150);
         if (pct != st.settings.systemVolumePct) {
             st.settings.systemVolumePct = pct;
             st.engine.SetSystemVolume(static_cast<float>(pct) / 100.0f);
             RequestRepaint(st);
         }
-    } else if (sliderId == HitId::MicVolSlider && st.settings.enableMic) {
+    } else if ((sliderId == HitId::MicVolSlider || sliderId == HitId::QuickMicVolSlider) && st.settings.enableMic) {
         const int pct = std::clamp(static_cast<int>(std::lround(t * 150.0f)), 0, 150);
         if (pct != st.settings.micVolumePct) {
             st.settings.micVolumePct = pct;
@@ -4377,6 +4559,22 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             StartUiAnimation(st);
             SetUiStatus(st, st.settings.streamAudioDucking ? L"Stream Mic Ducking (-5 dB) enabled." : L"Stream Mic Ducking disabled.");
             return;
+        case HitId::StreamBrbBrowseBtn: {
+            if (rec) return;
+            std::wstring chosen;
+            if (ui::PickImageFileDialog(st.hwnd, chosen)) {
+                st.settings.brbImagePath = chosen;
+                SaveAppSettings(st.settings);
+                SetUiStatus(st, L"Custom BRB Privacy Image selected.");
+            }
+            return;
+        }
+        case HitId::StreamBrbClearBtn:
+            if (rec) return;
+            st.settings.brbImagePath.clear();
+            SaveAppSettings(st.settings);
+            SetUiStatus(st, L"BRB Privacy Image reset to default standby screen.");
+            return;
         case HitId::StreamOpenFbBtn:
             ShellExecuteW(nullptr, L"open", L"https://www.facebook.com/live/create", nullptr, nullptr, SW_SHOWNORMAL);
             return;
@@ -4385,6 +4583,9 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             return;
         case HitId::PauseBtn:
             HandlePauseToggle(st);
+            return;
+        case HitId::SaveReplayBtn:
+            HandleSaveReplay(st);
             return;
         case HitId::SetOpenDirBtn:
         case HitId::ClipsOpenDirBtn:
@@ -4474,6 +4675,23 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             SaveAppSettings(st.settings);
             SetUiStatus(st, L"Overlay corner set to " + std::wstring(OverlayCornerFullLabel(st.settings.overlayCorner)) + L".");
             return;
+        case HitId::SetReplayToggle:
+            if (rec) return;
+            st.settings.replayBufferEnabled = !st.settings.replayBufferEnabled;
+            SaveAppSettings(st.settings);
+            StartUiAnimation(st);
+            SetUiStatus(st, st.settings.replayBufferEnabled ? L"Instant Replay Buffer enabled." : L"Instant Replay Buffer disabled.");
+            return;
+        case HitId::SetReplayDurBtn: {
+            if (rec || !st.settings.replayBufferEnabled) return;
+            const int d = st.settings.replayDurationSec;
+            st.settings.replayDurationSec = (d < 30) ? 30 : (d < 60 ? 60 : (d < 90 ? 90 : 15));
+            SaveAppSettings(st.settings);
+            wchar_t dbuf[64]{};
+            std::swprintf(dbuf, 64, L"Instant Replay buffer length set to %d seconds.", st.settings.replayDurationSec);
+            SetUiStatus(st, dbuf);
+            return;
+        }
         case HitId::SetWinterToggle:
             st.settings.winterTheme = !st.settings.winterTheme;
             SaveAppSettings(st.settings);
@@ -4504,9 +4722,10 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             return;
         case HitId::SetHkRecBtn:
         case HitId::SetHkPauseBtn:
-        case HitId::SetHkMicBtn: {
+        case HitId::SetHkMicBtn:
+        case HitId::SetHkReplayBtn: {
             if (rec) return;
-            const int target = (id == HitId::SetHkRecBtn) ? 1 : (id == HitId::SetHkPauseBtn ? 2 : 3);
+            const int target = (id == HitId::SetHkRecBtn) ? 1 : (id == HitId::SetHkPauseBtn ? 2 : (id == HitId::SetHkMicBtn ? 3 : 4));
             st.listeningHotkey = (st.listeningHotkey == target) ? 0 : target;
             RegisterConfiguredHotkeys(st);
             SetUiStatus(st, st.listeningHotkey != 0
@@ -4840,7 +5059,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 st->pressedClipRow = cRow;
                 st->pressedClipAction = cAct;
                 if (h != HitId::None) StartUiAnimation(*st);
-                if ((h == HitId::QualSlider || h == HitId::SysVolSlider || h == HitId::MicVolSlider) &&
+                if ((h == HitId::QualSlider || h == HitId::SysVolSlider || h == HitId::MicVolSlider ||
+                     h == HitId::QuickSysVolSlider || h == HitId::QuickMicVolSlider) &&
                     IsHitInteractive(*st, h)) {
                     st->draggingSlider = h;
                     SetCapture(hwnd);
@@ -4960,7 +5180,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             }
             if (st->keyboardFocusVisible && st->focusedHit != HitId::None) {
                 if ((wParam == VK_LEFT || wParam == VK_RIGHT) &&
-                    (st->focusedHit == HitId::QualSlider || st->focusedHit == HitId::SysVolSlider || st->focusedHit == HitId::MicVolSlider)) {
+                    (st->focusedHit == HitId::QualSlider || (st->focusedHit == HitId::SysVolSlider || st->focusedHit == HitId::QuickSysVolSlider) || (st->focusedHit == HitId::MicVolSlider || st->focusedHit == HitId::QuickMicVolSlider))) {
                     StepFocusedSlider(*st, (wParam == VK_RIGHT) ? 5 : -5);
                     return 0;
                 }
@@ -4998,6 +5218,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             if (hkId == kHotkeyIdRecord) ToggleRecording(*st);
             else if (hkId == kHotkeyIdPause) HandlePauseToggle(*st);
             else if (hkId == kHotkeyIdMicMute) HandleMicMuteToggle(*st);
+            else if (hkId == kHotkeyIdSaveReplay) HandleSaveReplay(*st);
             return 0;
         }
         case kWmUpdateStatus: {
@@ -5191,6 +5412,25 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 }
             }
             return 0;
+        case kWmReplaySaved:
+            if (st && st->replaySave) {
+                bool ok = false;
+                std::wstring savedPath;
+                { std::lock_guard<std::mutex> lk(st->replaySave->mutex); ok = st->replaySave->ok; savedPath = st->replaySave->path; }
+                if (ok && !savedPath.empty()) {
+                    ui::PlayUiSoundCue(st->settings.audioCue, ui::UiSoundCue::TrimSaved, false);
+                    st->lastSavedPath = savedPath;
+                    RefreshClipsList(*st);
+                    UpdateStorageFreeText(*st);
+                    const size_t sl = savedPath.find_last_of(L"\\/");
+                    const std::wstring fn = (sl != std::wstring::npos) ? savedPath.substr(sl + 1) : savedPath;
+                    SetUiStatus(*st, L"Instant Replay saved: " + fn);
+                } else {
+                    SetUiStatus(*st, L"Instant Replay buffer needs at least 1 keyframe (wait 2s).");
+                }
+                RequestRepaint(*st);
+            }
+            return 0;
         case kWmStreamTestDone:
             if (st && st->streamTest) {
                 std::wstring testMsg;
@@ -5258,6 +5498,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             if (st) {
                 st->shuttingDown.store(true, std::memory_order_release);
                 if (st->streamTest) st->streamTest->alive.store(false, std::memory_order_release);
+                if (st->replaySave) st->replaySave->alive.store(false, std::memory_order_release);
                 StopLivePreview(*st);
                 StopClipThumbWorker(*st);
                 if (st->engine.IsRecording()) st->engine.Stop();
@@ -5281,6 +5522,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 UnregisterHotKey(hwnd, kHotkeyIdRecord);
                 UnregisterHotKey(hwnd, kHotkeyIdPause);
                 UnregisterHotKey(hwnd, kHotkeyIdMicMute);
+                UnregisterHotKey(hwnd, kHotkeyIdSaveReplay);
                 UnhookFallbackHotkeys(*st);
                 RemoveTrayIcon(*st);
                 st->engine.Stop();
@@ -5379,9 +5621,12 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow, bool startMinimized) {
                 } else if (state.listeningHotkey == 2) {
                     state.settings.hotkeyPause = vk;
                     state.settings.hotkeyPauseMod = mod;
-                } else {
+                } else if (state.listeningHotkey == 3) {
                     state.settings.hotkeyMicMute = vk;
                     state.settings.hotkeyMicMuteMod = mod;
+                } else {
+                    state.settings.hotkeySaveReplay = vk;
+                    state.settings.hotkeySaveReplayMod = mod;
                 }
                 state.listeningHotkey = 0;
                 SaveAppSettings(state.settings);
@@ -5441,6 +5686,7 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow, bool startMinimized) {
     state.shuttingDown.store(true, std::memory_order_release);
     StopClipThumbWorker(state);
     state.trimStudio.Shutdown();
+    if (state.replaySaveThread.joinable()) state.replaySaveThread.join();
     JoinUpdateThread(state);
     return static_cast<int>(msg.wParam);
 }
