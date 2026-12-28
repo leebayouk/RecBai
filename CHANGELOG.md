@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.9.0
+- **Two-Column Studio Dashboard UI (`src/app/win32_ui.cpp`, `src/ui/d2d_renderer.h/.cpp`):**
+  - Replaced the 3-pill navigation row with a clean left-aligned underline tab bar (`Record`, `Library`, `Settings`).
+  - Organized the Record screen into two balanced cards: **Studio Control** on the left (Capture Source, detected target + refresh, animated `REC` / `LIVE` / `LIVE+REC` hero button, and Output Mode switcher) and **Quick Audio & Stream Mixer** on the right (Microphone, Game Audio, Live Preview, and Stream Destination / Recording Quality rows with animated toggle switches, live peak meters, inline `Test` server button, and bottom status bar).
+  - When Live Preview is toggled ON, the Right card displays the 16:9 confidence preview above a compact 2x2 quick-toggle grid while keeping Studio Control anchored on the left.
+
 ## v2.8.2
 - **Fixed Missing Audio in Local Recorded Clips (`src/app/recorder_engine.cpp`):**
   - Restored the missing `else` branch in both the WASAPI system loopback and microphone callbacks so `RecordLocal` mode pushes mixed audio to `writer.PushAudio(...)` as intended.

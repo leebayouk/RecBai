@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.8.2"
+#define RECBAI_VERSION "2.9.0"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.8.2 (Latest)\n"
+    L"v2.9.0 (Latest)\n"
+    L"\u2022 Two-Column Studio Dashboard Redesign: replaced the crowded top pill bars with a clean left-aligned underline navigation bar (Record | Library | Settings) and a balanced two-column dashboard — Left Studio Control card (Capture Source switcher, target row, animated REC/LIVE/LIVE+REC hero button, and Output Mode switcher) paired with a Right Quick Audio & Stream Mixer card (Microphone, Game Audio, Live Preview, and Stream Destination/Quality rows with animated toggle switches, live peak meters, inline Test button, and integrated Live Preview mode).\n\n"
+    L"v2.8.2\n"
     L"\u2022 Critical Active Game & Local Audio Fixes: restored the missing local-recording audio branch in RecorderEngine so system game audio and microphone always record into MP4/MKV clips (and wired BRB mute + stream mic ducking cleanly); upgraded Active Game capture to lock onto the detected game window with live GPU window cropping over DXGI on Windows 10 (no whole-screen capture and zero yellow border) and borderless WGC isolation on Windows 11, while excluding the RecBai window during Active Game recording.\n\n"
     L"v2.8.1\n"
     L"\u2022 Deep Stability & Compiler Audit Release: fixed NVENC SDK 13 enableFillerDataInsertion field placement and preserved exact session params in nvEncReconfigureEncoder for dynamic bitrate; prevented AMD AMF ForceNextKeyframe from polluting the surface pool; enabled Media Foundation ForceNextKeyframe on synchronous MFTs; fixed zero-copy ContainsIdrNal(pkt.Payload()) detection and ReplayBuffer shared-buffer accounting; drained stale SPSC queue packets before Auto-Reconnect restarts; fixed Live+Rec max-reconnect exit and BRB disconnect/telemetry tracking; eliminated detached Test Server thread shutdown race via shared lifetime state; widened StatusOverlay for RECONN/BRB/LIVE badges; and added live ABR bitrate readout.\n\n"

@@ -177,7 +177,8 @@ public:
                               float recT,
                               float pulsePhase,
                               float ripplePhase,
-                              bool liveMode = false);
+                              bool liveMode = false,
+                              const wchar_t* customIdleLabel = nullptr);
     void DrawMiniBarMeter(const D2D1_RECT_F& rc, float level, const D2D1_COLOR_F& color);
     void DrawWinterSnowOverlay(float timeSec);
 

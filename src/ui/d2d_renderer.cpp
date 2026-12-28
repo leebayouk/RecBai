@@ -1176,7 +1176,8 @@ void D2dRenderer::DrawHeroRecordButton(D2D1_POINT_2F center,
                                        float recT,
                                        float pulsePhase,
                                        float ripplePhase,
-                                       bool liveMode) {
+                                       bool liveMode,
+                                       const wchar_t* customIdleLabel) {
     if (!d2dCtx_ || !brush_) return;
 
     const float h = std::clamp(hoverT, 0.0f, 1.0f);
@@ -1261,7 +1262,9 @@ void D2dRenderer::DrawHeroRecordButton(D2D1_POINT_2F center,
 
     if (!compact) {
         const D2D1_RECT_F lblRc{center.x - r + 6.0f, center.y + 3.0f, center.x + r - 6.0f, center.y + 25.0f};
-        DrawLabel(recording ? (liveMode ? L"END" : L"STOP") : (liveMode ? L"LIVE" : L"REC"), lblRc, TextStyle::BodyBold,
+        const wchar_t* btnLbl = recording ? (liveMode ? L"END" : L"STOP")
+                                          : (customIdleLabel ? customIdleLabel : (liveMode ? L"LIVE" : L"REC"));
+        DrawLabel(btnLbl, lblRc, (customIdleLabel && !recording) ? TextStyle::SmallBold : TextStyle::BodyBold,
                   (recording && paused) ? theme::kDarkText : theme::kText,
                   DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false);
     }
