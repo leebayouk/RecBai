@@ -151,7 +151,7 @@ struct UiLayout {
     D2D1_RECT_F footerRc{}, statusTextRc{}, footerRightRc{};
 
     // Record Tab (Concept 1: Minimalist Single-Action Studio)
-    D2D1_RECT_F heroCardRc{}, previewStageRc{}, modeGroupRc{}, modeGameRc{}, modeScreenRc{}, modeWindowRc{};
+    D2D1_RECT_F heroCardRc{}, mixerCardRc{}, previewStageRc{}, modeGroupRc{}, modeGameRc{}, modeScreenRc{}, modeWindowRc{};
     D2D1_RECT_F targetDropRc{}, refreshTargetRc{};
     D2D1_POINT_2F recCenter{};
     float recRadius = 46.0f;
