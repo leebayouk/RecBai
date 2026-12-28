@@ -89,6 +89,8 @@ bool GameCaptureSource::Initialize(D3DContext& gpu,
     captureCursor_ = captureCursor;
     targetFps_ = targetFps;
     currentHwnd_ = nullptr;
+    trackedHwnd_ = nullptr;
+    activeMonitorRect_ = RECT{0, 0, 0, 0};
     failedWgcHwnd_ = nullptr;
     failedWgcUntilUs_ = 0;
     usingDxgi_ = false;
@@ -127,6 +129,16 @@ bool GameCaptureSource::SwitchToDxgi(uint32_t outputIndex) {
     usingDxgi_ = true;
     activeDxgiOutput_ = outputIndex;
     currentHwnd_ = nullptr;
+    activeMonitorRect_ = RECT{0, 0, static_cast<LONG>(active_->Width()), static_cast<LONG>(active_->Height())};
+    if (gpu_ && gpu_->Adapter()) {
+        Microsoft::WRL::ComPtr<IDXGIOutput> out;
+        if (SUCCEEDED(gpu_->Adapter()->EnumOutputs(outputIndex, &out)) && out) {
+            DXGI_OUTPUT_DESC desc{};
+            if (SUCCEEDED(out->GetDesc(&desc))) {
+                activeMonitorRect_ = desc.DesktopCoordinates;
+            }
+        }
+    }
     return true;
 }
 
@@ -143,44 +155,47 @@ bool GameCaptureSource::SwitchToWgc(HWND hwnd) {
 
 void GameCaptureSource::CheckActiveTarget() {
     const int64_t now = NowMicroseconds();
-    HWND fg = GetForegroundWindow();
     HWND target = nullptr;
 
-    if (IsUsableForegroundWindow(fg)) {
-        target = fg;
+    // Always prefer an explicitly detected running game window (even if the user clicked RecBai
+    // or another desktop app); fall back to the active foreground window if no known game is running.
+    WindowInfo bestGame{};
+    if (FindBestGameWindow(bestGame) && bestGame.hwnd && IsWindow(bestGame.hwnd)) {
+        target = bestGame.hwnd;
     } else {
-        // When RecBai or Desktop is foreground (e.g., right after clicking Start Recording),
-        // locate the best running game window (including Valorant behind RecBai or Alt-Tabbed).
-        WindowInfo bestGame{};
-        if (FindBestGameWindow(bestGame)) {
-            target = bestGame.hwnd;
+        HWND fg = GetForegroundWindow();
+        if (IsUsableForegroundWindow(fg)) {
+            target = fg;
         }
     }
 
+    trackedHwnd_ = target;
     const uint32_t targetOutput = target ? ResolveOutputIndexForWindow(target) : monitorIndex_;
 
-    // Prefer DXGI Desktop Duplication for Active Game recording so Windows NEVER draws a yellow
-    // WGC capture border around the game, while keeping zero-copy lowest latency and full
-    // exclusive/borderless/anti-cheat compatibility. Fall back to WGC only if DXGI fails.
-    if (SwitchToDxgi(targetOutput)) {
-        return;
-    }
-
-    if (target && !IsExclusiveFullscreenActive() && !IsIconic(target)) {
+    // On Windows 11 (where WGC supports borderless capture), isolate non-exclusive-fullscreen
+    // games directly via WGC so overlapping windows/taskbar never appear and there is no yellow border.
+    if (target && !IsExclusiveFullscreenActive() && !IsIconic(target) && WgcCapture::SupportsBorderless()) {
         if (target != failedWgcHwnd_ || now >= failedWgcUntilUs_) {
             if (usingDxgi_ || target != currentHwnd_) {
-                if (!SwitchToWgc(target)) {
-                    LogLine("WARN", "GameCapture: DXGI and WGC both failed for HWND 0x%p.",
-                            static_cast<void*>(target));
-                    failedWgcHwnd_ = target;
-                    failedWgcUntilUs_ = now + 3'000'000LL;
-                } else {
+                if (SwitchToWgc(target)) {
                     failedWgcHwnd_ = nullptr;
                     failedWgcUntilUs_ = 0;
+                    return;
                 }
+                LogLine("WARN", "GameCapture: WGC failed for HWND 0x%p; falling back to DXGI with GPU window crop.",
+                        static_cast<void*>(target));
+                failedWgcHwnd_ = target;
+                failedWgcUntilUs_ = now + 3'000'000LL;
+            } else {
+                return;  // Already capturing this exact game via WGC
             }
         }
     }
+
+    // On Windows 10 (no borderless WGC API), exclusive fullscreen, or anti-cheat fallback:
+    // Use zero-copy DXGI Desktop Duplication (zero yellow border) paired with live GPU window cropping
+    // to trackedHwnd_ in RecorderEngine so windowed games never capture the whole desktop/taskbar.
+    (void)SwitchToDxgi(targetOutput);
 }
 
 CaptureResult GameCaptureSource::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFrame) {

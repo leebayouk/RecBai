@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.8.1"
+#define RECBAI_VERSION "2.8.2"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.8.1 (Latest)\n"
+    L"v2.8.2 (Latest)\n"
+    L"\u2022 Critical Active Game & Local Audio Fixes: restored the missing local-recording audio branch in RecorderEngine so system game audio and microphone always record into MP4/MKV clips (and wired BRB mute + stream mic ducking cleanly); upgraded Active Game capture to lock onto the detected game window with live GPU window cropping over DXGI on Windows 10 (no whole-screen capture and zero yellow border) and borderless WGC isolation on Windows 11, while excluding the RecBai window during Active Game recording.\n\n"
+    L"v2.8.1\n"
     L"\u2022 Deep Stability & Compiler Audit Release: fixed NVENC SDK 13 enableFillerDataInsertion field placement and preserved exact session params in nvEncReconfigureEncoder for dynamic bitrate; prevented AMD AMF ForceNextKeyframe from polluting the surface pool; enabled Media Foundation ForceNextKeyframe on synchronous MFTs; fixed zero-copy ContainsIdrNal(pkt.Payload()) detection and ReplayBuffer shared-buffer accounting; drained stale SPSC queue packets before Auto-Reconnect restarts; fixed Live+Rec max-reconnect exit and BRB disconnect/telemetry tracking; eliminated detached Test Server thread shutdown race via shared lifetime state; widened StatusOverlay for RECONN/BRB/LIVE badges; and added live ABR bitrate readout.\n\n"
     L"v2.8.0\n"
     L"\u2022 Pro Live Streaming Engine: added Auto-Reconnect with exponential backoff (3s/6s/12s) so brief drops never kill your broadcast; OBS-style Dynamic Bitrate Adaptation (Auto-ABR) across AMD AMF, NVIDIA NVENC, and Media Foundation; smart congestion queue flushing to prevent viewer delay buildup; Pre-Stream Test Server button with live latency readout; dedicated Stream Resolution selector including the 936p (1664x936) sweet spot; BRB / Privacy Screen toggle & hotkey (GPU standby frame + auto mic mute while keeping stream alive); gentle -5 dB Stream Mic Ducking; color-coded Stream Health dot in overlay & status pill; and zero-copy shared packet/audio buffers in Live + Rec mode.\n\n"

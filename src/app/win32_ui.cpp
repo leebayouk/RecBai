@@ -1513,9 +1513,10 @@ void UpdateMainWindowCaptureExclusion(UiState& st) noexcept {
     // Keep the main RecBai window screenshotable (WDA_NONE) by default.
     // Only exclude RecBai temporarily if Active Game Live Preview had to fall back to DXGI monitor capture
     // (e.g., anti-cheat games that block WGC), so RecBai never creates a hall-of-mirrors inside the game preview.
-    const bool exclude = (!st.engine.IsRecording() && st.settings.livePreview &&
-                          st.settings.captureMode == 1 && st.previewUsingDxgiFallback);
-    ui::SetWindowCaptureExcluded(st.hwnd, exclude);
+    const bool excludeForPreview = (!st.engine.IsRecording() && st.settings.livePreview &&
+                                    st.settings.captureMode == 1 && st.previewUsingDxgiFallback);
+    const bool excludeForActiveGameRec = (st.engine.IsRecording() && st.settings.captureMode == 1);
+    ui::SetWindowCaptureExcluded(st.hwnd, excludeForPreview || excludeForActiveGameRec);
 }
 
 void StopLivePreview(UiState& st) {
@@ -1914,6 +1915,7 @@ void FinalizeStoppedSession(UiState& st, const RecorderStats& stats, bool always
     KillTimer(st.hwnd, kStatsTimerId);
     st.statusOverlay.Hide();
     st.wasRecording = false;
+    UpdateMainWindowCaptureExclusion(st);
     const bool savedLocalFile = !st.activeRecordingPath.empty() && stats.bytesWritten > 0;
     if (!st.activeRecordingPath.empty()) {
         if (stats.bytesWritten > 0) st.lastSavedPath = st.activeRecordingPath;

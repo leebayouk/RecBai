@@ -28,6 +28,10 @@ public:
     uint32_t Height() const noexcept override;
     const char* Name() const noexcept override;
 
+    HWND TrackedWindow() const noexcept { return trackedHwnd_; }
+    bool UsingDxgi() const noexcept { return usingDxgi_; }
+    RECT ActiveMonitorRect() const noexcept { return activeMonitorRect_; }
+
 private:
     void CheckActiveTarget();
     bool SwitchToDxgi(uint32_t outputIndex);
@@ -41,6 +45,8 @@ private:
     uint32_t targetFps_ = 0;
 
     HWND currentHwnd_ = nullptr;
+    HWND trackedHwnd_ = nullptr;
+    RECT activeMonitorRect_{0, 0, 0, 0};
     HWND failedWgcHwnd_ = nullptr;
     int64_t failedWgcUntilUs_ = 0;
     bool usingDxgi_ = false;

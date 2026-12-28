@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.8.2
+- **Fixed Missing Audio in Local Recorded Clips (`src/app/recorder_engine.cpp`):**
+  - Restored the missing `else` branch in both the WASAPI system loopback and microphone callbacks so `RecordLocal` mode pushes mixed audio to `writer.PushAudio(...)` as intended.
+  - Fixed Live-only buffer pool recycling and wired BRB audio muting + stream mic ducking into `mixer.MixIntoSystem`.
+- **Fixed Active Game Capturing Whole Screen (`src/capture/game_watcher.h/.cpp`, `src/app/recorder_engine.cpp`, `src/app/win32_ui.cpp`):**
+  - Updated `GameCaptureSource` to prioritize the detected game window (`FindBestGameWindow`), expose `TrackedWindow()` and `ActiveMonitorRect()`, use borderless WGC isolation on Windows 11, and pair zero-border DXGI capture on Windows 10 with live GPU window cropping in `RecorderEngine` so windowed games never capture the whole screen or taskbar.
+  - Automatically excluded the RecBai window from capture (`WDA_EXCLUDEFROMCAPTURE`) only while recording in Active Game mode, restoring screenshotability (`WDA_NONE`) immediately on Stop.
+
 ## v2.8.1
 - **NVENC, AMF & Media Foundation Encoder Fixes (`src/encode/nvenc_encoder.h/.cpp`, `src/encode/amf_encoder.cpp`, `src/encode/mf_hw_encoder.cpp`):**
   - Fixed MSVC compile error in `NvencEncoder` by moving `enableFillerDataInsertion` from `NV_ENC_RC_PARAMS` to `NV_ENC_CONFIG_H264`/`NV_ENC_CONFIG_HEVC`, and persisted exact session `initParams`/`encCfg` so `nvEncReconfigureEncoder` preserves async mode, VUI, and SPS/PPS settings.

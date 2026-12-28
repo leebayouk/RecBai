@@ -255,6 +255,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     (void)gpu.SetGpuThreadPriority(1);
 
     std::unique_ptr<ICaptureSource> capture;
+    GameCaptureSource* gameCapturePtr = nullptr;
     bool windowMonitorFallback = false;
     HWND fallbackWindowHwnd = nullptr;
     RECT fallbackMonitorRect{0, 0, 0, 0};
@@ -379,12 +380,20 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             finishWithError(L"Error: Game Capture initialization failed.");
             return;
         }
+        gameCapturePtr = game.get();
         capture = std::move(game);
     }
 
     // Scale proportionally inside target bounds without upscaling or distorting non-16:9 windows/ultrawides.
     uint32_t srcW = std::max(2u, capture->Width());
     uint32_t srcH = std::max(2u, capture->Height());
+    if (gameCapturePtr && gameCapturePtr->UsingDxgi() && gameCapturePtr->TrackedWindow()) {
+        uint32_t cx = 0, cy = 0, cw = 0, ch = 0;
+        if (computeWindowCropOnMonitor(gameCapturePtr->TrackedWindow(), gameCapturePtr->ActiveMonitorRect(), srcW, srcH, cx, cy, cw, ch)) {
+            srcW = cw;
+            srcH = ch;
+        }
+    }
     if (windowMonitorFallback && fallbackWindowHwnd) {
         uint32_t cx = 0, cy = 0, cw = 0, ch = 0;
         if (computeWindowCropOnMonitor(fallbackWindowHwnd, fallbackMonitorRect, srcW, srcH, cx, cy, cw, ch)) {
@@ -482,10 +491,12 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                 AudioMixer::ApplyGainInPlace(gameCopy.samples, sg);
                 (void)writer.PushGameAudio(std::move(gameCopy));
             }
-            const float mixMicGain = (micActive && !micMuted_.load(std::memory_order_acquire))
+            const bool brbNow = brbActive_.load(std::memory_order_acquire);
+            const float mixSysGain = brbNow ? 0.0f : sg;
+            const float mixMicGain = (micActive && !micMuted_.load(std::memory_order_acquire) && !brbNow)
                                          ? micGain_.load(std::memory_order_relaxed)
                                          : 0.0f;
-            mixer.MixIntoSystem(chunk.samples, sg, mixMicGain);
+            mixer.MixIntoSystem(chunk.samples, mixSysGain, mixMicGain, wantStream && config.streamAudioDucking);
             if (wantStream && wantLocalFile) {
                 auto sharedAudio = std::make_shared<const std::vector<float>>(std::move(chunk.samples));
                 chunk.sharedSamples = sharedAudio;
@@ -501,10 +512,12 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                 if (streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) {
                     if (!streamWriter.PushAudio(std::move(chunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
                 }
+            } else {
                 if (!writer.PushAudio(std::move(chunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
             }
         }, config.sysAudioDeviceId, [&](std::vector<float>& buf) {
-            writer.AcquireAudioBuffer(buf);
+            if (wantLocalFile) writer.AcquireAudioBuffer(buf);
+            else streamWriter.AcquireAudioBuffer(buf);
         });
         if (sysRunning) {
             activeAudioFmt = sysAudio.Format();
@@ -556,13 +569,18 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                     if (streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) {
                         if (!streamWriter.PushAudio(std::move(chunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
                     }
+                } else {
                     if (!writer.PushAudio(std::move(chunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
                 }
             }
         }, config.micAudioDeviceId, (!sysRunning || wantSepTracks)
             ? WasapiCapture::BufferAcquireCallback([&](std::vector<float>& buf) {
-                  if (!sysRunning) writer.AcquireAudioBuffer(buf);
-                  else writer.AcquireMicAudioBuffer(buf);
+                  if (!sysRunning) {
+                      if (wantLocalFile) writer.AcquireAudioBuffer(buf);
+                      else streamWriter.AcquireAudioBuffer(buf);
+                  } else if (wantLocalFile) {
+                      writer.AcquireMicAudioBuffer(buf);
+                  }
               })
             : nullptr);
         if (micOk) {
@@ -861,6 +879,14 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         if (windowMonitorFallback && fallbackWindowHwnd) {
             uint32_t cx = 0, cy = 0, cw = 0, ch = 0;
             if (computeWindowCropOnMonitor(fallbackWindowHwnd, fallbackMonitorRect, frame.width, frame.height, cx, cy, cw, ch)) {
+                cropX = cx;
+                cropY = cy;
+                cropW = cw;
+                cropH = ch;
+            }
+        } else if (gameCapturePtr && gameCapturePtr->UsingDxgi() && gameCapturePtr->TrackedWindow()) {
+            uint32_t cx = 0, cy = 0, cw = 0, ch = 0;
+            if (computeWindowCropOnMonitor(gameCapturePtr->TrackedWindow(), gameCapturePtr->ActiveMonitorRect(), frame.width, frame.height, cx, cy, cw, ch)) {
                 cropX = cx;
                 cropY = cy;
                 cropW = cw;
