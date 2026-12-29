@@ -736,9 +736,9 @@ int main() {
         RECBAI_CHECK(fr::RecommendBestEncoder(nv, true, 6000).backend == fr::EncoderBackend::GpuHardware);
         RECBAI_CHECK(fr::RecommendBestEncoder(nv, false, 15000).backend == fr::EncoderBackend::GpuHardware);
 
-        // AMD RX 580 (Polaris) + 12-thread CPU (e.g. Ryzen 5 3600) -> CPU x264 for Live <=7000 Kbps, GPU AMF for Local
+        // AMD RX 580 (Polaris) + 12-thread CPU -> GPU AMF for both Live & Local (0% CPU load, prevents game freezes)
         fr::HardwareProfile polaris12{fr::GpuVendor::Amd, L"Radeon RX 580 Series", 12, true, true};
-        RECBAI_CHECK(fr::RecommendBestEncoder(polaris12, true, 6000).backend == fr::EncoderBackend::CpuSoftware);
+        RECBAI_CHECK(fr::RecommendBestEncoder(polaris12, true, 6000).backend == fr::EncoderBackend::GpuHardware);
         RECBAI_CHECK(fr::RecommendBestEncoder(polaris12, false, 15000).backend == fr::EncoderBackend::GpuHardware);
 
         // AMD RX 580 + 4-thread CPU -> GPU AMF (don't overload weak 4T CPU)

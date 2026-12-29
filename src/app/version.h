@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.14.4"
+#define RECBAI_VERSION "2.14.5"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.14.4 (Latest)\n"
+    L"v2.14.5 (Latest)\n"
+    L"\u2022 Auto-Encoder GPU Priority & CPU x264 Thread-Cap Fix: updated HardwareAdvisor Auto mode to always prefer dedicated GPU hardware encoding (AMD AMF ~0.25 ms/frame, 0% CPU load) instead of silently switching Polaris GPUs to CPU x264 at <=7,000 Kbps; capped manual CPU x264 worker threads to half of logical CPU cores (max 6) and lowered CPU-encode thread priority from HIGHEST to ABOVE_NORMAL so CPU encoding never freezes games; and removed pinned rc_min_rate in CpuSoftwareEncoder so dynamic ABR step-downs apply cleanly.\n\n"
+    L"v2.14.4\n"
     L"\u2022 720p/936p Gameplay Freeze Fix (Zero 3D Shader Contention): bypassed the heavy 16-tap 3D pixel-shader downscaler in ColorConverter so ID3D11VideoProcessor handles 1080p->720p/936p scaling and BGRA->NV12 conversion in a single fixed-function pass with 0% 3D shader engine contention; extended AmfEncoder's 60fps live low-latency guard (VBAQ off + SPEED preset on Auto) from 1080p-only to all 60fps live resolutions including 720p60 and 936p60 so Polaris compute passes never freeze gameplay; and lowered D3D11 GPU thread priority from +5 to +1 so RecBai never preempts the foreground game's 3D rendering.\n\n"
     L"v2.14.3\n"
     L"\u2022 Zero-Stutter v2.14.0 Smoothness + Crisp Sharpness Fix: fixed the missing ctx_->Flush() after CopyResource() in CpuSoftwareEncoder's 2-slot async staging ring (which previously left GPU->CPU DMA unflushed until Map() stalled); restored zero-burst 1-in/1-out live x264 pacing (tune=zerolatency, 0 B-frames, 10 worker threads on 12T CPUs) while adding lightweight zero-stutter perceptual sharpness (aq-mode=2, psy-rd=1.0,0.15, deblock=-1,-1); and restored RX 580 Polaris 1080p60 live AMF to Low-Latency Speed + 1-ref with VBAQ disabled so GPU 3D gameplay never stalls.\n\n"

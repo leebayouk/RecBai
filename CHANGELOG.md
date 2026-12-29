@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.14.5
+- **Auto-Encoder GPU Priority & CPU x264 Freeze Fix (`src/encode/hardware_advisor.h`, `src/encode/cpu_encoder.cpp`, `src/app/recorder_engine.cpp`, `tests/recbai_tests.cpp`):**
+  - Updated `HardwareAdvisor` so `Auto` always prefers dedicated AMD AMF GPU hardware (~0.25 ms/frame, 0% CPU load) instead of silently switching Polaris GPUs to CPU x264 at `<= 7,000 Kbps` (which caused 10-thread CPU contention during gameplay).
+  - Capped manual `CpuSoftwareEncoder` worker threads to `hwThreads / 2` (2 to 6 threads) and kept `RecorderEngine` at `THREAD_PRIORITY_ABOVE_NORMAL` when CPU-encoding so foreground games never freeze.
+  - Removed pinned `rc_min_rate` in `CpuSoftwareEncoder` so live ABR bitrate reductions take effect cleanly.
+
 ## v2.14.4
 - **720p / 936p Gameplay Freeze Fix (`src/gpu/color_convert.cpp`, `src/encode/amf_encoder.cpp`, `src/app/recorder_engine.cpp`):**
   - Bypassed the 16-tap 3D pixel-shader downscaler in `ColorConverter::Convert()` and switched `EnsureProcessor()` to `D3D11_VIDEO_USAGE_PLAYBACK_NORMAL`, letting `ID3D11VideoProcessor::VideoProcessorBlt` handle single-pass hardware scaling + BT.709 BGRA->NV12 conversion with 0% 3D shader contention.

@@ -92,8 +92,8 @@ bool CpuSoftwareEncoder::Initialize(ID3D11Device* device, const EncodeConfig& co
     const uint32_t fps = std::max(1u, config_.fpsNum);
     const uint32_t gop = std::max(30u, fps * std::max(1u, config_.gopSeconds));
     const uint32_t hwThreads = std::max(2u, std::thread::hardware_concurrency());
-    // Reserve 2 logical threads for the game & audio threads (matches v2.14.0 smooth pacing).
-    const int encThreads = static_cast<int>(std::clamp(hwThreads > 4 ? (hwThreads - 2) : 2u, 2u, 10u));
+    // Cap x264 to half of logical CPU threads (e.g. 6 on a 12-thread CPU) so foreground games never freeze.
+    const int encThreads = static_cast<int>(std::clamp(hwThreads / 2u, 2u, 6u));
 
     avCtx_->width = static_cast<int>(config_.width);
     avCtx_->height = static_cast<int>(config_.height);
@@ -113,7 +113,6 @@ bool CpuSoftwareEncoder::Initialize(ID3D11Device* device, const EncodeConfig& co
     if (config_.rateControl == RateControlMode::CBR) {
         avCtx_->bit_rate = targetBps;
         avCtx_->rc_max_rate = targetBps;
-        avCtx_->rc_min_rate = targetBps;
         avCtx_->rc_buffer_size = static_cast<int>((targetBps * 3) / 2);
     } else {
         avCtx_->bit_rate = targetBps;
@@ -346,7 +345,6 @@ bool CpuSoftwareEncoder::UpdateBitrate(uint32_t bitrateKbps) {
     const int64_t targetBps = static_cast<int64_t>(std::clamp(bitrateKbps, 1000u, 50000u)) * 1000LL;
     avCtx_->bit_rate = targetBps;
     avCtx_->rc_max_rate = targetBps;
-    avCtx_->rc_min_rate = targetBps;
     avCtx_->rc_buffer_size = static_cast<int>((targetBps * 3) / 2);
     config_.bitrateKbps = bitrateKbps;
     return true;

@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <cwchar>
 #include <memory>
 #include <string>
@@ -900,7 +901,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     MmcssGuard mmcss(L"Capture");
     TimerResolutionGuard timerRes(1);
     if (wantStream) {
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        const bool isCpuEnc = (std::strncmp(encoder->Name(), "CPU", 3) == 0);
+        SetThreadPriority(GetCurrentThread(), isCpuEnc ? THREAD_PRIORITY_ABOVE_NORMAL : THREAD_PRIORITY_HIGHEST);
         LogLine("INFO", "RecorderEngine: Contention-free zero-copy %u.00 Hz live pipeline ready.", encCfg.fpsNum);
     }
     SetStatus(wantStream ? (wantLocalFile ? L"LIVE + REC" : L"LIVE") : L"Recording");
