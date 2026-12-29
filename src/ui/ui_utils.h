@@ -659,8 +659,7 @@ inline bool MeasureUploadBandwidthKbps(const std::atomic<bool>& aliveFlag,
                                             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                             WINHTTP_FLAG_SECURE);
         if (!hReq) return false;
-        const wchar_t* hdr = L"Content-Type: application/octet-stream
-";
+        const wchar_t* hdr = L"Content-Type: application/octet-stream\r\n";
         bool ok = WinHttpSendRequest(hReq, hdr, static_cast<DWORD>(-1),
                                      WINHTTP_NO_REQUEST_DATA, 0, totalBytes, 0) != FALSE;
         DWORD sent = 0;

@@ -358,6 +358,11 @@ struct UiState {
     std::vector<AdapterInfo> gpus;
     size_t selectedGpuListIdx = 0;
     bool av1Supported = true;
+    bool cachedCpuEncAvail = false;
+    uint32_t cachedCpuThreads = 4;
+    size_t cachedHwAdvGpuIdx = static_cast<size_t>(-1);
+    int cachedHwAdvBitrate = -1;
+    std::wstring cachedHwAdvText;
     std::vector<WindowInfo> windows;
     int selectedWindowIdx = 0;
     HWND detectedGameHwnd = nullptr;
@@ -3928,14 +3933,13 @@ void PaintMainWindowD2d(UiState& st) {
                          theme::kText, TextStyle::Small, false);
             if (L.hwAdvisorBoxRc.bottom - L.hwAdvisorBoxRc.top >= 44.0f) {
                 if (st.cachedHwAdvText.empty() ||
-                    st.cachedHwAdvGpuIdx != st.selectedGpuIdx ||
+                    st.cachedHwAdvGpuIdx != st.selectedGpuListIdx ||
                     st.cachedHwAdvBitrate != st.settings.streamBitrateKbps) {
                     HardwareProfile hwProf{};
                     hwProf.cpuThreads = st.cachedCpuThreads;
                     hwProf.hasCpuX264 = cpuEncAvail;
                     if (!st.gpus.empty()) {
-                        const size_t gi = (st.selectedGpuIdx >= 0 && static_cast<size_t>(st.selectedGpuIdx) < st.gpus.size())
-                                              ? static_cast<size_t>(st.selectedGpuIdx) : 0u;
+                        const size_t gi = (st.selectedGpuListIdx < st.gpus.size()) ? st.selectedGpuListIdx : 0u;
                         hwProf.gpuVendor = st.gpus[gi].vendor;
                         hwProf.gpuName = st.gpus[gi].name;
                     }
@@ -3946,7 +3950,7 @@ void PaintMainWindowD2d(UiState& st) {
                                   L"Auto-Detect (%uT CPU) \u2022 Live: %ls \u2022 Rec: %ls\n%ls",
                                   hwProf.cpuThreads, liveDec.shortLabel, recDec.shortLabel, liveDec.reason);
                     st.cachedHwAdvText = hwBuf;
-                    st.cachedHwAdvGpuIdx = st.selectedGpuIdx;
+                    st.cachedHwAdvGpuIdx = st.selectedGpuListIdx;
                     st.cachedHwAdvBitrate = st.settings.streamBitrateKbps;
                 }
                 R.DrawCard(L.hwAdvisorBoxRc, 8.0f, theme::kWell, theme::kCardBorder);
