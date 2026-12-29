@@ -3735,7 +3735,6 @@ void PaintMainWindowD2d(UiState& st) {
                               static_cast<double>(clip.sizeBytes) / (1024.0 * 1024.0), clip.dateText.c_str());
                 R.DrawLabel(meta, D2D1::RectF(txtL, row.rowRc.top + 28.0f, row.playRc.left - 10.0f, row.rowRc.bottom - 8.0f), TextStyle::Caption, theme::kTextMuted);
 
-                const float rht = rowHovT(row.clipIndex);
                 const D2D1_COLOR_F rowBtnBase = theme::LerpColor(theme::kCard, theme::kSurface, rht);
                 const bool hPlay = (rowHov && st.hoveredClipAction == 1);
                 const bool hTrim = (rowHov && st.hoveredClipAction == 2);
