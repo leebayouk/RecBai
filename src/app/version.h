@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.11.0"
+#define RECBAI_VERSION "2.11.1"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.11.0 (Latest)\n"
+    L"v2.11.1 (Latest)\n"
+    L"\u2022 Facebook Live 1080p60 Streaming Fix & Optimization: changed default Stream Size from 936p (which Facebook Live downscales to 720p) to exact 1080p (1920x1080); locked live stream output dimensions in RecorderEngine so Active Game window crops or sub-1080p games always scale cleanly to exact 1920x1080 instead of dropping Facebook to 720p; added H.264 Level 4.2 for 1080p60 on AMD AMF and populated FLV videodatarate metadata in AsyncWriter; added 9,000 Kbps (1080p60 Max) bitrate preset and auto-synced Stream Size to 1080p when selecting a 1080p bitrate for Facebook Live.\n\n"
+    L"v2.11.0\n"
     L"\u2022 Silky Charcoal Studio Polish & Full Audit Release: refined the charcoal + Winter Snow aesthetic with subtle frosted top-edge card sheens, organic parallax wind-gust snow drift, elastic pill-stretch toggles with per-channel accents (Blue Mic, Amber Game Audio, Green Preview), soft slider hover glow halos, blue Live hero ripples, smooth slider & tab-reveal animations, and tactile hover/press springs across all 23 remaining Library and Settings buttons; balanced multi-button rows edge-to-edge across Video, Stream, General, and aligned the Record Output Mode bar flush with the status bar; eliminated DirectWrite layoutCache_ thrashing on dynamic labels (raising cache cap to 512); fixed blank D2DERR_RECREATE_TARGET recovery and RegisterClassExW handling in D2dDropdown and TrimStudio; and made the footer hotkey strip context-aware (Live/BRB/Replay).\n\n"
     L"v2.10.2\n"
     L"\u2022 Scrollable What's New & Updated About Dialog: added smooth mouse-wheel, keyboard (Up/Down/PageUp/PageDown/Home/End), and draggable Direct2D scrollbar scrolling with cached DirectWrite text layout, bold/amber-styled release headers, subtle top/bottom edge fade gradients, idle-zero animation timer, D2DERR_RECREATE_TARGET repaint recovery, unified window-class registration, and refreshed About RecBai studio details.\n\n"

@@ -401,6 +401,9 @@ bool AsyncWriter::Start(const WriterConfig& config) {
         }
         videoStream->codecpar->width = static_cast<int>(config_.video.width);
         videoStream->codecpar->height = static_cast<int>(config_.video.height);
+        if (config_.video.bitrateKbps > 0) {
+            videoStream->codecpar->bit_rate = static_cast<int64_t>(config_.video.bitrateKbps) * 1000LL;
+        }
         videoStream->codecpar->color_primaries = AVCOL_PRI_BT709;
         videoStream->codecpar->color_trc = AVCOL_TRC_BT709;
         videoStream->codecpar->color_space = AVCOL_SPC_BT709;

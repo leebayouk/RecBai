@@ -479,8 +479,8 @@ const wchar_t* ResolutionLabel(int idx) noexcept {
 
 const wchar_t* StreamResolutionLabel(int idx) noexcept {
     switch (idx) {
-        case 1:  return L"1080p (1920x1080)";
-        case 2:  return L"936p (1664x936 Sweet Spot)";
+        case 1:  return L"1080p (1920x1080 FB Live)";
+        case 2:  return L"936p (1664x936 Twitch/Kick)";
         case 3:  return L"720p (1280x720)";
         default: return L"Match Recording Size";
     }
@@ -497,21 +497,22 @@ const wchar_t* StreamBitrateLabel(int kbps) noexcept {
         case 4500: return L"4,500 Kbps (1080p 30fps)";
         case 6000: return L"6,000 Kbps (1080p 60fps)";
         case 8000: return L"8,000 Kbps (1080p60 High)";
-        default:   return L"4,500 Kbps (1080p 30fps)";
+        case 9000: return L"9,000 Kbps (1080p60 Max)";
+        default:   return L"6,000 Kbps (1080p 60fps)";
     }
 }
 
 int StreamBitrateToIndex(int kbps) noexcept {
-    constexpr int kRates[5] = {2500, 3500, 4500, 6000, 8000};
-    for (int i = 0; i < 5; ++i) {
+    constexpr int kRates[6] = {2500, 3500, 4500, 6000, 8000, 9000};
+    for (int i = 0; i < 6; ++i) {
         if (kRates[i] == kbps) return i;
     }
-    return 2;
+    return 3;
 }
 
 int StreamIndexToBitrate(int idx) noexcept {
-    constexpr int kRates[5] = {2500, 3500, 4500, 6000, 8000};
-    return kRates[std::clamp(idx, 0, 4)];
+    constexpr int kRates[6] = {2500, 3500, 4500, 6000, 8000, 9000};
+    return kRates[std::clamp(idx, 0, 5)];
 }
 
 OutputMode OutputModeIndexToEnum(int mode) noexcept {
@@ -4298,13 +4299,23 @@ void OpenControlDropdown(UiState& st, HitId id) {
         };
     } else if (id == HitId::StreamBitrateDrop) {
         anchor = st.layout.streamBitrateDropRc;
-        constexpr int kRates[5] = {2500, 3500, 4500, 6000, 8000};
+        constexpr int kRates[6] = {2500, 3500, 4500, 6000, 8000, 9000};
         for (int r : kRates) items.push_back(StreamBitrateLabel(r));
         sel = StreamBitrateToIndex(st.settings.streamBitrateKbps);
         onSel = [&st](int idx) {
             st.settings.streamBitrateKbps = StreamIndexToBitrate(idx);
+            // If user picks a 1080p bitrate preset for Facebook Live while Stream Size was on 936p/720p,
+            // auto-align Stream Size to exact 1080p so Facebook does not downscale the feed to 720p.
+            bool synced1080 = false;
+            if (st.settings.streamService == 0 && st.settings.streamBitrateKbps >= 4500 &&
+                (st.settings.streamResolution == 2 || st.settings.streamResolution == 3)) {
+                st.settings.streamResolution = 1;
+                synced1080 = true;
+            }
             SaveAppSettings(st.settings);
-            SetUiStatus(st, L"Stream bitrate set to " + std::wstring(StreamBitrateLabel(st.settings.streamBitrateKbps)) + L".");
+            SetUiStatus(st, synced1080
+                                ? (L"Stream set to 1080p @ " + std::wstring(StreamBitrateLabel(st.settings.streamBitrateKbps)) + L".")
+                                : (L"Stream bitrate set to " + std::wstring(StreamBitrateLabel(st.settings.streamBitrateKbps)) + L"."));
         };
     } else if (id == HitId::AutoStopDrop) {
         anchor = st.layout.autoStopDropRc;

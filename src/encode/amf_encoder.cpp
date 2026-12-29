@@ -215,6 +215,10 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         comp->SetProperty(AMF_VIDEO_ENCODER_MOTION_HALF_PIXEL, true);
         comp->SetProperty(AMF_VIDEO_ENCODER_MOTION_QUARTERPIXEL, !ultraHighFps);
         comp->SetProperty(AMF_VIDEO_ENCODER_PROFILE, AMF_VIDEO_ENCODER_PROFILE_HIGH);
+        if (config_.rateControl == RateControlMode::CBR) {
+            const amf_int64 h264Level = (config_.width >= 1920 && fpsNum > 30) ? 42 : 41;
+            comp->SetProperty(AMF_VIDEO_ENCODER_PROFILE_LEVEL, h264Level);
+        }
         comp->SetProperty(AMF_VIDEO_ENCODER_FRAMESIZE,
                           AMFConstructSize(config_.width, config_.height));
         comp->SetProperty(AMF_VIDEO_ENCODER_FRAMERATE, AMFConstructRate(static_cast<amf_uint32>(fpsNum), static_cast<amf_uint32>(fpsDen)));

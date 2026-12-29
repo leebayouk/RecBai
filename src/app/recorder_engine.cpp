@@ -583,10 +583,16 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             srcH = std::max(2u, ch);
         }
     }
+    const bool wantStream = (config.outputMode == OutputMode::LiveStream || config.outputMode == OutputMode::StreamAndRecord);
     uint32_t rawOutW = srcW;
     uint32_t rawOutH = srcH;
-    if (config.outWidth > 0 && config.outHeight > 0 &&
-        (srcW > config.outWidth || srcH > config.outHeight)) {
+    if (wantStream && config.outWidth > 0 && config.outHeight > 0) {
+        // Facebook Live requires exact standard dimensions (e.g. 1920x1080) to unlock the 1080p tier;
+        // even a 4px border crop (1916x1076) causes Facebook to downscale the broadcast to 720p.
+        rawOutW = config.outWidth;
+        rawOutH = config.outHeight;
+    } else if (config.outWidth > 0 && config.outHeight > 0 &&
+               (srcW > config.outWidth || srcH > config.outHeight)) {
         const double scaleW = static_cast<double>(config.outWidth) / static_cast<double>(srcW);
         const double scaleH = static_cast<double>(config.outHeight) / static_cast<double>(srcH);
         const double scale = std::min(1.0, std::min(scaleW, scaleH));
@@ -595,8 +601,6 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     }
     const uint32_t outW = std::max(2u, rawOutW & ~1u);
     const uint32_t outH = std::max(2u, rawOutH & ~1u);
-
-    const bool wantStream = (config.outputMode == OutputMode::LiveStream || config.outputMode == OutputMode::StreamAndRecord);
     const bool wantLocalFile = (config.outputMode == OutputMode::RecordLocal || config.outputMode == OutputMode::StreamAndRecord);
     const bool wantReplay = config.enableReplayBuffer;
     if (wantReplay) {

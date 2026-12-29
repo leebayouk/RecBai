@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.11.1
+- **Facebook Live 1080p60 Ingest Fix & Optimization (`src/app/recorder_engine.cpp`, `src/encode/amf_encoder.cpp`, `src/mux/async_writer.cpp`, `src/app/settings.h/.cpp`, `src/app/win32_ui.cpp`):**
+  - Changed default `StreamResolution` from `936p` (which Facebook Live downscales to 720p) to `1080p (1920x1080 FB Live)` and default `StreamBitrateKbps` to `6,000 Kbps`.
+  - Locked live stream output dimensions in `RecorderEngine` to the exact selected stream resolution (`1920x1080` or `1280x720`) so slight Active Game border crops (e.g., `1916x1076`) or smaller game windows never cause Facebook to downgrade the stream to 720p.
+  - Set explicit H.264 Profile Level `4.2` for `1080p 60fps` (and `4.1` for `1080p 30fps`) in `AmfEncoder` CBR mode, and populated `videoStream->codecpar->bit_rate` in `AsyncWriter` so FLV `onMetaData` reports the exact `videodatarate` to Facebook Live.
+  - Added `9,000 Kbps (1080p60 Max)` to the stream bitrate dropdown and automatically aligned `Stream Size` to `1080p` whenever a `1080p` bitrate preset is selected for Facebook Live.
+
 ## v2.11.0
 - **Silky Direct2D Rendering & Animation Polish (`src/ui/d2d_renderer.h/.cpp`, `src/app/win32_ui.cpp`):**
   - Added subtle 1px frosted top-edge sheens on charcoal studio cards, soft hover glow halos on sliders, elastic horizontal pill-stretch mid-transition with per-channel accents (Blue Mic, Amber Game Audio, Green Preview) on toggle switches, blue expanding ripples on the Live hero button, and gentle parallax wind gusts on the Winter Snow overlay.
