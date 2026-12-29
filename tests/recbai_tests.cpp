@@ -17,6 +17,7 @@ struct ID3D11Texture2D;
 #include "mux/nal_utils.h"
 #include "mux/quick_trim.h"
 #include "mux/replay_buffer.h"
+#include "mux/av_sync.h"
 #include "mux/stream_utils.h"
 #include "mux/spsc_queue.h"
 #include "util/game_detect.h"
@@ -461,6 +462,121 @@ int main() {
         RECBAI_CHECK(rb.ExtractSnapshot(outV, outA));
         RECBAI_CHECK(outV.front().keyframe && outV.front().ptsUs == 0);
         RECBAI_CHECK(outV.back().ptsUs <= 4'500'000LL);
+    }
+
+    // 15. Audio Sync, WASAPI Burst-Safe Timestamps, and FLV Monotonic Millisecond DTS Stress Test
+    {
+        // Verify 10,000 simulated 10 ms WASAPI chunks with realistic +/-12 ms jitter & double-packet bursts
+        // produce zero spurious drops, zero spurious silence padding, and strictly monotonic timestamps.
+        fr::WasapiTimestampTracker tracker{};
+        int64_t prevStart = -1;
+        int64_t queuedSamples = 0;
+        bool started = false;
+        size_t totalTrimmed = 0;
+        size_t totalPadded = 0;
+        size_t totalSkipped = 0;
+        constexpr int kRate = 48000;
+        constexpr int64_t kPktDurUs = 10'000LL;
+        constexpr size_t kFrames = 480;
+
+        for (int i = 0; i < 10000; ++i) {
+            // Simulate occasional double-packet wake bursts (same nowUs as previous packet) and future QPC bias
+            const bool burstDup = (i % 7 == 3);
+            const int64_t jitterUs = ((i % 5) - 2) * 3'000LL;
+            const int64_t nowUs = 1'000'000LL + static_cast<int64_t>(burstDup ? (i - 1) : i) * kPktDurUs + kPktDurUs + jitterUs;
+            const uint64_t futureQpc100ns = static_cast<uint64_t>((nowUs + 35'000LL) * 10LL);  // +35 ms future DAC clock
+            const int64_t tsUs = tracker.ComputeChunkStartUs(nowUs, futureQpc100ns, kPktDurUs);
+            RECBAI_CHECK(tsUs > prevStart);
+            prevStart = tsUs;
+
+            const auto act = fr::ComputeAudioSyncAction(tsUs - 1'000'000LL, kFrames, 0, 0, kRate, queuedSamples, started);
+            RECBAI_CHECK(!act.dropEntireChunk);
+            if (i > 0) RECBAI_CHECK(act.skipFrames == 0);
+            totalSkipped += act.skipFrames;
+            totalTrimmed += act.trimFrames;
+            totalPadded += act.padSamples;
+            queuedSamples += static_cast<int64_t>(kFrames - act.skipFrames - act.trimFrames + act.padSamples);
+            started = true;
+        }
+        RECBAI_CHECK(totalSkipped == 288);  // Initial 6 ms pre-firstPtsUs alignment on chunk 0 only
+        RECBAI_CHECK(totalTrimmed == 0);
+        RECBAI_CHECK(totalPadded == 0);
+        RECBAI_CHECK(queuedSamples == 10000LL * static_cast<int64_t>(kFrames) - static_cast<int64_t>(totalSkipped));
+
+        // Verify negative Audio Sync Offset (-50 ms) advances audio by trimming 50 ms at start
+        const auto adv = fr::ComputeAudioSyncAction(20'000LL, 4800, 0, -50'000LL, kRate, 0, false);
+        RECBAI_CHECK(!adv.dropEntireChunk && adv.skipFrames == 1440);  // 30 ms skipped out of 100 ms chunk
+
+        // Verify FLV AAC priming drop + strictly monotonic millisecond DTS
+        fr::MonotonicAudioDts dtsGuard{};
+        int64_t sPts = -21, sDts = -21;
+        RECBAI_CHECK(!dtsGuard.FilterAndClamp(true, -1024, sPts, sDts));  // Drop initial priming packet
+        sPts = 0; sDts = 0;
+        RECBAI_CHECK(dtsGuard.FilterAndClamp(true, 0, sPts, sDts));
+        RECBAI_CHECK(sPts == 0 && sDts == 0);
+        // Simulate rounding collision (dts == 0 again) -> must advance strictly to 1
+        sPts = 0; sDts = 0;
+        RECBAI_CHECK(dtsGuard.FilterAndClamp(true, 1024, sPts, sDts));
+        RECBAI_CHECK(sDts == 1 && sPts == 1);
+    }
+
+    // 16. Live 60.00 FPS CFR Pacer Stress Test (100 Hz monitor, 144 Hz monitor, and 45 FPS game dips)
+    {
+        // 100 Hz monitor over 10 seconds -> must output exactly ~600 strictly monotonic CFR frames
+        fr::CfrPacer pacer100(60);
+        int encoded100 = 0;
+        int64_t prevPts = -1;
+        for (int f = 0; f < 1000; ++f) {
+            const int64_t elapsedUs = static_cast<int64_t>(f) * 10'000LL;
+            int64_t pts = 0;
+            if (pacer100.OnCapturedFrame(elapsedUs, pts)) {
+                RECBAI_CHECK(pts > prevPts);
+                prevPts = pts;
+                ++encoded100;
+            }
+        }
+        RECBAI_CHECK(encoded100 >= 595 && encoded100 <= 605);
+
+        // 144 Hz monitor over 5 seconds -> must decimate cleanly to ~300 CFR frames
+        fr::CfrPacer pacer144(60);
+        int encoded144 = 0;
+        prevPts = -1;
+        for (int f = 0; f < 720; ++f) {
+            const int64_t elapsedUs = (static_cast<int64_t>(f) * 1'000'000LL) / 144LL;
+            int64_t pts = 0;
+            if (pacer144.OnCapturedFrame(elapsedUs, pts)) {
+                RECBAI_CHECK(pts > prevPts);
+                prevPts = pts;
+                ++encoded144;
+            }
+        }
+        RECBAI_CHECK(encoded144 >= 295 && encoded144 <= 305);
+
+        // Game dips to 30 FPS with 4 ms capture timeouts -> duplicator fills in exact 60.00 FPS cadence
+        fr::CfrPacer pacerDip(60);
+        int encodedDip = 0;
+        int dupCount = 0;
+        prevPts = -1;
+        for (int tickMs = 0; tickMs < 2000; tickMs += 4) {
+            const int64_t elapsedUs = static_cast<int64_t>(tickMs) * 1000LL;
+            int64_t pts = 0;
+            if (tickMs % 32 == 0) {
+                if (pacerDip.OnCapturedFrame(elapsedUs, pts)) {
+                    RECBAI_CHECK(pts > prevPts);
+                    prevPts = pts;
+                    ++encodedDip;
+                }
+            } else {
+                if (pacerDip.OnTimeout(elapsedUs, pts)) {
+                    RECBAI_CHECK(pts > prevPts);
+                    prevPts = pts;
+                    ++encodedDip;
+                    ++dupCount;
+                }
+            }
+        }
+        RECBAI_CHECK(encodedDip >= 118 && encodedDip <= 122);
+        RECBAI_CHECK(dupCount > 40);
     }
 
     std::cout << "ALL_RECBAI_TESTS_PASSED\n";

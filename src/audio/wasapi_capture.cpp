@@ -1,4 +1,5 @@
 #include "audio/wasapi_capture.h"
+#include "mux/av_sync.h"
 #include "util/clock.h"
 
 #include <Windows.h>
@@ -282,6 +283,7 @@ bool WasapiCapture::Start(bool loopback,
             }
 
             signalReady(true);
+            WasapiTimestampTracker tsTracker{};
 
             while (running_.load(std::memory_order_acquire)) {
                 if (useEventMode) {
@@ -303,19 +305,13 @@ bool WasapiCapture::Start(bool loopback,
                         break;
                     }
 
-                    if (numFrames > 0 && !paused_.load(std::memory_order_acquire) && cb) {
+                    if (paused_.load(std::memory_order_acquire)) {
+                        tsTracker.Reset();
+                    } else if (numFrames > 0 && cb) {
                         const int64_t nowUs = NowMicroseconds();
                         const int64_t pktDurUs = (static_cast<int64_t>(numFrames) * 1'000'000LL) /
                                                  std::max<int64_t>(1, format_.sampleRate);
-                        int64_t chunkStartUs = nowUs - pktDurUs;
-                        if (qpcPos100ns > 0) {
-                            const int64_t hwUs = static_cast<int64_t>(qpcPos100ns / 10ULL);
-                            // Never accept future DAC playout timestamps in loopback mode (which push audio late
-                            // by +20..50 ms in rhythm games); only use hwUs when it is within [-80 ms, +2 ms] of capture start.
-                            if (hwUs <= chunkStartUs + 2'000LL && hwUs >= nowUs - 80'000LL) {
-                                chunkStartUs = hwUs;
-                            }
-                        }
+                        const int64_t chunkStartUs = tsTracker.ComputeChunkStartUs(nowUs, qpcPos100ns, pktDurUs);
 
                         AudioChunk chunk{};
                         if (acqBuf) {

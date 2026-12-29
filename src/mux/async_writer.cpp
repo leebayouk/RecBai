@@ -1,4 +1,5 @@
 #include "mux/async_writer.h"
+#include "mux/av_sync.h"
 #include "mux/nal_utils.h"
 #include "mux/stream_utils.h"
 #include "util/logger.h"
@@ -65,6 +66,7 @@ struct AudioTrackState {
     int channels = 2;
     int64_t samplesSent = 0;
     bool started = false;
+    MonotonicAudioDts dtsGuard{};
     std::vector<std::vector<float>> fifo;
     size_t fifoOffset = 0;
 
@@ -159,25 +161,26 @@ struct AudioTrackState {
         if (!ctx || !stream) return;
         const bool isLiveStream = (ioError != nullptr);
         while (avcodec_receive_packet(ctx, avPkt) == 0) {
-            // In FLV/RTMPS, timestamps are unsigned ms. FFmpeg's AAC encoder outputs a priming
-            // silence packet with pts = -1024 (-21.3 ms) that FLV shifts to 0 ms, making all real
-            // audio +21.3 ms late. Drop the negative-PTS priming packet in live FLV mode.
-            if (isLiveStream && avPkt->pts != AV_NOPTS_VALUE && avPkt->pts < 0) {
+            const int64_t rawCodecPts = (avPkt->pts != AV_NOPTS_VALUE) ? avPkt->pts : INT64_MIN;
+            avPkt->stream_index = stream->index;
+            av_packet_rescale_ts(avPkt, ctx->time_base, stream->time_base);
+            int64_t sPts = (avPkt->pts != AV_NOPTS_VALUE) ? avPkt->pts : 0;
+            int64_t sDts = (avPkt->dts != AV_NOPTS_VALUE) ? avPkt->dts : sPts;
+            if (!dtsGuard.FilterAndClamp(isLiveStream, rawCodecPts, sPts, sDts)) {
                 av_packet_unref(avPkt);
                 continue;
             }
-            avPkt->stream_index = stream->index;
-            av_packet_rescale_ts(avPkt, ctx->time_base, stream->time_base);
-            if (isLiveStream) {
-                if (avPkt->pts != AV_NOPTS_VALUE && avPkt->pts < 0) avPkt->pts = 0;
-                if (avPkt->dts != AV_NOPTS_VALUE && avPkt->dts < 0) avPkt->dts = 0;
-            }
+            avPkt->pts = sPts;
+            avPkt->dts = sDts;
             const int pktSize = avPkt->size;
             const int wr = av_interleaved_write_frame(fmtCtx, avPkt);
             if (wr >= 0 && pktSize > 0) {
                 bytesWritten.fetch_add(static_cast<uint64_t>(pktSize), std::memory_order_relaxed);
-            } else if (wr < 0 && ioError) {
-                ioError->store(true, std::memory_order_release);
+            } else if (wr < 0) {
+                LogLine("ERROR", "AsyncWriter: audio write failed (%s).", FfmpegErrStr(wr).c_str());
+                if (ioError && wr != AVERROR(EINVAL)) {
+                    ioError->store(true, std::memory_order_release);
+                }
             }
             av_packet_unref(avPkt);
         }
@@ -197,43 +200,18 @@ struct AudioTrackState {
         const size_t chCount = static_cast<size_t>(channels);
         if (chunk.Samples().size() < frames * srcCh) return;
 
-        size_t startFrame = 0;
-        // Positive syncOffsetUs delays audio; negative syncOffsetUs advances audio earlier.
-        int64_t chunkPtsUs = chunk.timestampUs + syncOffsetUs;
-        if (chunkPtsUs < firstPtsUs) {
-            const int64_t skipUs = firstPtsUs - chunkPtsUs;
-            const int64_t skipFrames = (skipUs * ctx->sample_rate) / 1'000'000LL;
-            if (skipFrames >= static_cast<int64_t>(frames)) {
-                return;
-            }
-            if (skipFrames > 0) {
-                startFrame = static_cast<size_t>(skipFrames);
-                frames -= startFrame;
-                chunkPtsUs = firstPtsUs;
-            }
-        }
-
-        // Rhythm-game A/V sync lock: avoid inserting silence on small WASAPI jitter (only pad >35 ms
-        // live / >20 ms local) while trimming any audio lag beyond 10 ms so audio never drifts late.
-        const bool isLiveStream = (ioError != nullptr);
-        const int64_t relUs = chunkPtsUs - firstPtsUs;
-        const int64_t expectedSamples = (relUs * ctx->sample_rate) / 1'000'000LL;
         const int64_t queuedSamples = samplesSent + static_cast<int64_t>(fifo[0].size() - fifoOffset);
-        const int64_t gapSamples = expectedSamples - queuedSamples;
-        const int64_t padThreshold = started
-                                         ? (isLiveStream ? (ctx->sample_rate / 28) : (ctx->sample_rate / 50))
-                                         : (ctx->sample_rate / 200);
-        const int64_t trimThreshold = -(ctx->sample_rate / 100);  // -10 ms
-        const int64_t maxFillSamples = static_cast<int64_t>(ctx->sample_rate) * 10LL;
-        if (gapSamples > padThreshold && gapSamples <= maxFillSamples) {
-            const size_t pad = static_cast<size_t>(gapSamples);
+        const AudioSyncAction syncAct = ComputeAudioSyncAction(
+            chunk.timestampUs, frames, firstPtsUs, syncOffsetUs, ctx->sample_rate, queuedSamples, started);
+        if (syncAct.dropEntireChunk) return;
+
+        size_t startFrame = syncAct.skipFrames + syncAct.trimFrames;
+        if (startFrame >= frames) return;
+        frames -= startFrame;
+        if (syncAct.padSamples > 0) {
             for (size_t c = 0; c < chCount; ++c) {
-                fifo[c].insert(fifo[c].end(), pad, 0.0f);
+                fifo[c].insert(fifo[c].end(), syncAct.padSamples, 0.0f);
             }
-        } else if (started && gapSamples < trimThreshold) {
-            const size_t trimFrames = std::min(frames, static_cast<size_t>(-gapSamples));
-            startFrame += trimFrames;
-            frames -= trimFrames;
         }
         started = true;
         if (frames == 0) return;
@@ -432,7 +410,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
         AudioTrackState gameTrack{};
         AudioTrackState micTrack{};
         if (streamMode) {
-            fmtCtx->max_interleave_delta = 250'000;
+            fmtCtx->max_interleave_delta = 1'000'000;
             fmtCtx->flags |= AVFMT_FLAG_FLUSH_PACKETS;
         }
         bool silentStreamAudio = false;
@@ -600,7 +578,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
                     audioTrack.FeedSilenceUpTo(relPts, fmtCtx, avPkt, bytesWritten_, &ioError_);
                 }
             } else {
-                if (streamMode) ioError_.store(true, std::memory_order_release);
+                if (streamMode && wr != AVERROR(EINVAL)) ioError_.store(true, std::memory_order_release);
                 LogLine("ERROR", "AsyncWriter: video write failed (%s).", FfmpegErrStr(wr).c_str());
             }
             return true;
@@ -613,8 +591,9 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             bool didWork = false;
 
             bool waitingForKeyAfterFlush = false;
+            int videoBudget = headerWritten ? 2 : 64;
             EncodedPacket pkt{};
-            while (videoQueue_.TryPop(pkt)) {
+            while (videoBudget-- > 0 && videoQueue_.TryPop(pkt)) {
                 if (streamMode && headerWritten) {
                     if (videoQueue_.Size() > 60 && !pkt.keyframe) {
                         waitingForKeyAfterFlush = true;
@@ -653,8 +632,9 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             if (fatalMuxError) break;
 
             if (headerWritten) {
+                int audioBudget = 6;
                 AudioChunk chunk{};
-                while (audioQueue_.TryPop(chunk)) {
+                while (audioBudget-- > 0 && audioQueue_.TryPop(chunk)) {
                     audioTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_, streamMode ? &ioError_ : nullptr, static_cast<int64_t>(config_.audioSyncOffsetMs) * 1000LL);
                     if (!chunk.sharedSamples && chunk.samples.capacity() > 0) {
                         chunk.samples.clear();

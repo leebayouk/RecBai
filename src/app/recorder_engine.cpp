@@ -8,6 +8,7 @@
 #include "encode/encoder_factory.h"
 #include "gpu/color_convert.h"
 #include "mux/async_writer.h"
+#include "mux/av_sync.h"
 #include "util/clock.h"
 #include "util/logger.h"
 #include "util/window_finder.h"
@@ -653,7 +654,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     AsyncWriter writer;
     AsyncWriter streamWriter;
     std::atomic<bool> streamActive{wantStream};
-    std::atomic<bool> streamReady{false};
+    std::atomic<bool> captureReady{false};
     std::atomic<bool> streamReconnecting{false};
     encoder->SetVideoBufferAcquirer([&](std::vector<uint8_t>& buf) {
         if (wantLocalFile) writer.AcquireVideoBuffer(buf);
@@ -669,7 +670,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
 
     if (config.enableSystemAudio) {
         sysRunning = sysAudio.Start(true, [&](AudioChunk&& chunk) {
-            if (paused_.load(std::memory_order_acquire)) return;
+            if (paused_.load(std::memory_order_acquire) || !captureReady.load(std::memory_order_acquire)) return;
             chunk.timestampUs = std::max<int64_t>(
                 0, chunk.timestampUs - sessionStartUsAtom.load(std::memory_order_acquire) - totalPausedUs_.load(std::memory_order_relaxed));
             const float sg = systemGain_.load(std::memory_order_relaxed);
@@ -704,7 +705,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                     streamChunk.sharedSamples = sharedAudio;
                     streamChunk.timestampUs = chunk.timestampUs;
                     streamChunk.frameCount = chunk.frameCount;
-                    if (streamReady.load(std::memory_order_acquire) && streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) {
+                    if (streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) {
                         if (!streamWriter.PushAudio(std::move(streamChunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
                     }
                 }
@@ -713,7 +714,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                     if (!writer.PushAudio(std::move(chunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
                 }
             } else if (wantStream) {
-                if (streamReady.load(std::memory_order_acquire) && streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) {
+                if (streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) {
                     if (!streamWriter.PushAudio(std::move(chunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
                 }
             } else {
@@ -735,7 +736,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
 
     if (config.enableMic) {
         const bool micOk = micAudio.Start(false, [&](AudioChunk&& chunk) {
-            if (paused_.load(std::memory_order_acquire)) return;
+            if (paused_.load(std::memory_order_acquire) || !captureReady.load(std::memory_order_acquire)) return;
             const AudioFormat mf = micAudio.Format();
             const bool muted = micMuted_.load(std::memory_order_acquire) || brbActive_.load(std::memory_order_acquire);
             if (muted) {
@@ -781,7 +782,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                         if (!writer.PushAudio(std::move(chunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
                     }
                 } else if (wantStream) {
-                    if (streamReady.load(std::memory_order_acquire) && streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) {
+                    if (streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) {
                         if (!streamWriter.PushAudio(std::move(chunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
                     }
                 } else {
@@ -870,20 +871,17 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     const int64_t sessionStartUs = NowMicroseconds();
     sessionStartUsAtom.store(sessionStartUs, std::memory_order_release);
     startTimeUs_.store(sessionStartUs, std::memory_order_relaxed);
-    if (wantStream) {
-        streamReady.store(true, std::memory_order_release);
-    }
+    captureReady.store(true, std::memory_order_release);
 
     MmcssGuard mmcss(L"Capture");
     TimerResolutionGuard timerRes(1);
     SetStatus(wantStream ? (wantLocalFile ? L"LIVE + REC" : L"LIVE") : L"Recording");
 
-    const int64_t targetFps = static_cast<int64_t>(std::max(1u, encCfg.fpsNum));
-    const int64_t minFrameIntervalUs = 1'000'000LL / targetFps;
-    const int64_t jitterToleranceUs = minFrameIntervalUs / 4;
+    CfrPacer cfrPacer(encCfg.fpsNum);
+    const int64_t minFrameIntervalUs = cfrPacer.frameIntervalUs;
+    const int64_t jitterToleranceUs = cfrPacer.jitterToleranceUs;
     int64_t nextFrameDueUs = 0;
-    uint64_t cfrFrameIndex = 0;
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> lastLiveNv12Tex;
+    ID3D11Texture2D* lastLiveNv12Ptr = nullptr;  // Zero-copy pointer into ColorConverter's persistent NV12 pool
     int64_t lastRateSampleUs = sessionStartUs;
     uint64_t lastRateBytes = 0;
     uint64_t totalEncodedPackets = 0;
@@ -1038,11 +1036,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             nextFrameDueUs = nowUs + minFrameIntervalUs;
             if (brbNv12Tex) {
                 const int64_t elapsedUs = std::max<int64_t>(0, nowUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
-                const int64_t cfrPtsUs = (static_cast<int64_t>(cfrFrameIndex) * 1'000'000LL) / targetFps;
-                if (elapsedUs > cfrPtsUs + minFrameIntervalUs * 4) {
-                    cfrFrameIndex = static_cast<uint64_t>((elapsedUs * targetFps) / 1'000'000LL);
-                }
-                const int64_t relPtsUs = (static_cast<int64_t>(cfrFrameIndex++) * 1'000'000LL) / targetFps;
+                int64_t relPtsUs = elapsedUs;
+                (void)cfrPacer.OnCapturedFrame(elapsedUs, relPtsUs);
                 batchPackets.clear();
                 if (encoder->EncodeFrame(brbNv12Tex.Get(), relPtsUs, batchPackets)) {
                     for (auto& pkt : batchPackets) {
@@ -1103,7 +1098,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         }
 
         CapturedFrame frame{};
-        const uint32_t acquireTimeoutMs = (wantStream || targetFps >= 60) ? 4u : 8u;
+        const uint32_t acquireTimeoutMs = (wantStream || cfrPacer.targetFps >= 60) ? 4u : 8u;
         const CaptureResult res = capture->AcquireFrame(acquireTimeoutMs, frame);
 
         bool encodedDuplicateCfr = false;
@@ -1111,18 +1106,13 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         int64_t relPtsUs = 0;
 
         if (res == CaptureResult::Timeout) {
-            // Live CFR pacer: when the game pauses, loads, or dips under 60 FPS, duplicate the last
-            // converted NV12 frame on exact 60.00 FPS ticks so Facebook Live stays silky 60fps CFR.
-            if (wantStream && lastLiveNv12Tex && cfrFrameIndex > 0) {
+            // Zero-copy Live CFR duplicator: reuses the last ColorConverter NV12 pool texture on timeout
+            // without extra VRAM copies so static scenes or brief dips hold exact 60.00 FPS CFR.
+            if (wantStream && lastLiveNv12Ptr) {
                 const int64_t nowUs = NowMicroseconds();
                 const int64_t elapsedUs = std::max<int64_t>(0, nowUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
-                const int64_t nextCfrPtsUs = (static_cast<int64_t>(cfrFrameIndex) * 1'000'000LL) / targetFps;
-                if (elapsedUs >= nextCfrPtsUs) {
-                    if (elapsedUs > nextCfrPtsUs + minFrameIntervalUs * 4) {
-                        cfrFrameIndex = static_cast<uint64_t>((elapsedUs * targetFps) / 1'000'000LL);
-                    }
-                    relPtsUs = (static_cast<int64_t>(cfrFrameIndex++) * 1'000'000LL) / targetFps;
-                    nv12Texture = lastLiveNv12Tex.Get();
+                if (cfrPacer.OnTimeout(elapsedUs, relPtsUs)) {
+                    nv12Texture = lastLiveNv12Ptr;
                     encodedDuplicateCfr = true;
                 }
             }
@@ -1130,6 +1120,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                 continue;
             }
         } else if (res == CaptureResult::AccessLost) {
+            lastLiveNv12Ptr = nullptr;
             converter.ClearInputViewCache();
             if (!capture->Recreate()) {
                 Sleep(50);
@@ -1147,15 +1138,10 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             if (wantStream) {
                 const int64_t elapsedUs = std::max<int64_t>(
                     0, frame.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
-                const int64_t nextCfrPtsUs = (static_cast<int64_t>(cfrFrameIndex) * 1'000'000LL) / targetFps;
-                if (cfrFrameIndex > 0 && elapsedUs < (nextCfrPtsUs - jitterToleranceUs)) {
+                if (!cfrPacer.OnCapturedFrame(elapsedUs, relPtsUs)) {
                     capture->ReleaseFrame();
                     continue;
                 }
-                if (cfrFrameIndex == 0 || elapsedUs > nextCfrPtsUs + minFrameIntervalUs * 4) {
-                    cfrFrameIndex = static_cast<uint64_t>((elapsedUs * targetFps) / 1'000'000LL);
-                }
-                relPtsUs = (static_cast<int64_t>(cfrFrameIndex++) * 1'000'000LL) / targetFps;
             } else {
                 if (nextFrameDueUs > 0 && frame.timestampUs < (nextFrameDueUs - jitterToleranceUs)) {
                     capture->ReleaseFrame();
@@ -1193,16 +1179,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             }
             nv12Texture = converter.Convert(frame.texture, cropW, cropH, frame.persistentTexture, cropX, cropY);
             if (wantStream && nv12Texture) {
-                if (!lastLiveNv12Tex) {
-                    D3D11_TEXTURE2D_DESC nvDesc{};
-                    nv12Texture->GetDesc(&nvDesc);
-                    nvDesc.Usage = D3D11_USAGE_DEFAULT;
-                    nvDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-                    (void)gpu.Device()->CreateTexture2D(&nvDesc, nullptr, &lastLiveNv12Tex);
-                }
-                if (lastLiveNv12Tex) {
-                    gpu.ImmediateContext()->CopyResource(lastLiveNv12Tex.Get(), nv12Texture);
-                }
+                lastLiveNv12Ptr = nv12Texture;
             }
         }
         if (nv12Texture) {

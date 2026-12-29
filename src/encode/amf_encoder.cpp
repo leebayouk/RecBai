@@ -133,6 +133,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     device_->GetImmediateContext(&deviceContext_);
     config_ = config;
     firstFrame_ = true;
+    forceKeyframe_ = false;
     bFramesActive_ = false;
     dtsQueue_.clear();
     for (void* p : surfacePool_) {
@@ -188,25 +189,25 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     const amf_int64 fpsDen = static_cast<amf_int64>(std::max(1u, config_.fpsDen));
     const bool ultraHighFps = (fpsNum >= 144);
     const bool highFps = (fpsNum >= 100);
-    const amf_int64 targetRefs = ultraHighFps ? 1 : (highFps ? 2 : 4);
+    const amf_int64 targetRefs = (ultraHighFps || (config_.lowLatency && fpsNum >= 60)) ? 1 : (highFps ? 2 : 4);
     const amf_int64 gop = std::max<amf_int64>(30, (fpsNum / fpsDen) * std::max<amf_int64>(1, config_.gopSeconds));
     const amf_int64 targetBps = static_cast<amf_int64>(config_.bitrateKbps) * 1000LL;
     const amf_int64 qp = static_cast<amf_int64>(std::clamp(config_.qp, 16u, 38u));
 
     if (config_.codec == VideoCodec::H264) {
-        // Use TRANSCODING usage at <=60 FPS (including live CBR streaming) so Polaris/VCN
-        // engages full-precision motion estimation instead of low-latency's fast/blurry quantizer.
+        // Use LOW_LATENCY usage for live streaming & high-FPS capture so Polaris/VCE 3.4 and VCN
+        // output frames immediately without multi-frame queue stalls or A/V sync drift.
+        const bool is1080p60Live = config_.lowLatency && config_.width >= 1920 && fpsNum >= 60;
         comp->SetProperty(AMF_VIDEO_ENCODER_USAGE,
-                          highFps ? AMF_VIDEO_ENCODER_USAGE_LOW_LATENCY
-                                  : AMF_VIDEO_ENCODER_USAGE_TRANSCONDING);
+                          (highFps || config_.lowLatency) ? AMF_VIDEO_ENCODER_USAGE_LOW_LATENCY
+                                                          : AMF_VIDEO_ENCODER_USAGE_TRANSCONDING);
         const auto h264Preset =
             (config_.preset == EncoderPreset::Quality)  ? AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY
           : (config_.preset == EncoderPreset::Balanced) ? AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED
           : (config_.preset == EncoderPreset::Speed)    ? AMF_VIDEO_ENCODER_QUALITY_PRESET_SPEED
-          : (highFps ? AMF_VIDEO_ENCODER_QUALITY_PRESET_SPEED
-                     : ((fpsNum >= 60 && config_.rateControl != RateControlMode::CBR)
-                            ? AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED
-                            : AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY));
+          : ((highFps || is1080p60Live) ? AMF_VIDEO_ENCODER_QUALITY_PRESET_SPEED
+                                        : (fpsNum >= 60 ? AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED
+                                                        : AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY));
         comp->SetProperty(AMF_VIDEO_ENCODER_QUALITY_PRESET, h264Preset);
 #ifdef AMF_VIDEO_ENCODER_INPUT_COLOR_PROFILE
         comp->SetProperty(AMF_VIDEO_ENCODER_INPUT_COLOR_PROFILE, AMF_VIDEO_CONVERTER_COLOR_PROFILE_709);
@@ -270,15 +271,6 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
             comp->SetProperty(AMF_VIDEO_ENCODER_HEADER_INSERTION_SPACING, gop);
 #ifdef AMF_VIDEO_ENCODER_RATE_CONTROL_SKIP_FRAME_ENABLE
             comp->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_SKIP_FRAME_ENABLE, false);
-#endif
-#ifdef AMF_VIDEO_ENCODER_INITIAL_VBV_BUFFER_FULLNESS
-            comp->SetProperty(AMF_VIDEO_ENCODER_INITIAL_VBV_BUFFER_FULLNESS, static_cast<amf_int64>(64));
-#endif
-#ifdef AMF_VIDEO_ENCODER_MIN_QP
-            comp->SetProperty(AMF_VIDEO_ENCODER_MIN_QP, static_cast<amf_int64>(18));
-#endif
-#ifdef AMF_VIDEO_ENCODER_MAX_QP
-            comp->SetProperty(AMF_VIDEO_ENCODER_MAX_QP, static_cast<amf_int64>(40));
 #endif
         } else {
             comp->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD,
@@ -411,6 +403,8 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
             comp->SetProperty(AMF_VIDEO_ENCODER_MAX_NUM_REFRAMES, static_cast<amf_int64>(1));
             comp->SetProperty(AMF_VIDEO_ENCODER_B_PIC_PATTERN, static_cast<amf_int64>(0));
             if (config_.rateControl == RateControlMode::CBR) {
+                comp->SetProperty(AMF_VIDEO_ENCODER_USAGE, AMF_VIDEO_ENCODER_USAGE_LOW_LATENCY);
+                comp->SetProperty(AMF_VIDEO_ENCODER_QUALITY_PRESET, AMF_VIDEO_ENCODER_QUALITY_PRESET_SPEED);
                 comp->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD,
                                   AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CBR);
                 comp->SetProperty(AMF_VIDEO_ENCODER_TARGET_BITRATE, targetBps);
@@ -562,6 +556,7 @@ bool AmfEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     }
 
     firstFrame_ = false;
+    forceKeyframe_ = false;
     if (bFramesActive_ && dtsQueue_.empty()) {
         dtsQueue_.push_back(ptsUs - 2 * frameDurUs);
         dtsQueue_.push_back(ptsUs - frameDurUs);

@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.11.4
+- **Critical No-Sound & Interleaving Fixes (`src/mux/av_sync.h`, `src/mux/async_writer.cpp`, `src/audio/wasapi_capture.cpp`, `src/app/recorder_engine.cpp`):**
+  - Fixed missing/chopped audio by replacing `-10 ms` jitter trimming with a jitter-safe deadband (`-30 ms`..`+40 ms` steady-state, `5 ms` initial lock) and adding monotonic burst-safe WASAPI timestamp tracking (`WasapiTimestampTracker`).
+  - Switched `AsyncWriter`'s worker loop to round-robin interleaved draining (up to 2 video packets + 6 audio chunks per turn), restored `max_interleave_delta = 1,000,000` us, added `MonotonicAudioDts` to prevent FLV millisecond `EINVAL` rejections, and unified pre-handshake audio gating (`captureReady`) across both local and live writers.
+- **Critical Video Lag & Zero-Copy Fixes (`src/encode/amf_encoder.cpp`, `src/app/recorder_engine.cpp`):**
+  - Fixed `AmfEncoder::EncodeFrame` never resetting `forceKeyframe_ = false` (which previously forced per-frame DX11 surface allocation and IDR keyframes after any reconnect/BRB).
+  - Tuned AMD AMF H.264 1080p60 live CBR for Polaris / RX 580 real-time throughput (`USAGE_LOW_LATENCY`, `SPEED` preset on 1080p60 Auto, `1` ref frame, `0` B-frames, `RATE_CONTROL_SKIP_FRAME_ENABLE = false`, and removed unstable CBR QP overrides).
+  - Removed the per-frame 1080p NV12 VRAM `CopyResource` in `RecorderEngine`'s CFR duplicator by reusing `ColorConverter`'s persistent NV12 pool zero-copy (`CfrPacer`).
+- **Expanded Automated Stress Testing (`tests/recbai_tests.cpp`):**
+  - Added Suite 15 (10,000-chunk WASAPI burst/jitter A/V sync + FLV monotonic DTS test) and Suite 16 (100 Hz, 144 Hz, and 30 FPS dip 60.00 FPS CFR pacing stress test).
+
 ## v2.11.3
 - **Rhythm-Game Live Audio Sync Fix (`src/audio/wasapi_capture.cpp`, `src/mux/async_writer.h/.cpp`, `src/app/recorder_engine.h/.cpp`, `src/app/settings.h/.cpp`, `src/app/win32_ui.cpp`):**
   - Fixed +21.3 ms FLV/RTMPS audio delay by dropping FFmpeg's negative-PTS AAC priming packet in live FLV mode so real audio starts at `0 ms` aligned with video.
