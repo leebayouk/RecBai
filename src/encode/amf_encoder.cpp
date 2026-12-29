@@ -213,7 +213,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         comp->SetProperty(AMF_VIDEO_ENCODER_INPUT_COLOR_PROFILE, AMF_VIDEO_CONVERTER_COLOR_PROFILE_709);
         comp->SetProperty(AMF_VIDEO_ENCODER_OUTPUT_COLOR_PROFILE, AMF_VIDEO_CONVERTER_COLOR_PROFILE_709);
 #endif
-        comp->SetProperty(AMF_VIDEO_ENCODER_ENABLE_VBAQ, !ultraHighFps && config_.rateControl != RateControlMode::CQP);
+        comp->SetProperty(AMF_VIDEO_ENCODER_ENABLE_VBAQ, !ultraHighFps && !is1080p60Live && config_.rateControl != RateControlMode::CQP);
         comp->SetProperty(AMF_VIDEO_ENCODER_FILLER_DATA_ENABLE, false);
         comp->SetProperty(AMF_VIDEO_ENCODER_ENFORCE_HRD, false);
         comp->SetProperty(AMF_VIDEO_ENCODER_MOTION_HALF_PIXEL, true);

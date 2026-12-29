@@ -522,20 +522,34 @@ int main() {
 
     // 16. Live 60.00 FPS CFR Pacer Stress Test (100 Hz monitor, 144 Hz monitor, and 45 FPS game dips)
     {
-        // 100 Hz monitor over 10 seconds -> must output exactly ~600 strictly monotonic CFR frames
+        // 100 Hz monitor + 4 ms acquire timeouts over 5 seconds -> must output ~300 REAL frames and 0 stale duplicates!
         fr::CfrPacer pacer100(60);
         int encoded100 = 0;
+        int dup100 = 0;
         int64_t prevPts = -1;
-        for (int f = 0; f < 1000; ++f) {
-            const int64_t elapsedUs = static_cast<int64_t>(f) * 10'000LL;
+        int64_t simT = 0;
+        int64_t nextMon = 0;
+        while (simT < 5'000'000LL) {
             int64_t pts = 0;
-            if (pacer100.OnCapturedFrame(elapsedUs, pts)) {
-                RECBAI_CHECK(pts > prevPts);
-                prevPts = pts;
-                ++encoded100;
+            if (nextMon <= simT + 4'000LL) {
+                simT = nextMon;
+                nextMon += 10'000LL;
+                if (pacer100.OnCapturedFrame(simT, pts)) {
+                    RECBAI_CHECK(pts > prevPts);
+                    prevPts = pts;
+                    ++encoded100;
+                }
+            } else {
+                simT += 4'000LL;
+                if (pacer100.OnTimeout(simT, pts)) {
+                    RECBAI_CHECK(pts > prevPts);
+                    prevPts = pts;
+                    ++dup100;
+                }
             }
         }
-        RECBAI_CHECK(encoded100 >= 595 && encoded100 <= 605);
+        RECBAI_CHECK(encoded100 >= 295 && encoded100 <= 305);
+        RECBAI_CHECK(dup100 == 0);
 
         // 144 Hz monitor over 5 seconds -> must decimate cleanly to ~300 CFR frames
         fr::CfrPacer pacer144(60);

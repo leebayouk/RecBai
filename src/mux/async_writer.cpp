@@ -585,12 +585,11 @@ bool AsyncWriter::Start(const WriterConfig& config) {
         };
 
         bool fatalMuxError = false;
+        bool waitingForKeyAfterFlush = false;
         while (!fatalMuxError &&
                (running_.load(std::memory_order_acquire) || !videoQueue_.Empty() ||
                 (headerWritten && (!audioQueue_.Empty() || !gameAudioQueue_.Empty() || !micAudioQueue_.Empty())))) {
             bool didWork = false;
-
-            bool waitingForKeyAfterFlush = false;
             int videoBudget = headerWritten ? 2 : 64;
             EncodedPacket pkt{};
             while (videoBudget-- > 0 && videoQueue_.TryPop(pkt)) {

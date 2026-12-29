@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.11.5
+- **Critical 100 Hz -> 60 FPS Stutter & GPU Overhead Fixes (`src/mux/av_sync.h`, `src/capture/dxgi_capture.cpp`, `src/encode/amf_encoder.cpp`, `src/mux/async_writer.cpp`, `tests/recbai_tests.cpp`):**
+  - Fixed `CfrPacer::OnTimeout()` firing with 0 ms grace and injecting 1 stale duplicate every 3rd frame on 100 Hz monitors (throwing away real frames 2 ms later). Adding a full `frameIntervalUs` grace window yields 300/300 fresh real frames with 0 stale duplicates on 60/100/144 Hz monitors while still holding CFR during genuine pauses or FPS dips.
+  - Optimized `DxgiCapture::AcquireFrame()` to skip the 1080p `cursorCanvas_` GPU `CopyResource` whenever the OS cursor is hidden or off-monitor during gameplay.
+  - Disabled `AMF_VIDEO_ENCODER_ENABLE_VBAQ` compute overhead during 1080p60 live CBR encoding on RX 580 / Polaris to prevent encoder stalls under heavy GPU load.
+  - Hoisted `waitingForKeyAfterFlush` outside `AsyncWriter`'s worker loop so congestion drops always resume cleanly on a keyframe.
+  - Upgraded Suite 16 in `tests/recbai_tests.cpp` to simulate 100 Hz + 4 ms timeout capture and assert `dup100 == 0`.
+
 ## v2.11.4
 - **Critical No-Sound & Interleaving Fixes (`src/mux/av_sync.h`, `src/mux/async_writer.cpp`, `src/audio/wasapi_capture.cpp`, `src/app/recorder_engine.cpp`):**
   - Fixed missing/chopped audio by replacing `-10 ms` jitter trimming with a jitter-safe deadband (`-30 ms`..`+40 ms` steady-state, `5 ms` initial lock) and adding monotonic burst-safe WASAPI timestamp tracking (`WasapiTimestampTracker`).

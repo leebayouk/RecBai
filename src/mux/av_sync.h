@@ -152,11 +152,12 @@ struct CfrPacer {
         return true;
     }
 
-    // Returns true on capture timeout if it is time to emit a duplicate frame to hold CFR 60 FPS.
+    // Returns true on capture timeout ONLY after a full frame-interval grace period (nextDue + frameIntervalUs),
+    // so 60/100/144 Hz monitors never get preempted by stale duplicates right before a real frame arrives.
     bool OnTimeout(int64_t elapsedUs, int64_t& outPtsUs) noexcept {
         if (frameIndex == 0) return false;
         const int64_t nextDue = NextDueUs();
-        if (elapsedUs < nextDue) return false;
+        if (elapsedUs < nextDue + frameIntervalUs) return false;
         if (elapsedUs > nextDue + frameIntervalUs * 4) {
             frameIndex = static_cast<uint64_t>((std::max<int64_t>(0, elapsedUs) * targetFps) / 1'000'000LL);
         }
