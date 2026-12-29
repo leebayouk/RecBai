@@ -194,16 +194,19 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     const amf_int64 qp = static_cast<amf_int64>(std::clamp(config_.qp, 16u, 38u));
 
     if (config_.codec == VideoCodec::H264) {
+        // Use TRANSCODING usage at <=60 FPS (including live CBR streaming) so Polaris/VCN
+        // engages full-precision motion estimation instead of low-latency's fast/blurry quantizer.
         comp->SetProperty(AMF_VIDEO_ENCODER_USAGE,
-                          (highFps || config_.lowLatency) ? AMF_VIDEO_ENCODER_USAGE_LOW_LATENCY
-                                                          : AMF_VIDEO_ENCODER_USAGE_TRANSCONDING);
+                          highFps ? AMF_VIDEO_ENCODER_USAGE_LOW_LATENCY
+                                  : AMF_VIDEO_ENCODER_USAGE_TRANSCONDING);
         const auto h264Preset =
             (config_.preset == EncoderPreset::Quality)  ? AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY
           : (config_.preset == EncoderPreset::Balanced) ? AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED
           : (config_.preset == EncoderPreset::Speed)    ? AMF_VIDEO_ENCODER_QUALITY_PRESET_SPEED
           : (highFps ? AMF_VIDEO_ENCODER_QUALITY_PRESET_SPEED
-                     : (fpsNum >= 60 ? AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED
-                                     : AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY));
+                     : ((fpsNum >= 60 && config_.rateControl != RateControlMode::CBR)
+                            ? AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED
+                            : AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY));
         comp->SetProperty(AMF_VIDEO_ENCODER_QUALITY_PRESET, h264Preset);
 #ifdef AMF_VIDEO_ENCODER_INPUT_COLOR_PROFILE
         comp->SetProperty(AMF_VIDEO_ENCODER_INPUT_COLOR_PROFILE, AMF_VIDEO_CONVERTER_COLOR_PROFILE_709);
@@ -260,10 +263,23 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
                               AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CBR);
             comp->SetProperty(AMF_VIDEO_ENCODER_TARGET_BITRATE, targetBps);
             comp->SetProperty(AMF_VIDEO_ENCODER_PEAK_BITRATE, targetBps);
-            comp->SetProperty(AMF_VIDEO_ENCODER_VBV_BUFFER_SIZE, targetBps);
+            // 1.5s VBV buffer + HRD off prevents severe QP blur spikes on 2s IDR keyframes and fast pans.
+            comp->SetProperty(AMF_VIDEO_ENCODER_VBV_BUFFER_SIZE, (targetBps * 3) / 2);
             comp->SetProperty(AMF_VIDEO_ENCODER_FILLER_DATA_ENABLE, true);
-            comp->SetProperty(AMF_VIDEO_ENCODER_ENFORCE_HRD, true);
+            comp->SetProperty(AMF_VIDEO_ENCODER_ENFORCE_HRD, false);
             comp->SetProperty(AMF_VIDEO_ENCODER_HEADER_INSERTION_SPACING, gop);
+#ifdef AMF_VIDEO_ENCODER_RATE_CONTROL_SKIP_FRAME_ENABLE
+            comp->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_SKIP_FRAME_ENABLE, false);
+#endif
+#ifdef AMF_VIDEO_ENCODER_INITIAL_VBV_BUFFER_FULLNESS
+            comp->SetProperty(AMF_VIDEO_ENCODER_INITIAL_VBV_BUFFER_FULLNESS, static_cast<amf_int64>(64));
+#endif
+#ifdef AMF_VIDEO_ENCODER_MIN_QP
+            comp->SetProperty(AMF_VIDEO_ENCODER_MIN_QP, static_cast<amf_int64>(18));
+#endif
+#ifdef AMF_VIDEO_ENCODER_MAX_QP
+            comp->SetProperty(AMF_VIDEO_ENCODER_MAX_QP, static_cast<amf_int64>(40));
+#endif
         } else {
             comp->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD,
                               AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_PEAK_CONSTRAINED_VBR);
@@ -565,7 +581,7 @@ bool AmfEncoder::UpdateBitrate(uint32_t bitrateKbps) {
     if (config_.codec == VideoCodec::H264) {
         const AMF_RESULT r1 = comp->SetProperty(AMF_VIDEO_ENCODER_TARGET_BITRATE, targetBps);
         comp->SetProperty(AMF_VIDEO_ENCODER_PEAK_BITRATE, targetBps);
-        comp->SetProperty(AMF_VIDEO_ENCODER_VBV_BUFFER_SIZE, targetBps);
+        comp->SetProperty(AMF_VIDEO_ENCODER_VBV_BUFFER_SIZE, (targetBps * 3) / 2);
         if (r1 == AMF_OK) {
             config_.bitrateKbps = bitrateKbps;
             return true;

@@ -20,6 +20,7 @@ struct WriterConfig {
     AudioFormat audio{};
     AudioFormat micAudio{};
     uint32_t audioBitrateKbps = 96;
+    int32_t audioSyncOffsetMs = 0;
     bool enableAudio = true;
     bool enableSeparateTracks = false;
     bool isStream = false;

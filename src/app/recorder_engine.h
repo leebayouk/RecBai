@@ -51,6 +51,7 @@ struct RecorderConfig {
     std::wstring sysAudioDeviceId;
     std::wstring micAudioDeviceId;
     uint32_t audioBitrateKbps = 96;
+    int32_t audioSyncOffsetMs = 0;
     float systemVolume = 1.0f;  // 0.0 .. 1.5
     float micVolume = 1.0f;     // 0.0 .. 1.5
 

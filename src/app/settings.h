@@ -38,6 +38,7 @@ struct AppSettings {
     int micBoostDb = 0;                // 0, 6, or 12 dB pre-boost
     int systemVolumePct = 100;    // 0..150%
     int micVolumePct = 100;       // 0..150%
+    int audioSyncOffsetMs = 0;    // -250..+250 ms (negative = earlier audio for rhythm games)
 
     bool captureCursor = true;
     bool audioCue = true;

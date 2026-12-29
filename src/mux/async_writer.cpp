@@ -157,9 +157,21 @@ struct AudioTrackState {
     void Drain(AVFormatContext* fmtCtx, AVPacket* avPkt, std::atomic<uint64_t>& bytesWritten,
                std::atomic<bool>* ioError = nullptr) {
         if (!ctx || !stream) return;
+        const bool isLiveStream = (ioError != nullptr);
         while (avcodec_receive_packet(ctx, avPkt) == 0) {
+            // In FLV/RTMPS, timestamps are unsigned ms. FFmpeg's AAC encoder outputs a priming
+            // silence packet with pts = -1024 (-21.3 ms) that FLV shifts to 0 ms, making all real
+            // audio +21.3 ms late. Drop the negative-PTS priming packet in live FLV mode.
+            if (isLiveStream && avPkt->pts != AV_NOPTS_VALUE && avPkt->pts < 0) {
+                av_packet_unref(avPkt);
+                continue;
+            }
             avPkt->stream_index = stream->index;
             av_packet_rescale_ts(avPkt, ctx->time_base, stream->time_base);
+            if (isLiveStream) {
+                if (avPkt->pts != AV_NOPTS_VALUE && avPkt->pts < 0) avPkt->pts = 0;
+                if (avPkt->dts != AV_NOPTS_VALUE && avPkt->dts < 0) avPkt->dts = 0;
+            }
             const int pktSize = avPkt->size;
             const int wr = av_interleaved_write_frame(fmtCtx, avPkt);
             if (wr >= 0 && pktSize > 0) {
@@ -176,7 +188,8 @@ struct AudioTrackState {
                       AVFormatContext* fmtCtx,
                       AVPacket* avPkt,
                       std::atomic<uint64_t>& bytesWritten,
-                      std::atomic<bool>* ioError = nullptr) {
+                      std::atomic<bool>* ioError = nullptr,
+                      int64_t syncOffsetUs = 0) {
         if (!ctx || !frame || chunk.frameCount == 0 || firstPtsUs < 0) return;
 
         size_t frames = chunk.frameCount;
@@ -185,7 +198,8 @@ struct AudioTrackState {
         if (chunk.Samples().size() < frames * srcCh) return;
 
         size_t startFrame = 0;
-        int64_t chunkPtsUs = chunk.timestampUs;
+        // Positive syncOffsetUs delays audio; negative syncOffsetUs advances audio earlier.
+        int64_t chunkPtsUs = chunk.timestampUs + syncOffsetUs;
         if (chunkPtsUs < firstPtsUs) {
             const int64_t skipUs = firstPtsUs - chunkPtsUs;
             const int64_t skipFrames = (skipUs * ctx->sample_rate) / 1'000'000LL;
@@ -199,19 +213,24 @@ struct AudioTrackState {
             }
         }
 
-        // Tight A/V sync lock for rhythm games (5 ms initial alignment, +15 ms gap pad, -20 ms lag trim).
+        // Rhythm-game A/V sync lock: avoid inserting silence on small WASAPI jitter (only pad >35 ms
+        // live / >20 ms local) while trimming any audio lag beyond 10 ms so audio never drifts late.
+        const bool isLiveStream = (ioError != nullptr);
         const int64_t relUs = chunkPtsUs - firstPtsUs;
         const int64_t expectedSamples = (relUs * ctx->sample_rate) / 1'000'000LL;
         const int64_t queuedSamples = samplesSent + static_cast<int64_t>(fifo[0].size() - fifoOffset);
         const int64_t gapSamples = expectedSamples - queuedSamples;
-        const int64_t padThreshold = started ? (ctx->sample_rate / 66) : (ctx->sample_rate / 200);
+        const int64_t padThreshold = started
+                                         ? (isLiveStream ? (ctx->sample_rate / 28) : (ctx->sample_rate / 50))
+                                         : (ctx->sample_rate / 200);
+        const int64_t trimThreshold = -(ctx->sample_rate / 100);  // -10 ms
         const int64_t maxFillSamples = static_cast<int64_t>(ctx->sample_rate) * 10LL;
         if (gapSamples > padThreshold && gapSamples <= maxFillSamples) {
             const size_t pad = static_cast<size_t>(gapSamples);
             for (size_t c = 0; c < chCount; ++c) {
                 fifo[c].insert(fifo[c].end(), pad, 0.0f);
             }
-        } else if (started && gapSamples < -(ctx->sample_rate / 50)) {
+        } else if (started && gapSamples < trimThreshold) {
             const size_t trimFrames = std::min(frames, static_cast<size_t>(-gapSamples));
             startFrame += trimFrames;
             frames -= trimFrames;
@@ -413,7 +432,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
         AudioTrackState gameTrack{};
         AudioTrackState micTrack{};
         if (streamMode) {
-            fmtCtx->max_interleave_delta = 1'000'000;
+            fmtCtx->max_interleave_delta = 250'000;
             fmtCtx->flags |= AVFMT_FLAG_FLUSH_PACKETS;
         }
         bool silentStreamAudio = false;
@@ -636,7 +655,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             if (headerWritten) {
                 AudioChunk chunk{};
                 while (audioQueue_.TryPop(chunk)) {
-                    audioTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_, streamMode ? &ioError_ : nullptr);
+                    audioTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_, streamMode ? &ioError_ : nullptr, static_cast<int64_t>(config_.audioSyncOffsetMs) * 1000LL);
                     if (!chunk.sharedSamples && chunk.samples.capacity() > 0) {
                         chunk.samples.clear();
                         (void)freeAudioBufs_.TryPush(std::move(chunk.samples));
@@ -644,7 +663,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
                     didWork = true;
                 }
                 while (gameAudioQueue_.TryPop(chunk)) {
-                    gameTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_);
+                    gameTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_, nullptr, static_cast<int64_t>(config_.audioSyncOffsetMs) * 1000LL);
                     if (!chunk.sharedSamples && chunk.samples.capacity() > 0) {
                         chunk.samples.clear();
                         (void)freeGameAudioBufs_.TryPush(std::move(chunk.samples));
@@ -652,7 +671,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
                     didWork = true;
                 }
                 while (micAudioQueue_.TryPop(chunk)) {
-                    micTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_);
+                    micTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_, nullptr, static_cast<int64_t>(config_.audioSyncOffsetMs) * 1000LL);
                     if (!chunk.sharedSamples && chunk.samples.capacity() > 0) {
                         chunk.samples.clear();
                         (void)freeMicAudioBufs_.TryPush(std::move(chunk.samples));

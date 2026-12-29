@@ -310,7 +310,9 @@ bool WasapiCapture::Start(bool loopback,
                         int64_t chunkStartUs = nowUs - pktDurUs;
                         if (qpcPos100ns > 0) {
                             const int64_t hwUs = static_cast<int64_t>(qpcPos100ns / 10ULL);
-                            if (hwUs <= nowUs + 50'000LL && hwUs >= nowUs - 250'000LL) {
+                            // Never accept future DAC playout timestamps in loopback mode (which push audio late
+                            // by +20..50 ms in rhythm games); only use hwUs when it is within [-80 ms, +2 ms] of capture start.
+                            if (hwUs <= chunkStartUs + 2'000LL && hwUs >= nowUs - 80'000LL) {
                                 chunkStartUs = hwUs;
                             }
                         }

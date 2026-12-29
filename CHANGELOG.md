@@ -1,5 +1,20 @@
 # Changelog
 
+## v2.11.3
+- **Rhythm-Game Live Audio Sync Fix (`src/audio/wasapi_capture.cpp`, `src/mux/async_writer.h/.cpp`, `src/app/recorder_engine.h/.cpp`, `src/app/settings.h/.cpp`, `src/app/win32_ui.cpp`):**
+  - Fixed +21.3 ms FLV/RTMPS audio delay by dropping FFmpeg's negative-PTS AAC priming packet in live FLV mode so real audio starts at `0 ms` aligned with video.
+  - Fixed WASAPI loopback future-clock bias by clamping `qpcPos100ns` to never exceed capture start (`nowUs - pktDurUs + 2 ms`), preventing Windows DAC playout timestamps from injecting up to +50 ms of silence.
+  - Gated live audio pushing behind `streamReady` and rebased `sessionStartUs` immediately after the RTMPS handshake finishes so pre-connect audio never skews initial sync.
+  - Tightened audio lag trimming to `-10 ms`, reduced live `max_interleave_delta` to `250 ms`, and added a persisted **Audio Sync Offset (`-250` to `+250 ms`)** control in `Settings -> Audio`.
+
+## v2.11.2
+- **True CFR 60 FPS Live Pacing (`src/app/recorder_engine.cpp`):**
+  - Fixed `minFrameIntervalUs` to pace against `encCfg.fpsNum` instead of uncapped `config.fps`, preventing 75-165 FPS settings from over-feeding a 60 FPS CBR stream encoder.
+  - Added exact rational Constant Frame Rate (CFR) timestamping (`cfrFrameIndex * 1,000,000 / targetFps`) with GPU-cached `lastLiveNv12Tex` frame duplication on `Timeout` frames so Facebook Live receives a rock-solid 60.00 fps cadence on 100 Hz / 144 Hz monitors and during brief FPS dips.
+- **Crisper AMD AMF Live CBR Quality & Calm ABR (`src/encode/amf_encoder.cpp`, `src/app/recorder_engine.cpp`):**
+  - Switched AMD AMF H.264 <=60 FPS live CBR from `USAGE_LOW_LATENCY` / `BALANCED` to `USAGE_TRANSCONDING` / `QUALITY` preset, expanded VBV buffer to `1.5x` target bitrate, disabled `ENFORCE_HRD` and `RATE_CONTROL_SKIP_FRAME_ENABLE`, and bounded QP (`18..40`) to eliminate periodic motion blur and frame skips on RX 580 / Polaris.
+  - Tuned Dynamic Bitrate (ABR) to require sustained congestion (`pending >= 45` for 2 consecutive checks or actual drops), step down gently (`-15%`), and recover faster (`+750 Kbps` every 4s) so normal 2-second keyframe bursts on healthy connections never blur the broadcast.
+
 ## v2.11.1
 - **Facebook Live 1080p60 Ingest Fix & Optimization (`src/app/recorder_engine.cpp`, `src/encode/amf_encoder.cpp`, `src/mux/async_writer.cpp`, `src/app/settings.h/.cpp`, `src/app/win32_ui.cpp`):**
   - Changed default `StreamResolution` from `936p` (which Facebook Live downscales to 720p) to `1080p (1920x1080 FB Live)` and default `StreamBitrateKbps` to `6,000 Kbps`.

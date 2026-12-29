@@ -644,8 +644,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     LogLine("INFO", "Using encoder: %s (%ux%u @ %u fps, gop=%us)",
             encoder->Name(), encCfg.width, encCfg.height, encCfg.fpsNum, encCfg.gopSeconds);
 
-    const int64_t sessionStartUs = NowMicroseconds();
-    startTimeUs_.store(sessionStartUs, std::memory_order_relaxed);
+    std::atomic<int64_t> sessionStartUsAtom{NowMicroseconds()};
+    startTimeUs_.store(sessionStartUsAtom.load(std::memory_order_relaxed), std::memory_order_relaxed);
 
     // Declare mixer & writer before audio capture threads so destruction order is strictly reverse-safe.
     AudioMixer mixer;
@@ -653,6 +653,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     AsyncWriter writer;
     AsyncWriter streamWriter;
     std::atomic<bool> streamActive{wantStream};
+    std::atomic<bool> streamReady{false};
     std::atomic<bool> streamReconnecting{false};
     encoder->SetVideoBufferAcquirer([&](std::vector<uint8_t>& buf) {
         if (wantLocalFile) writer.AcquireVideoBuffer(buf);
@@ -670,7 +671,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         sysRunning = sysAudio.Start(true, [&](AudioChunk&& chunk) {
             if (paused_.load(std::memory_order_acquire)) return;
             chunk.timestampUs = std::max<int64_t>(
-                0, chunk.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
+                0, chunk.timestampUs - sessionStartUsAtom.load(std::memory_order_acquire) - totalPausedUs_.load(std::memory_order_relaxed));
             const float sg = systemGain_.load(std::memory_order_relaxed);
             sysPeak_.store(AudioMixer::ComputePeak(chunk.samples.data(), chunk.samples.size(), sg), std::memory_order_relaxed);
             const bool micActive = micRunning.load(std::memory_order_acquire);
@@ -703,7 +704,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                     streamChunk.sharedSamples = sharedAudio;
                     streamChunk.timestampUs = chunk.timestampUs;
                     streamChunk.frameCount = chunk.frameCount;
-                    if (streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) {
+                    if (streamReady.load(std::memory_order_acquire) && streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) {
                         if (!streamWriter.PushAudio(std::move(streamChunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
                     }
                 }
@@ -712,7 +713,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                     if (!writer.PushAudio(std::move(chunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
                 }
             } else if (wantStream) {
-                if (streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) {
+                if (streamReady.load(std::memory_order_acquire) && streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) {
                     if (!streamWriter.PushAudio(std::move(chunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
                 }
             } else {
@@ -749,13 +750,13 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                 mixer.PushMicSamples(chunk.samples.data(), chunk.frameCount, mf.sampleRate, mf.channels);
                 if (wantSepTracks) {
                     chunk.timestampUs = std::max<int64_t>(
-                        0, chunk.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
+                        0, chunk.timestampUs - sessionStartUsAtom.load(std::memory_order_acquire) - totalPausedUs_.load(std::memory_order_relaxed));
                     AudioMixer::ApplyGainInPlace(chunk.samples, mg);
                     (void)writer.PushMicAudio(std::move(chunk));
                 }
             } else {
                 chunk.timestampUs = std::max<int64_t>(
-                    0, chunk.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
+                    0, chunk.timestampUs - sessionStartUsAtom.load(std::memory_order_acquire) - totalPausedUs_.load(std::memory_order_relaxed));
                 AudioMixer::ApplyGainInPlace(chunk.samples, mg);
                 if (wantReplay || (wantStream && wantLocalFile)) {
                     auto sharedAudio = std::make_shared<const std::vector<float>>(std::move(chunk.samples));
@@ -780,7 +781,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                         if (!writer.PushAudio(std::move(chunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
                     }
                 } else if (wantStream) {
-                    if (streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) {
+                    if (streamReady.load(std::memory_order_acquire) && streamActive.load(std::memory_order_acquire) && !streamReconnecting.load(std::memory_order_acquire)) {
                         if (!streamWriter.PushAudio(std::move(chunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
                     }
                 } else {
@@ -834,6 +835,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         wCfg.audio = activeAudioFmt;
         wCfg.micAudio = micAudioFmt;
         wCfg.audioBitrateKbps = config.audioBitrateKbps;
+        wCfg.audioSyncOffsetMs = std::clamp<int32_t>(config.audioSyncOffsetMs, -250, 250);
         wCfg.enableAudio = anyAudio;
         wCfg.enableSeparateTracks = (wantSepTracks && sysRunning && micStarted);
         wCfg.isStream = false;
@@ -852,6 +854,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         sCfg.video = encCfg;
         sCfg.audio = activeAudioFmt;
         sCfg.audioBitrateKbps = 128u;
+        sCfg.audioSyncOffsetMs = std::clamp<int32_t>(config.audioSyncOffsetMs, -250, 250);
         sCfg.enableAudio = anyAudio;
         sCfg.enableSeparateTracks = false;
         sCfg.isStream = true;
@@ -864,13 +867,23 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         }
     }
 
+    const int64_t sessionStartUs = NowMicroseconds();
+    sessionStartUsAtom.store(sessionStartUs, std::memory_order_release);
+    startTimeUs_.store(sessionStartUs, std::memory_order_relaxed);
+    if (wantStream) {
+        streamReady.store(true, std::memory_order_release);
+    }
+
     MmcssGuard mmcss(L"Capture");
     TimerResolutionGuard timerRes(1);
     SetStatus(wantStream ? (wantLocalFile ? L"LIVE + REC" : L"LIVE") : L"Recording");
 
-    const int64_t minFrameIntervalUs = 1'000'000LL / static_cast<int64_t>(std::max(1u, config.fps));
+    const int64_t targetFps = static_cast<int64_t>(std::max(1u, encCfg.fpsNum));
+    const int64_t minFrameIntervalUs = 1'000'000LL / targetFps;
     const int64_t jitterToleranceUs = minFrameIntervalUs / 4;
     int64_t nextFrameDueUs = 0;
+    uint64_t cfrFrameIndex = 0;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> lastLiveNv12Tex;
     int64_t lastRateSampleUs = sessionStartUs;
     uint64_t lastRateBytes = 0;
     uint64_t totalEncodedPackets = 0;
@@ -892,6 +905,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     int64_t lastAbrCheckUs = sessionStartUs;
     int64_t lastCongestionUs = 0;
     uint64_t lastStreamDrops = 0;
+    int abrCongestStreak = 0;
 
     int reconnectAttempts = 0;
     int64_t nextReconnectUs = 0;
@@ -962,27 +976,33 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             }
         }
 
-        // Dynamic Bitrate Adaptation (OBS-style) every 1.5s based on live outbound queue depth & drops
+        // Dynamic Bitrate Adaptation (OBS-style) every 1.5s — requires sustained congestion so normal
+        // 2-second IDR keyframe bursts on healthy connections never falsely lower bitrate or blur video.
         if (streamActive.load(std::memory_order_acquire) && config.dynamicBitrate && !streamReconnecting.load(std::memory_order_acquire)) {
             const int64_t nowUs = NowMicroseconds();
             if (nowUs - lastAbrCheckUs >= 1'500'000LL) {
                 lastAbrCheckUs = nowUs;
                 const size_t pending = streamWriter.PendingVideoPackets();
                 const uint64_t curDropCount = streamWriter.VideoPacketsDropped();
-                const bool congested = (pending >= 24u) || (curDropCount > lastStreamDrops);
+                const bool hadDrop = (curDropCount > lastStreamDrops);
                 lastStreamDrops = curDropCount;
-                if (congested) {
+                if (hadDrop || pending >= 45u) {
+                    ++abrCongestStreak;
+                } else {
+                    abrCongestStreak = 0;
+                }
+                if (hadDrop || abrCongestStreak >= 2) {
                     lastCongestionUs = nowUs;
                     streamHealth_.store(static_cast<uint8_t>(StreamHealth::Congested), std::memory_order_release);
-                    const uint32_t stepped = std::max(minStreamKbps, (curStreamKbps * 4u) / 5u);
+                    const uint32_t stepped = std::max(minStreamKbps, (curStreamKbps * 17u) / 20u);
                     if (stepped < curStreamKbps && encoder->UpdateBitrate(stepped)) {
                         curStreamKbps = stepped;
                         activeBitrateKbps_.store(curStreamKbps, std::memory_order_relaxed);
-                        LogLine("WARN", "DynamicBitrate: congestion (pending=%zu), lowered CBR to %u Kbps.", pending, curStreamKbps);
+                        LogLine("WARN", "DynamicBitrate: sustained congestion (pending=%zu), lowered CBR to %u Kbps.", pending, curStreamKbps);
                     }
-                } else if (pending <= 6u && (nowUs - lastCongestionUs) >= 6'000'000LL) {
+                } else if (pending <= 8u && (nowUs - lastCongestionUs) >= 4'000'000LL) {
                     if (curStreamKbps < targetStreamKbps) {
-                        const uint32_t stepped = std::min(targetStreamKbps, curStreamKbps + 500u);
+                        const uint32_t stepped = std::min(targetStreamKbps, curStreamKbps + 750u);
                         if (encoder->UpdateBitrate(stepped)) {
                             curStreamKbps = stepped;
                             activeBitrateKbps_.store(curStreamKbps, std::memory_order_relaxed);
@@ -1017,7 +1037,12 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             }
             nextFrameDueUs = nowUs + minFrameIntervalUs;
             if (brbNv12Tex) {
-                const int64_t relPtsUs = std::max<int64_t>(0, nowUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
+                const int64_t elapsedUs = std::max<int64_t>(0, nowUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
+                const int64_t cfrPtsUs = (static_cast<int64_t>(cfrFrameIndex) * 1'000'000LL) / targetFps;
+                if (elapsedUs > cfrPtsUs + minFrameIntervalUs * 4) {
+                    cfrFrameIndex = static_cast<uint64_t>((elapsedUs * targetFps) / 1'000'000LL);
+                }
+                const int64_t relPtsUs = (static_cast<int64_t>(cfrFrameIndex++) * 1'000'000LL) / targetFps;
                 batchPackets.clear();
                 if (encoder->EncodeFrame(brbNv12Tex.Get(), relPtsUs, batchPackets)) {
                     for (auto& pkt : batchPackets) {
@@ -1078,63 +1103,108 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         }
 
         CapturedFrame frame{};
-        const uint32_t acquireTimeoutMs = (config.fps >= 120u) ? 4u : 8u;
+        const uint32_t acquireTimeoutMs = (wantStream || targetFps >= 60) ? 4u : 8u;
         const CaptureResult res = capture->AcquireFrame(acquireTimeoutMs, frame);
 
+        bool encodedDuplicateCfr = false;
+        ID3D11Texture2D* nv12Texture = nullptr;
+        int64_t relPtsUs = 0;
+
         if (res == CaptureResult::Timeout) {
-            continue;
-        }
-        if (res == CaptureResult::AccessLost) {
+            // Live CFR pacer: when the game pauses, loads, or dips under 60 FPS, duplicate the last
+            // converted NV12 frame on exact 60.00 FPS ticks so Facebook Live stays silky 60fps CFR.
+            if (wantStream && lastLiveNv12Tex && cfrFrameIndex > 0) {
+                const int64_t nowUs = NowMicroseconds();
+                const int64_t elapsedUs = std::max<int64_t>(0, nowUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
+                const int64_t nextCfrPtsUs = (static_cast<int64_t>(cfrFrameIndex) * 1'000'000LL) / targetFps;
+                if (elapsedUs >= nextCfrPtsUs) {
+                    if (elapsedUs > nextCfrPtsUs + minFrameIntervalUs * 4) {
+                        cfrFrameIndex = static_cast<uint64_t>((elapsedUs * targetFps) / 1'000'000LL);
+                    }
+                    relPtsUs = (static_cast<int64_t>(cfrFrameIndex++) * 1'000'000LL) / targetFps;
+                    nv12Texture = lastLiveNv12Tex.Get();
+                    encodedDuplicateCfr = true;
+                }
+            }
+            if (!encodedDuplicateCfr) {
+                continue;
+            }
+        } else if (res == CaptureResult::AccessLost) {
             converter.ClearInputViewCache();
             if (!capture->Recreate()) {
                 Sleep(50);
             }
             continue;
-        }
-        if (res == CaptureResult::Closed) {
+        } else if (res == CaptureResult::Closed) {
             SetStatus(L"Stopped (target window closed)");
             break;
-        }
-        if (res != CaptureResult::Frame) {
+        } else if (res != CaptureResult::Frame) {
             SetStatus(L"Stopped (capture error)");
             break;
         }
 
-        if (nextFrameDueUs > 0 && frame.timestampUs < (nextFrameDueUs - jitterToleranceUs)) {
-            capture->ReleaseFrame();
-            continue;
-        }
-        if (nextFrameDueUs == 0 || (frame.timestampUs - nextFrameDueUs) > (minFrameIntervalUs * 2)) {
-            nextFrameDueUs = frame.timestampUs + minFrameIntervalUs;
-        } else {
-            nextFrameDueUs += minFrameIntervalUs;
-        }
-
-        const int64_t relPtsUs = std::max<int64_t>(
-            0, frame.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
-
-        uint32_t cropX = 0;
-        uint32_t cropY = 0;
-        uint32_t cropW = frame.width;
-        uint32_t cropH = frame.height;
-        if (windowMonitorFallback && fallbackWindowHwnd) {
-            uint32_t cx = 0, cy = 0, cw = 0, ch = 0;
-            if (computeWindowCropOnMonitor(fallbackWindowHwnd, fallbackMonitorRect, frame.width, frame.height, cx, cy, cw, ch)) {
-                cropX = cx;
-                cropY = cy;
-                cropW = cw;
-                cropH = ch;
+        if (!encodedDuplicateCfr) {
+            if (wantStream) {
+                const int64_t elapsedUs = std::max<int64_t>(
+                    0, frame.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
+                const int64_t nextCfrPtsUs = (static_cast<int64_t>(cfrFrameIndex) * 1'000'000LL) / targetFps;
+                if (cfrFrameIndex > 0 && elapsedUs < (nextCfrPtsUs - jitterToleranceUs)) {
+                    capture->ReleaseFrame();
+                    continue;
+                }
+                if (cfrFrameIndex == 0 || elapsedUs > nextCfrPtsUs + minFrameIntervalUs * 4) {
+                    cfrFrameIndex = static_cast<uint64_t>((elapsedUs * targetFps) / 1'000'000LL);
+                }
+                relPtsUs = (static_cast<int64_t>(cfrFrameIndex++) * 1'000'000LL) / targetFps;
+            } else {
+                if (nextFrameDueUs > 0 && frame.timestampUs < (nextFrameDueUs - jitterToleranceUs)) {
+                    capture->ReleaseFrame();
+                    continue;
+                }
+                if (nextFrameDueUs == 0 || (frame.timestampUs - nextFrameDueUs) > (minFrameIntervalUs * 2)) {
+                    nextFrameDueUs = frame.timestampUs + minFrameIntervalUs;
+                } else {
+                    nextFrameDueUs += minFrameIntervalUs;
+                }
+                relPtsUs = std::max<int64_t>(
+                    0, frame.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
             }
-        } else if (gameCapturePtr && gameCapturePtr->UsingDxgi() && gameCapturePtr->TrackedWindow()) {
-            uint32_t cx = 0, cy = 0, cw = 0, ch = 0;
-            if (computeWindowCropOnMonitor(gameCapturePtr->TrackedWindow(), gameCapturePtr->ActiveMonitorRect(), frame.width, frame.height, cx, cy, cw, ch)) {
-                cropX = cx;
-                cropY = cy;
-                cropW = cw;
-                cropH = ch;
+
+            uint32_t cropX = 0;
+            uint32_t cropY = 0;
+            uint32_t cropW = frame.width;
+            uint32_t cropH = frame.height;
+            if (windowMonitorFallback && fallbackWindowHwnd) {
+                uint32_t cx = 0, cy = 0, cw = 0, ch = 0;
+                if (computeWindowCropOnMonitor(fallbackWindowHwnd, fallbackMonitorRect, frame.width, frame.height, cx, cy, cw, ch)) {
+                    cropX = cx;
+                    cropY = cy;
+                    cropW = cw;
+                    cropH = ch;
+                }
+            } else if (gameCapturePtr && gameCapturePtr->UsingDxgi() && gameCapturePtr->TrackedWindow()) {
+                uint32_t cx = 0, cy = 0, cw = 0, ch = 0;
+                if (computeWindowCropOnMonitor(gameCapturePtr->TrackedWindow(), gameCapturePtr->ActiveMonitorRect(), frame.width, frame.height, cx, cy, cw, ch)) {
+                    cropX = cx;
+                    cropY = cy;
+                    cropW = cw;
+                    cropH = ch;
+                }
+            }
+            nv12Texture = converter.Convert(frame.texture, cropW, cropH, frame.persistentTexture, cropX, cropY);
+            if (wantStream && nv12Texture) {
+                if (!lastLiveNv12Tex) {
+                    D3D11_TEXTURE2D_DESC nvDesc{};
+                    nv12Texture->GetDesc(&nvDesc);
+                    nvDesc.Usage = D3D11_USAGE_DEFAULT;
+                    nvDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                    (void)gpu.Device()->CreateTexture2D(&nvDesc, nullptr, &lastLiveNv12Tex);
+                }
+                if (lastLiveNv12Tex) {
+                    gpu.ImmediateContext()->CopyResource(lastLiveNv12Tex.Get(), nv12Texture);
+                }
             }
         }
-        ID3D11Texture2D* nv12Texture = converter.Convert(frame.texture, cropW, cropH, frame.persistentTexture, cropX, cropY);
         if (nv12Texture) {
             batchPackets.clear();
             if (encoder->EncodeFrame(nv12Texture, relPtsUs, batchPackets)) {
@@ -1204,7 +1274,9 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             }
         }
 
-        capture->ReleaseFrame();
+        if (!encodedDuplicateCfr) {
+            capture->ReleaseFrame();
+        }
     }
 
     batchPackets.clear();

@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.11.1"
+#define RECBAI_VERSION "2.11.3"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,11 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.11.1 (Latest)\n"
+    L"v2.11.3 (Latest)\n"
+    L"\u2022 Rhythm-Game Live Audio Sync Fix: eliminated the +21.3 ms AAC priming delay in FLV/RTMPS by skipping negative-PTS priming packets; clamped WASAPI loopback QPC timestamps so future DAC playout clocks can never insert artificial silence (+20-50 ms late audio); gated live audio queues until the RTMPS handshake completes and rebased sessionStartUs cleanly at stream start; tightened live audio lag trimming to -10 ms with 250 ms interleave latency; and added an Audio Sync Offset (-250 to +250 ms) control in Settings -> Audio for frame-perfect Geometry Dash beat sync.\n\n"
+    L"v2.11.2\n"
+    L"\u2022 True CFR 60 FPS Pacing & Crisp AMD AMF Live Quality: fixed frame-interval pacing using encCfg.fpsNum instead of uncapped recording FPS (preventing 100/120fps feeds into a 60fps CBR encoder); added exact 60.00 FPS Constant Frame Rate (CFR) pacing with GPU NV12 frame duplication on static/dipped frames so Facebook Live plays at true silky 60fps without 100Hz/144Hz judder; upgraded AMD AMF H.264 live CBR from Low-Latency/Balanced to Transcoding/Quality preset with 1.5s VBV headroom, skip-frame disabled, and QP 18-40 bounds to eliminate periodic motion blur on RX 580/Polaris; and tuned Dynamic Bitrate (ABR) to require sustained congestion so healthy connections never falsely drop bitrate.\n\n"
+    L"v2.11.1\n"
     L"\u2022 Facebook Live 1080p60 Streaming Fix & Optimization: changed default Stream Size from 936p (which Facebook Live downscales to 720p) to exact 1080p (1920x1080); locked live stream output dimensions in RecorderEngine so Active Game window crops or sub-1080p games always scale cleanly to exact 1920x1080 instead of dropping Facebook to 720p; added H.264 Level 4.2 for 1080p60 on AMD AMF and populated FLV videodatarate metadata in AsyncWriter; added 9,000 Kbps (1080p60 Max) bitrate preset and auto-synced Stream Size to 1080p when selecting a 1080p bitrate for Facebook Live.\n\n"
     L"v2.11.0\n"
     L"\u2022 Silky Charcoal Studio Polish & Full Audit Release: refined the charcoal + Winter Snow aesthetic with subtle frosted top-edge card sheens, organic parallax wind-gust snow drift, elastic pill-stretch toggles with per-channel accents (Blue Mic, Amber Game Audio, Green Preview), soft slider hover glow halos, blue Live hero ripples, smooth slider & tab-reveal animations, and tactile hover/press springs across all 23 remaining Library and Settings buttons; balanced multi-button rows edge-to-edge across Video, Stream, General, and aligned the Record Output Mode bar flush with the status bar; eliminated DirectWrite layoutCache_ thrashing on dynamic labels (raising cache cap to 512); fixed blank D2DERR_RECREATE_TARGET recovery and RegisterClassExW handling in D2dDropdown and TrimStudio; and made the footer hotkey strip context-aware (Live/BRB/Replay).\n\n"

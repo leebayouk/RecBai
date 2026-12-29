@@ -86,6 +86,7 @@ AppSettings LoadAppSettings() {
     s.micBoostDb = (rawBoost >= 12) ? 12 : (rawBoost >= 6 ? 6 : 0);
     s.systemVolumePct = std::clamp<int>(GetPrivateProfileIntW(kSec, L"SystemVolumePct", 100, ini.c_str()), 0, 150);
     s.micVolumePct = std::clamp<int>(GetPrivateProfileIntW(kSec, L"MicVolumePct", 100, ini.c_str()), 0, 150);
+    s.audioSyncOffsetMs = std::clamp<int>(GetPrivateProfileIntW(kSec, L"AudioSyncOffsetMs", 0, ini.c_str()), -250, 250);
 
     s.captureCursor = GetPrivateProfileIntW(kSec, L"CaptureCursor", 1, ini.c_str()) != 0;
     s.audioCue = GetPrivateProfileIntW(kSec, L"AudioCue", 1, ini.c_str()) != 0;
@@ -178,6 +179,7 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"MicBoostDb", s.micBoostDb, ini);
     WriteInt(kSec, L"SystemVolumePct", s.systemVolumePct, ini);
     WriteInt(kSec, L"MicVolumePct", s.micVolumePct, ini);
+    WriteInt(kSec, L"AudioSyncOffsetMs", s.audioSyncOffsetMs, ini);
 
     WriteInt(kSec, L"CaptureCursor", s.captureCursor ? 1 : 0, ini);
     WriteInt(kSec, L"AudioCue", s.audioCue ? 1 : 0, ini);

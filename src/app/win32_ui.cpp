@@ -98,7 +98,7 @@ enum class HitId {
     // Settings -> Audio Mixer
     AudioQualDrop, SysDevDrop, SysVolSlider,
     MicToggle, CleanMicModeBtn, MicBoostBtn, MicDevDrop, MicVolSlider,
-    SetSepTracksToggle, SetPttToggle,
+    SetSepTracksToggle, SetPttToggle, AudioSyncMinusBtn, AudioSyncResetBtn, AudioSyncPlusBtn,
     // Settings -> General & Hotkeys
     SetHkRecBtn, SetHkPauseBtn, SetHkMicBtn, SetHkReplayBtn, SetBrowseBtn, SetOpenDirBtn,
     SetCursorToggle, SetBeepToggle, SetHideToggle, SetOverlayToggle, SetOverlayCornerBtn, SetPostPopupToggle, SetPreviewToggle, SetWinterToggle,
@@ -179,7 +179,7 @@ struct UiLayout {
     D2D1_RECT_F gamePanelRc{}, micPanelRc{}, audioOptsCardRc{};
     D2D1_RECT_F audioQualDropRc{}, sysDevDropRc{}, sysVolSliderRc{}, sysVolValRc{}, sysVuRc{};
     D2D1_RECT_F micToggleRc{}, cleanMicModeRc{}, micBoostRc{}, micDevDropRc{}, micVolSliderRc{}, micVolValRc{}, micVuRc{};
-    D2D1_RECT_F setSepTracksTogRc{}, setPttTogRc{};
+    D2D1_RECT_F setSepTracksTogRc{}, setPttTogRc{}, audioSyncMinusRc{}, audioSyncValRc{}, audioSyncPlusRc{};
     // General sub-tab
     D2D1_RECT_F setHotkeysCardRc{}, setHkRecRc{}, setHkPauseRc{}, setHkMicRc{}, setHkReplayRc{}, setSavePathRc{}, setBrowseRc{}, setOpenDirRc{};
     D2D1_RECT_F setPrefsCardRc{}, setCursorTogRc{}, setBeepTogRc{}, setHideTogRc{}, setOverlayTogRc{}, setOverlayCornerRc{}, setPostPopupTogRc{}, setPreviewTogRc{}, setWinterTogRc{}, setReplayTogRc{}, setReplayDurRc{};
@@ -2182,6 +2182,7 @@ void ToggleRecording(UiState& st) {
     cfg.audioBitrateKbps = AudioPresetToBitrate(st.settings.audioQualityPreset);
     cfg.systemVolume = static_cast<float>(st.settings.systemVolumePct) / 100.0f;
     cfg.micVolume = static_cast<float>(st.settings.micVolumePct) / 100.0f;
+    cfg.audioSyncOffsetMs = std::clamp(st.settings.audioSyncOffsetMs, -250, 250);
     cfg.captureCursor = st.settings.captureCursor;
 
     cfg.autoStopSeconds = 0;
@@ -2649,7 +2650,7 @@ void ComputeLayout(UiState& st) {
             L.setBrowseRc = D2D1::RectF(aL, ay, aL + dirBtnW, ay + 30.0f);
             L.setOpenDirRc = D2D1::RectF(L.setBrowseRc.right + 8.0f, ay, aR, ay + 30.0f);
         } else if (st.settingsSubTab == 1) {
-            const float chanH = std::min(220.0f, bodyH - 122.0f);
+            const float chanH = std::min(200.0f, bodyH - 156.0f);
             L.gamePanelRc = D2D1::RectF(contentL, bodyT, leftR, bodyT + chanH);
             L.micPanelRc = D2D1::RectF(rightL, bodyT, contentR, bodyT + chanH);
             L.audioOptsCardRc = D2D1::RectF(contentL, L.gamePanelRc.bottom + 12.0f, contentR, contentB);
@@ -2681,11 +2682,16 @@ void ComputeLayout(UiState& st) {
             L.micVuRc = D2D1::RectF(mL, my, mR, my + 9.0f);
 
             const float oR = L.audioOptsCardRc.right - 16.0f;
-            const float optStep = std::clamp((L.audioOptsCardRc.bottom - L.audioOptsCardRc.top - 32.0f) * 0.5f, 36.0f, 48.0f);
-            float oy = L.audioOptsCardRc.top + 22.0f;
+            const float oH = L.audioOptsCardRc.bottom - L.audioOptsCardRc.top;
+            const float oStep = std::clamp((oH - 42.0f) / 3.0f, 34.0f, 44.0f);
+            float oy = L.audioOptsCardRc.top + 34.0f;
             L.setSepTracksTogRc = D2D1::RectF(oR - 38.0f, oy, oR, oy + 18.0f);
-            oy += optStep;
+            oy += oStep;
             L.setPttTogRc = D2D1::RectF(oR - 38.0f, oy, oR, oy + 18.0f);
+            oy += oStep;
+            L.audioSyncPlusRc = D2D1::RectF(oR - 30.0f, oy - 3.0f, oR, oy + 21.0f);
+            L.audioSyncValRc = D2D1::RectF(L.audioSyncPlusRc.left - 62.0f, oy - 3.0f, L.audioSyncPlusRc.left - 4.0f, oy + 21.0f);
+            L.audioSyncMinusRc = D2D1::RectF(L.audioSyncValRc.left - 34.0f, oy - 3.0f, L.audioSyncValRc.left - 4.0f, oy + 21.0f);
         } else if (st.settingsSubTab == 2) {
             L.streamDestCardRc = D2D1::RectF(contentL, bodyT, leftR, contentB);
             L.streamQualCardRc = D2D1::RectF(rightL, bodyT, contentR, contentB);
@@ -2866,6 +2872,9 @@ bool GetRectForHit(const UiState& st, HitId id, D2D1_RECT_F& outRc, float& outRa
         case HitId::SetReplayDurBtn: outRc = L.setReplayDurRc; outRad = 6.0f; return true;
         case HitId::SetSepTracksToggle: outRc = L.setSepTracksTogRc; outRad = 9.0f; return true;
         case HitId::SetPttToggle: outRc = L.setPttTogRc; outRad = 9.0f; return true;
+        case HitId::AudioSyncMinusBtn: outRc = L.audioSyncMinusRc; outRad = 6.0f; return true;
+        case HitId::AudioSyncResetBtn: outRc = L.audioSyncValRc; outRad = 6.0f; return true;
+        case HitId::AudioSyncPlusBtn: outRc = L.audioSyncPlusRc; outRad = 6.0f; return true;
         case HitId::SetCheckUpdateBtn: outRc = L.setCheckUpdRc; return true;
         case HitId::SetWhatsNewBtn: outRc = L.setWhatsNewRc; return true;
         case HitId::SetAboutBtn: outRc = L.setAboutRc; return true;
@@ -2973,6 +2982,9 @@ HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClip
             if (PtInDipRect(x, y, L.micVolSliderRc)) return HitId::MicVolSlider;
             if (PtInDipRect(x, y, L.setSepTracksTogRc)) return HitId::SetSepTracksToggle;
             if (PtInDipRect(x, y, L.setPttTogRc)) return HitId::SetPttToggle;
+            if (PtInDipRect(x, y, L.audioSyncMinusRc)) return HitId::AudioSyncMinusBtn;
+            if (PtInDipRect(x, y, L.audioSyncValRc)) return HitId::AudioSyncResetBtn;
+            if (PtInDipRect(x, y, L.audioSyncPlusRc)) return HitId::AudioSyncPlusBtn;
         } else if (st.settingsSubTab == 2) {
             if (PtInDipRect(x, y, L.streamServiceDropRc)) return HitId::StreamServiceDrop;
             if (PtInDipRect(x, y, L.streamUrlPasteRc)) return HitId::StreamUrlPasteBtn;
@@ -3105,7 +3117,7 @@ std::vector<HitId> GetFocusableOrder(const UiState& st) {
         } else if (st.settingsSubTab == 1) {
             for (HitId id : {HitId::AudioQualDrop, HitId::SysDevDrop, HitId::SysVolSlider,
                              HitId::MicToggle, HitId::CleanMicModeBtn, HitId::MicBoostBtn, HitId::MicDevDrop, HitId::MicVolSlider,
-                             HitId::SetSepTracksToggle, HitId::SetPttToggle}) {
+                             HitId::SetSepTracksToggle, HitId::SetPttToggle, HitId::AudioSyncMinusBtn, HitId::AudioSyncResetBtn, HitId::AudioSyncPlusBtn}) {
                 candidates.push_back(id);
             }
         } else if (st.settingsSubTab == 2) {
@@ -3905,6 +3917,21 @@ void PaintMainWindowD2d(UiState& st) {
             };
             drawAudioOpt(L.setSepTracksTogRc, HitId::SetSepTracksToggle, L"Separate Audio Tracks", L"Save Mixed (Track 1) + Game (Track 2) + Mic (Track 3) in MP4/MKV", st.animTogSepTracks);
             drawAudioOpt(L.setPttTogRc, HitId::SetPttToggle, L"Push-to-Talk Mic Mode", L"Keep mic muted during recording until Mic Hotkey is held down", st.animTogPtt);
+            R.DrawLabel(L"Audio Sync Offset", D2D1::RectF(oL, L.audioSyncValRc.top - 2.0f, L.audioSyncMinusRc.left - 12.0f, L.audioSyncValRc.top + 14.0f), TextStyle::Body, theme::kText);
+            R.DrawLabel(L"Use negative ms if game audio feels late on stream (click value to reset)", D2D1::RectF(oL, L.audioSyncValRc.top + 14.0f, L.audioSyncMinusRc.left - 12.0f, L.audioSyncValRc.top + 28.0f), TextStyle::Caption, theme::kTextMuted);
+            R.DrawButton(pressRc(L.audioSyncMinusRc, HitId::AudioSyncMinusBtn), 6.0f, L"-",
+                         btnFill(HitId::AudioSyncMinusBtn, theme::kSurface, theme::kSurfaceHover),
+                         theme::LerpColor(theme::kCardBorder, theme::kAccentAmber, hovT(HitId::AudioSyncMinusBtn) * 0.6f), theme::kText, TextStyle::SmallBold, rec);
+            wchar_t syncBuf[24]{};
+            if (st.settings.audioSyncOffsetMs > 0) std::swprintf(syncBuf, 24, L"+%d ms", st.settings.audioSyncOffsetMs);
+            else std::swprintf(syncBuf, 24, L"%d ms", st.settings.audioSyncOffsetMs);
+            R.DrawButton(pressRc(L.audioSyncValRc, HitId::AudioSyncResetBtn), 6.0f, syncBuf,
+                         btnFill(HitId::AudioSyncResetBtn, theme::kWell, theme::kSurface),
+                         (st.settings.audioSyncOffsetMs != 0) ? theme::kAccentAmber : theme::kCardBorder,
+                         (st.settings.audioSyncOffsetMs != 0) ? theme::kAccentAmberHi : theme::kTextSec, TextStyle::Caption, rec);
+            R.DrawButton(pressRc(L.audioSyncPlusRc, HitId::AudioSyncPlusBtn), 6.0f, L"+",
+                         btnFill(HitId::AudioSyncPlusBtn, theme::kSurface, theme::kSurfaceHover),
+                         theme::LerpColor(theme::kCardBorder, theme::kAccentAmber, hovT(HitId::AudioSyncPlusBtn) * 0.6f), theme::kText, TextStyle::SmallBold, rec);
         } else if (st.settingsSubTab == 2) {
             R.DrawCard(L.streamDestCardRc, 12.0f, theme::kCard, theme::kCardBorder);
             const float sL = L.streamDestCardRc.left + 16.0f;
@@ -4847,6 +4874,20 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             StartUiAnimation(st);
             SetUiStatus(st, st.settings.separateAudioTracks ? L"Separate Game & Mic tracks enabled." : L"Single mixed audio track enabled.");
             return;
+        case HitId::AudioSyncMinusBtn:
+        case HitId::AudioSyncResetBtn:
+        case HitId::AudioSyncPlusBtn: {
+            if (rec) return;
+            if (id == HitId::AudioSyncMinusBtn) st.settings.audioSyncOffsetMs = std::max(-250, st.settings.audioSyncOffsetMs - 10);
+            else if (id == HitId::AudioSyncPlusBtn) st.settings.audioSyncOffsetMs = std::min(250, st.settings.audioSyncOffsetMs + 10);
+            else st.settings.audioSyncOffsetMs = 0;
+            SaveAppSettings(st.settings);
+            wchar_t sbuf[64]{};
+            std::swprintf(sbuf, 64, L"Audio Sync Offset set to %+d ms.", st.settings.audioSyncOffsetMs);
+            SetUiStatus(st, sbuf);
+            RequestRepaint(st);
+            return;
+        }
         case HitId::SetPttToggle:
             if (rec) return;
             st.settings.pushToTalk = !st.settings.pushToTalk;
