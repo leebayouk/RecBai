@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.11.0
+- **Silky Direct2D Rendering & Animation Polish (`src/ui/d2d_renderer.h/.cpp`, `src/app/win32_ui.cpp`):**
+  - Added subtle 1px frosted top-edge sheens on charcoal studio cards, soft hover glow halos on sliders, elastic horizontal pill-stretch mid-transition with per-channel accents (Blue Mic, Amber Game Audio, Green Preview) on toggle switches, blue expanding ripples on the Live hero button, and gentle parallax wind gusts on the Winter Snow overlay.
+  - Added smooth slider thumb interpolation (`animQualSlider`, `animSysVolSlider`, `animMicVolSlider`), subtle tab/sub-tab slide-in reveal (`animTabReveal` via GPU `SetTranslateY`), and full `pressRc()` / `btnFill()` tactile springs across all 23 previously unanimated buttons in Library and Settings.
+- **Balanced Button Arrangement & Context-Aware Footer (`src/app/win32_ui.cpp`):**
+  - Baseline-aligned the Left Studio Control `OUTPUT MODE` bar flush with the Right Mixer status bar, and expanded multi-button rows in `Settings -> Video` (`Choose Folder | Open Folder`), `Settings -> Stream` (`Paste URL | Reset FB | Test Server`, `Paste Key | Show | Clear`), and `Settings -> General` (`Check Updates | What's New | About`) cleanly edge-to-edge.
+  - Updated the footer hotkey strip to adapt dynamically (`Live`/`BRB` in streaming mode and appending `Replay` when Instant Replay is enabled) and refreshed the About card description.
+- **Codebase Audit Fixes & Cache Optimization (`src/ui/d2d_renderer.cpp`, `src/ui/d2d_dropdown.cpp`, `src/ui/trim_studio.cpp`, `src/app/win32_ui.cpp`):**
+  - Eliminated DirectWrite `layoutCache_` thrashing by disabling caching on dynamic labels (`pctBuf`, `qSubBuf`, `hdr`, `searchDisp`) and raising the static label cache capacity from 256 to 512.
+  - Fixed blank popups after `D2DERR_RECREATE_TARGET` and `ERROR_CLASS_ALREADY_EXISTS` handling in both `D2dDropdown` and `TrimStudio`.
+
 ## v2.10.2
 - **Scrollable What's New & InfoDialog Optimizations (`src/ui/info_dialogs.h/.cpp`):**
   - Added full vertical scrolling for long release notes via `WM_MOUSEWHEEL` (eased smooth scroll with idle-zero timer), keyboard navigation (`Up`/`Down`/`PageUp`/`PageDown`/`Home`/`End`), and a slim Direct2D scrollbar with draggable thumb and click-to-jump track.

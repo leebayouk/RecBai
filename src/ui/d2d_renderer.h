@@ -140,6 +140,7 @@ public:
     void Clear(const D2D1_COLOR_F& col);
     void PushClip(const D2D1_RECT_F& rc);
     void PopClip();
+    void SetTranslateY(float dy);
     void FillRoundRect(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& fill);
     void StrokeRoundRect(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& border, float strokeWidth = 1.0f);
     void StrokeDashedRoundRect(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& border, float strokeWidth = 1.0f);
@@ -153,7 +154,9 @@ public:
                     const D2D1_COLOR_F& textCol,
                     TextStyle style = TextStyle::Body,
                     bool disabled = false);
-    void DrawToggleSwitchAnimated(const D2D1_RECT_F& rc, float animT, bool hovered, bool disabled);
+    void DrawToggleSwitchAnimated(const D2D1_RECT_F& rc, float animT, bool hovered, bool disabled,
+                                  const D2D1_COLOR_F& onColor = theme::kAccentAmber,
+                                  const D2D1_COLOR_F& onHoverColor = theme::kAccentAmberHi);
     void DrawCheckbox(const D2D1_RECT_F& rc, bool checked, bool hovered);
     void DrawSlider(const D2D1_RECT_F& rc, float normValue, const D2D1_COLOR_F& accent, bool hovered, bool disabled);
     void DrawSegmentedVuMeter(const D2D1_RECT_F& rc, float peakLevel, int segments = 24, float peakHold = -1.0f);

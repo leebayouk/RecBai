@@ -161,6 +161,9 @@ void D2dDropdown::Paint() {
     if (hr == D2DERR_RECREATE_TARGET) {
         rt_.Reset();
         brush_.Reset();
+        if (hwnd_ && IsWindow(hwnd_)) {
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
     }
 }
 
@@ -374,7 +377,7 @@ bool D2dDropdown::Open(HWND ownerHwnd,
         wc.hInstance = hInst;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.lpszClassName = kClass;
-        if (RegisterClassExW(&wc)) {
+        if (RegisterClassExW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
             classRegistered = true;
         }
     }

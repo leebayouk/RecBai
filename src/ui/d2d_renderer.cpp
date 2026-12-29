@@ -749,6 +749,11 @@ void D2dRenderer::PopClip() {
     if (d2dCtx_) d2dCtx_->PopAxisAlignedClip();
 }
 
+void D2dRenderer::SetTranslateY(float dy) {
+    if (!d2dCtx_) return;
+    d2dCtx_->SetTransform(std::fabs(dy) > 0.05f ? D2D1::Matrix3x2F::Translation(0.0f, dy) : D2D1::Matrix3x2F::Identity());
+}
+
 void D2dRenderer::FillRoundRect(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& fill) {
     if (!d2dCtx_ || !brush_) return;
     brush_->SetColor(fill);
@@ -780,6 +785,15 @@ void D2dRenderer::StrokeDashedRoundRect(const D2D1_RECT_F& rc, float radius, con
 void D2dRenderer::DrawCard(const D2D1_RECT_F& rc, float radius, const D2D1_COLOR_F& fill, const D2D1_COLOR_F& border) {
     FillRoundRect(rc, radius, fill);
     StrokeRoundRect(rc, radius, border, 1.0f);
+    const float w = rc.right - rc.left;
+    const float h = rc.bottom - rc.top;
+    if (d2dCtx_ && brush_ && h >= 52.0f && w >= radius * 2.0f + 16.0f && fill.a >= 0.95f) {
+        brush_->SetColor(theme::Rgba(210, 232, 255, 0.055f));
+        const float padX = std::max(radius, 8.0f);
+        d2dCtx_->DrawLine(D2D1::Point2F(rc.left + padX, rc.top + 1.0f),
+                          D2D1::Point2F(rc.right - padX, rc.top + 1.0f),
+                          brush_.Get(), 1.0f);
+    }
 }
 
 void D2dRenderer::DrawFocusRing(const D2D1_RECT_F& rc, float radius) {
@@ -803,30 +817,44 @@ void D2dRenderer::DrawButton(const D2D1_RECT_F& rc,
     }
 }
 
-void D2dRenderer::DrawToggleSwitchAnimated(const D2D1_RECT_F& rc, float animT, bool hovered, bool disabled) {
+void D2dRenderer::DrawToggleSwitchAnimated(const D2D1_RECT_F& rc,
+                                           float animT,
+                                           bool hovered,
+                                           bool disabled,
+                                           const D2D1_COLOR_F& onColor,
+                                           const D2D1_COLOR_F& onHoverColor) {
     if (!d2dCtx_ || !brush_) return;
     const float t = std::clamp(animT, 0.0f, 1.0f);
     const float h = rc.bottom - rc.top;
     const float rad = h * 0.5f;
 
     const D2D1_COLOR_F offFill = hovered ? theme::kSurfaceHover : theme::kSurface;
-    const D2D1_COLOR_F onFill = hovered ? theme::kAccentAmberHi : theme::kAccentAmber;
+    const D2D1_COLOR_F onFill = hovered ? onHoverColor : onColor;
     D2D1_COLOR_F trackFill = theme::LerpColor(offFill, onFill, t);
     D2D1_COLOR_F trackBorder = theme::LerpColor(theme::kCardBorder, onFill, t);
     if (disabled) {
         trackFill = theme::kDisabledBg;
         trackBorder = theme::kCardBorder;
     }
-    DrawCard(rc, rad, trackFill, trackBorder);
+    FillRoundRect(rc, rad, trackFill);
+    StrokeRoundRect(rc, rad, trackBorder, 1.0f);
 
     const float baseR = (h - 6.0f) * 0.5f;
-    const float thumbR = (hovered && !disabled) ? (baseR + 0.5f) : baseR;
+    const float thumbR = (hovered && !disabled) ? (baseR + 0.55f) : baseR;
     const float leftCx = rc.left + 3.0f + baseR;
     const float rightCx = rc.right - 3.0f - baseR;
     const float cx = leftCx + (rightCx - leftCx) * t;
     const float cy = (rc.top + rc.bottom) * 0.5f;
+
+    // Subtle elastic horizontal pill-stretch mid-transition for silky macOS/Fluent feel
+    const float stretch = std::sin(t * 3.14159265f) * 2.2f;
     brush_->SetColor(disabled ? theme::kDisabledText : theme::kText);
-    d2dCtx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), thumbR, thumbR), brush_.Get());
+    if (stretch > 0.15f) {
+        const D2D1_RECT_F pill{cx - thumbR - stretch, cy - thumbR, cx + thumbR + stretch, cy + thumbR};
+        d2dCtx_->FillRoundedRectangle(D2D1::RoundedRect(pill, thumbR, thumbR), brush_.Get());
+    } else {
+        d2dCtx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), thumbR, thumbR), brush_.Get());
+    }
 }
 
 void D2dRenderer::DrawCheckbox(const D2D1_RECT_F& rc, bool checked, bool hovered) {
@@ -869,6 +897,12 @@ void D2dRenderer::DrawSlider(const D2D1_RECT_F& rc,
         FillRoundRect(fillRc, 2.0f, disabled ? theme::kDisabledText : accent);
     }
 
+    if (hovered && !disabled) {
+        D2D1_COLOR_F halo = accent;
+        halo.a = 0.24f;
+        brush_->SetColor(halo);
+        d2dCtx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumbX, cy), thumbR + 4.0f, thumbR + 4.0f), brush_.Get());
+    }
     brush_->SetColor(disabled ? theme::kDisabledText : (hovered ? theme::kText : theme::Rgba(226, 232, 240)));
     d2dCtx_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumbX, cy), thumbR, thumbR), brush_.Get());
     if (!disabled) {
@@ -990,7 +1024,7 @@ void D2dRenderer::DrawLabel(const std::wstring& text,
         } else {
             auto layout = buildLayout();
             if (!layout) return;
-            if (layoutCache_.size() >= 256) {
+            if (layoutCache_.size() >= 512) {
                 layoutCache_.clear();
             }
             layoutPtr = layout.Get();
@@ -1207,7 +1241,7 @@ void D2dRenderer::DrawHeroRecordButton(D2D1_POINT_2F center,
             const float ripR = r + 6.0f + eased * (baseRadius * 0.72f);
             const float alpha = (1.0f - ph) * (1.0f - ph) * 0.58f;
             if (alpha > 0.01f) {
-                brush_->SetColor(theme::Rgba(255, 82, 76, alpha));
+                brush_->SetColor(liveMode ? theme::Rgba(74, 178, 255, alpha) : theme::Rgba(255, 82, 76, alpha));
                 d2dCtx_->DrawEllipse(D2D1::Ellipse(center, ripR, ripR), brush_.Get(), 1.8f * (1.0f - ph * 0.4f));
             }
         }
@@ -1321,9 +1355,12 @@ void D2dRenderer::DrawWinterSnowOverlay(float timeSec) {
 
     const float spanH = dipH_ + 24.0f;
     const float spanW = dipW_ + 20.0f;
+    const float gustX = std::sin(timeSec * 0.24f) * 5.5f;
     for (const auto& f : kTable) {
         const float y = std::fmod(f.uY * spanH + timeSec * f.speedY, spanH) - 12.0f;
-        float x = std::fmod(f.uX * dipW_ + std::sin(timeSec * f.swayFreq + f.uPhase) * f.swayAmp + timeSec * f.driftX, spanW);
+        const float depthScale = f.nearLayer ? 1.35f : 0.75f;
+        float x = std::fmod(f.uX * dipW_ + std::sin(timeSec * f.swayFreq + f.uPhase) * f.swayAmp +
+                            timeSec * f.driftX + gustX * depthScale, spanW);
         if (x < 0.0f) x += spanW;
         x -= 10.0f;
 

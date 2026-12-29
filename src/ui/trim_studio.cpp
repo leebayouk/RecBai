@@ -633,6 +633,9 @@ void TrimStudio::Paint() {
             std::lock_guard<std::mutex> lock(previewMutex_);
             if (!previewBgra_.empty()) previewDirty_ = true;
         }
+        if (hwnd_ && IsWindow(hwnd_)) {
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
     }
 }
 
@@ -1165,7 +1168,7 @@ bool TrimStudio::Open(HWND ownerHwnd,
         wc.hInstance = hInst;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.lpszClassName = kClass;
-        if (RegisterClassExW(&wc)) reg = true;
+        if (RegisterClassExW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) reg = true;
     }
 
     const int pw = ui::DipToPx(dipW_, dpi_);
