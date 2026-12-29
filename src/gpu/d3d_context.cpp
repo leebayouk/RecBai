@@ -47,8 +47,19 @@ void ForEachAdapter(Fn&& fn) {
 
 bool D3DContext::SetGpuThreadPriority(int priority) noexcept {
     if (!dxgiDevice_) return false;
-    const int clamped = std::clamp(priority, -7, 7);
-    return SUCCEEDED(dxgiDevice_->SetGPUThreadPriority(clamped));
+    const int requested = std::clamp(priority, -7, 7);
+    if (SUCCEEDED(dxgiDevice_->SetGPUThreadPriority(requested))) {
+        LogLine("INFO", "D3DContext: GPU thread priority set to %+d.", requested);
+        return true;
+    }
+    // Without elevated privileges Windows may cap high positive priorities; step down cleanly.
+    for (int fallback : {2, 1}) {
+        if (fallback < requested && SUCCEEDED(dxgiDevice_->SetGPUThreadPriority(fallback))) {
+            LogLine("INFO", "D3DContext: GPU thread priority %+d fell back to %+d.", requested, fallback);
+            return true;
+        }
+    }
+    return false;
 }
 
 void D3DContext::Reset() noexcept {

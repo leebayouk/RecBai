@@ -205,10 +205,17 @@ bool RecorderEngine::Start(const RecorderConfig& config) {
     micGain_.store(std::clamp(config.micVolume, 0.0f, 1.5f), std::memory_order_relaxed);
     micMuted_.store(config.startMicMuted, std::memory_order_release);
     liveBitrateMbps_.store(0.0, std::memory_order_relaxed);
+    liveEncodedFps_.store(0.0, std::memory_order_relaxed);
+    liveUniqueFps_.store(0.0, std::memory_order_relaxed);
+    liveEncodeMs_.store(0.0, std::memory_order_relaxed);
     sysPeak_.store(0.0f, std::memory_order_relaxed);
     micPeak_.store(0.0f, std::memory_order_relaxed);
 
     framesProcessed_.store(0, std::memory_order_relaxed);
+    uniqueFrames_.store(0, std::memory_order_relaxed);
+    liveEncodedFps_.store(0.0, std::memory_order_relaxed);
+    liveUniqueFps_.store(0.0, std::memory_order_relaxed);
+    liveEncodeMs_.store(0.0, std::memory_order_relaxed);
     bytesWritten_.store(0, std::memory_order_relaxed);
     videoDrops_.store(0, std::memory_order_relaxed);
     audioDrops_.store(0, std::memory_order_relaxed);
@@ -239,6 +246,9 @@ void RecorderEngine::Stop() {
     sysPeak_.store(0.0f, std::memory_order_relaxed);
     micPeak_.store(0.0f, std::memory_order_relaxed);
     liveBitrateMbps_.store(0.0, std::memory_order_relaxed);
+    liveEncodedFps_.store(0.0, std::memory_order_relaxed);
+    liveUniqueFps_.store(0.0, std::memory_order_relaxed);
+    liveEncodeMs_.store(0.0, std::memory_order_relaxed);
     streaming_.store(false, std::memory_order_release);
     brbActive_.store(false, std::memory_order_release);
     replayActive_.store(false, std::memory_order_release);
@@ -368,8 +378,11 @@ RecorderStats RecorderEngine::GetStats() const {
     stats.recording = running_.load(std::memory_order_acquire);
     stats.paused = paused_.load(std::memory_order_acquire);
     stats.framesProcessed = framesProcessed_.load(std::memory_order_relaxed);
+    stats.uniqueFrames = uniqueFrames_.load(std::memory_order_relaxed);
     stats.bytesWritten = bytesWritten_.load(std::memory_order_relaxed);
     stats.bitrateMbps = liveBitrateMbps_.load(std::memory_order_relaxed);
+    stats.uniqueFps = liveUniqueFps_.load(std::memory_order_relaxed);
+    stats.encodeMs = liveEncodeMs_.load(std::memory_order_relaxed);
     stats.micMuted = micMuted_.load(std::memory_order_acquire);
     stats.videoDrops = videoDrops_.load(std::memory_order_relaxed);
     stats.audioDrops = audioDrops_.load(std::memory_order_relaxed);
@@ -381,7 +394,10 @@ RecorderStats RecorderEngine::GetStats() const {
         const int64_t nowUs = stats.paused ? pauseStartUs_.load(std::memory_order_relaxed) : NowMicroseconds();
         const int64_t activeUs = std::max<int64_t>(0, nowUs - startUs - totalPausedUs_.load(std::memory_order_relaxed));
         stats.elapsedSec = static_cast<double>(activeUs) / 1'000'000.0;
-        if (stats.elapsedSec > 0.05) {
+        const double winFps = liveEncodedFps_.load(std::memory_order_relaxed);
+        if (winFps > 0.1) {
+            stats.avgFps = winFps;
+        } else if (stats.elapsedSec > 0.05) {
             stats.avgFps = static_cast<double>(stats.framesProcessed) / stats.elapsedSec;
         }
     }
@@ -435,7 +451,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         LogLine("WARN", "Fallback to primary adapter %u after adapter %u failed D3D11 init.",
                 config.adapterIndex, activeAdapter);
     }
-    (void)gpu.SetGpuThreadPriority(1);
+    (void)gpu.SetGpuThreadPriority(5);
 
     std::unique_ptr<ICaptureSource> capture;
     GameCaptureSource* gameCapturePtr = nullptr;
@@ -538,7 +554,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                     finishWithError(L"Error: Failed to reinitialize Direct3D 11 for monitor capture.");
                     return;
                 }
-                (void)gpu.SetGpuThreadPriority(1);
+                (void)gpu.SetGpuThreadPriority(5);
             }
 
             auto dxgi = std::make_unique<DxgiCapture>();
@@ -875,18 +891,118 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
 
     MmcssGuard mmcss(L"Capture");
     TimerResolutionGuard timerRes(1);
+    HighResWaitableTimer highResTimer;
+    if (wantStream) {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        LogLine("INFO", "RecorderEngine: Decoupled %u.00 Hz live encode loop ready (highResTimer=%d).",
+                encCfg.fpsNum, highResTimer.IsHighRes() ? 1 : 0);
+    }
     SetStatus(wantStream ? (wantLocalFile ? L"LIVE + REC" : L"LIVE") : L"Recording");
 
     CfrPacer cfrPacer(encCfg.fpsNum);
     const int64_t minFrameIntervalUs = cfrPacer.frameIntervalUs;
     const int64_t jitterToleranceUs = cfrPacer.jitterToleranceUs;
     int64_t nextFrameDueUs = 0;
-    ID3D11Texture2D* lastLiveNv12Ptr = nullptr;  // Zero-copy pointer into ColorConverter's persistent NV12 pool
+    uint64_t liveTickIndex = 0;
+    uint64_t lastEncodedMailboxSeq = 0;
     int64_t lastRateSampleUs = sessionStartUs;
+    int64_t lastDiagLogUs = sessionStartUs;
     uint64_t lastRateBytes = 0;
+    uint64_t lastRateFrames = 0;
+    uint64_t lastRateUnique = 0;
+    double emaEncodeMs = 0.0;
     uint64_t totalEncodedPackets = 0;
     bool autoStopped = false;
     bool wasLoopPaused = false;
+
+    // Decoupled triple-buffer NV12 mailbox + Capture Producer Thread for live streaming.
+    // Completely isolates 100/144 Hz capture arrival timing from exact 60.000 Hz encode ticks.
+    TripleBufferMailbox liveMailbox;
+    std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 3> liveMailboxTex;
+    std::atomic<bool> liveCapStop{false};
+    std::atomic<bool> liveCapClosed{false};
+    std::atomic<bool> liveCapError{false};
+    std::thread liveCapThread;
+    struct LiveCapJoinGuard {
+        std::atomic<bool>& stopFlag;
+        std::thread& t;
+        ~LiveCapJoinGuard() {
+            stopFlag.store(true, std::memory_order_release);
+            if (t.joinable()) t.join();
+        }
+    } liveCapGuard{liveCapStop, liveCapThread};
+
+    if (wantStream) {
+        liveCapThread = std::thread([&]() {
+            winrt::init_apartment(winrt::apartment_type::multi_threaded);
+            struct WinrtUninitGuard { ~WinrtUninitGuard() { winrt::uninit_apartment(); } } comGuard;
+            MmcssGuard capMmcss(L"Capture");
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+
+            while (!liveCapStop.load(std::memory_order_acquire) &&
+                   !stopRequested_.load(std::memory_order_acquire)) {
+                if (paused_.load(std::memory_order_acquire) || brbActive_.load(std::memory_order_acquire)) {
+                    Sleep(8);
+                    continue;
+                }
+                CapturedFrame capFrame{};
+                const CaptureResult cRes = capture->AcquireFrame(8u, capFrame);
+                if (cRes == CaptureResult::Timeout) {
+                    continue;
+                }
+                if (cRes == CaptureResult::AccessLost) {
+                    liveMailbox.Reset();
+                    converter.ClearInputViewCache();
+                    if (!capture->Recreate()) {
+                        Sleep(40);
+                    }
+                    continue;
+                }
+                if (cRes == CaptureResult::Closed) {
+                    liveCapClosed.store(true, std::memory_order_release);
+                    break;
+                }
+                if (cRes != CaptureResult::Frame) {
+                    liveCapError.store(true, std::memory_order_release);
+                    break;
+                }
+
+                uint32_t cropX = 0, cropY = 0;
+                uint32_t cropW = capFrame.width;
+                uint32_t cropH = capFrame.height;
+                if (windowMonitorFallback && fallbackWindowHwnd) {
+                    uint32_t cx = 0, cy = 0, cw = 0, ch = 0;
+                    if (computeWindowCropOnMonitor(fallbackWindowHwnd, fallbackMonitorRect, capFrame.width, capFrame.height, cx, cy, cw, ch)) {
+                        cropX = cx; cropY = cy; cropW = cw; cropH = ch;
+                    }
+                } else if (gameCapturePtr && gameCapturePtr->UsingDxgi() && gameCapturePtr->TrackedWindow()) {
+                    uint32_t cx = 0, cy = 0, cw = 0, ch = 0;
+                    if (computeWindowCropOnMonitor(gameCapturePtr->TrackedWindow(), gameCapturePtr->ActiveMonitorRect(), capFrame.width, capFrame.height, cx, cy, cw, ch)) {
+                        cropX = cx; cropY = cy; cropW = cw; cropH = ch;
+                    }
+                }
+
+                ID3D11Texture2D* convNv12 = converter.Convert(capFrame.texture, cropW, cropH, capFrame.persistentTexture, cropX, cropY);
+                if (convNv12) {
+                    const int wSlot = liveMailbox.AcquireWriteSlot();
+                    if (!liveMailboxTex[static_cast<size_t>(wSlot)]) {
+                        D3D11_TEXTURE2D_DESC nvDesc{};
+                        convNv12->GetDesc(&nvDesc);
+                        nvDesc.Usage = D3D11_USAGE_DEFAULT;
+                        nvDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                        (void)gpu.Device()->CreateTexture2D(&nvDesc, nullptr, &liveMailboxTex[static_cast<size_t>(wSlot)]);
+                    }
+                    if (liveMailboxTex[static_cast<size_t>(wSlot)]) {
+                        gpu.ImmediateContext()->CopyResource(liveMailboxTex[static_cast<size_t>(wSlot)].Get(), convNv12);
+                        gpu.ImmediateContext()->Flush();
+                        liveMailbox.PublishWriteSlot();
+                        uniqueFrames_.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+                capture->ReleaseFrame();
+            }
+        });
+    }
 
     const uint64_t effectiveMaxBytes = (config.autoStopBytes > 0)
                                            ? (config.autoStopBytes * 96ULL) / 100ULL
@@ -1036,8 +1152,11 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             nextFrameDueUs = nowUs + minFrameIntervalUs;
             if (brbNv12Tex) {
                 const int64_t elapsedUs = std::max<int64_t>(0, nowUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
-                int64_t relPtsUs = elapsedUs;
-                (void)cfrPacer.OnCapturedFrame(elapsedUs, relPtsUs);
+                const int64_t tickRelUs = (static_cast<int64_t>(liveTickIndex) * 1'000'000LL) / cfrPacer.targetFps;
+                if (elapsedUs > tickRelUs + minFrameIntervalUs * 4) {
+                    liveTickIndex = static_cast<uint64_t>((elapsedUs * cfrPacer.targetFps) / 1'000'000LL);
+                }
+                const int64_t relPtsUs = (static_cast<int64_t>(liveTickIndex++) * 1'000'000LL) / cfrPacer.targetFps;
                 batchPackets.clear();
                 if (encoder->EncodeFrame(brbNv12Tex.Get(), relPtsUs, batchPackets)) {
                     for (auto& pkt : batchPackets) {
@@ -1097,64 +1216,75 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             continue;
         }
 
-        CapturedFrame frame{};
-        const uint32_t acquireTimeoutMs = (wantStream || cfrPacer.targetFps >= 60) ? 4u : 8u;
-        const CaptureResult res = capture->AcquireFrame(acquireTimeoutMs, frame);
-
-        bool encodedDuplicateCfr = false;
+        bool needsReleaseFrame = false;
         ID3D11Texture2D* nv12Texture = nullptr;
         int64_t relPtsUs = 0;
 
-        if (res == CaptureResult::Timeout) {
-            // Zero-copy Live CFR duplicator: reuses the last ColorConverter NV12 pool texture on timeout
-            // without extra VRAM copies so static scenes or brief dips hold exact 60.00 FPS CFR.
-            if (wantStream && lastLiveNv12Ptr) {
-                const int64_t nowUs = NowMicroseconds();
-                const int64_t elapsedUs = std::max<int64_t>(0, nowUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
-                if (cfrPacer.OnTimeout(elapsedUs, relPtsUs)) {
-                    nv12Texture = lastLiveNv12Ptr;
-                    encodedDuplicateCfr = true;
-                }
+        if (wantStream) {
+            if (liveCapClosed.load(std::memory_order_acquire)) {
+                SetStatus(L"Stopped (target window closed)");
+                break;
             }
-            if (!encodedDuplicateCfr) {
+            if (liveCapError.load(std::memory_order_acquire)) {
+                SetStatus(L"Stopped (capture error)");
+                break;
+            }
+            // Exact 60.000 Hz high-resolution timer tick decoupled from 100/144 Hz monitor capture
+            const int64_t tickRelUs = (static_cast<int64_t>(liveTickIndex) * 1'000'000LL) / cfrPacer.targetFps;
+            const int64_t dueAbsUs = sessionStartUs + totalPausedUs_.load(std::memory_order_relaxed) + tickRelUs;
+            highResTimer.WaitUntilUs(dueAbsUs, stopRequested_);
+            if (stopRequested_.load(std::memory_order_acquire)) break;
+
+            // If we fell behind by >4 frame intervals (e.g. after BRB/reconnect), resync tick index cleanly
+            const int64_t nowAfterWait = NowMicroseconds();
+            const int64_t actualRelUs = std::max<int64_t>(0, nowAfterWait - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
+            if (actualRelUs > tickRelUs + minFrameIntervalUs * 4) {
+                liveTickIndex = static_cast<uint64_t>((actualRelUs * cfrPacer.targetFps) / 1'000'000LL);
+            }
+
+            int rSlot = 0;
+            uint64_t rSeq = 0;
+            if (!liveMailbox.AcquireReadSlot(rSlot, rSeq) || !liveMailboxTex[static_cast<size_t>(rSlot)]) {
+                continue;  // Waiting for first captured frame
+            }
+            relPtsUs = (static_cast<int64_t>(liveTickIndex++) * 1'000'000LL) / cfrPacer.targetFps;
+            nv12Texture = liveMailboxTex[static_cast<size_t>(rSlot)].Get();
+            lastEncodedMailboxSeq = rSeq;
+        } else {
+            CapturedFrame frame{};
+            const uint32_t acquireTimeoutMs = (cfrPacer.targetFps >= 60) ? 4u : 8u;
+            const CaptureResult res = capture->AcquireFrame(acquireTimeoutMs, frame);
+
+            if (res == CaptureResult::Timeout) {
                 continue;
             }
-        } else if (res == CaptureResult::AccessLost) {
-            lastLiveNv12Ptr = nullptr;
-            converter.ClearInputViewCache();
-            if (!capture->Recreate()) {
-                Sleep(50);
+            if (res == CaptureResult::AccessLost) {
+                converter.ClearInputViewCache();
+                if (!capture->Recreate()) {
+                    Sleep(50);
+                }
+                continue;
             }
-            continue;
-        } else if (res == CaptureResult::Closed) {
-            SetStatus(L"Stopped (target window closed)");
-            break;
-        } else if (res != CaptureResult::Frame) {
-            SetStatus(L"Stopped (capture error)");
-            break;
-        }
+            if (res == CaptureResult::Closed) {
+                SetStatus(L"Stopped (target window closed)");
+                break;
+            }
+            if (res != CaptureResult::Frame) {
+                SetStatus(L"Stopped (capture error)");
+                break;
+            }
 
-        if (!encodedDuplicateCfr) {
-            if (wantStream) {
-                const int64_t elapsedUs = std::max<int64_t>(
-                    0, frame.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
-                if (!cfrPacer.OnCapturedFrame(elapsedUs, relPtsUs)) {
-                    capture->ReleaseFrame();
-                    continue;
-                }
-            } else {
-                if (nextFrameDueUs > 0 && frame.timestampUs < (nextFrameDueUs - jitterToleranceUs)) {
-                    capture->ReleaseFrame();
-                    continue;
-                }
-                if (nextFrameDueUs == 0 || (frame.timestampUs - nextFrameDueUs) > (minFrameIntervalUs * 2)) {
-                    nextFrameDueUs = frame.timestampUs + minFrameIntervalUs;
-                } else {
-                    nextFrameDueUs += minFrameIntervalUs;
-                }
-                relPtsUs = std::max<int64_t>(
-                    0, frame.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
+            if (nextFrameDueUs > 0 && frame.timestampUs < (nextFrameDueUs - jitterToleranceUs)) {
+                capture->ReleaseFrame();
+                continue;
             }
+            if (nextFrameDueUs == 0 || (frame.timestampUs - nextFrameDueUs) > (minFrameIntervalUs * 2)) {
+                nextFrameDueUs = frame.timestampUs + minFrameIntervalUs;
+            } else {
+                nextFrameDueUs += minFrameIntervalUs;
+            }
+            relPtsUs = std::max<int64_t>(
+                0, frame.timestampUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
 
             uint32_t cropX = 0;
             uint32_t cropY = 0;
@@ -1178,13 +1308,19 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                 }
             }
             nv12Texture = converter.Convert(frame.texture, cropW, cropH, frame.persistentTexture, cropX, cropY);
-            if (wantStream && nv12Texture) {
-                lastLiveNv12Ptr = nv12Texture;
+            if (nv12Texture) {
+                uniqueFrames_.fetch_add(1, std::memory_order_relaxed);
             }
+            needsReleaseFrame = true;
         }
         if (nv12Texture) {
             batchPackets.clear();
-            if (encoder->EncodeFrame(nv12Texture, relPtsUs, batchPackets)) {
+            const int64_t encStartUs = NowMicroseconds();
+            const bool encOk = encoder->EncodeFrame(nv12Texture, relPtsUs, batchPackets);
+            const double encMs = static_cast<double>(std::max<int64_t>(0, NowMicroseconds() - encStartUs)) * 0.001;
+            emaEncodeMs = (emaEncodeMs <= 0.001) ? encMs : (emaEncodeMs * 0.85 + encMs * 0.15);
+            liveEncodeMs_.store(emaEncodeMs, std::memory_order_relaxed);
+            if (encOk) {
                 for (auto& pkt : batchPackets) {
                     if (totalEncodedPackets == 0) {
                         LogLine("INFO", "First encoded video packet (%zu bytes, key=%d).",
@@ -1241,20 +1377,43 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             videoDrops_.store(curDrops, std::memory_order_relaxed);
             const int64_t rateNowUs = NowMicroseconds();
             const int64_t rateDtUs = rateNowUs - lastRateSampleUs;
-            if (rateDtUs >= 500'000LL) {
+            if (rateDtUs >= 1'000'000LL) {
+                const uint64_t curFrames = framesProcessed_.load(std::memory_order_relaxed);
+                const uint64_t curUnique = uniqueFrames_.load(std::memory_order_relaxed);
+                const double sec = static_cast<double>(rateDtUs) / 1'000'000.0;
                 const uint64_t deltaB = (curBytes >= lastRateBytes) ? (curBytes - lastRateBytes) : 0ULL;
+                const uint64_t deltaF = (curFrames >= lastRateFrames) ? (curFrames - lastRateFrames) : 0ULL;
+                const uint64_t deltaU = (curUnique >= lastRateUnique) ? (curUnique - lastRateUnique) : 0ULL;
                 const double mbps = (static_cast<double>(deltaB) * 8.0) / static_cast<double>(rateDtUs);
+                const double encFps = static_cast<double>(deltaF) / sec;
+                const double capFps = static_cast<double>(deltaU) / sec;
                 const double prev = liveBitrateMbps_.load(std::memory_order_relaxed);
                 liveBitrateMbps_.store((prev > 0.01) ? (prev * 0.4 + mbps * 0.6) : mbps, std::memory_order_relaxed);
+                liveEncodedFps_.store(encFps, std::memory_order_relaxed);
+                liveUniqueFps_.store(capFps, std::memory_order_relaxed);
+                if (wantStream && (rateNowUs - lastDiagLogUs) >= 10'000'000LL) {
+                    lastDiagLogUs = rateNowUs;
+                    LogLine("INFO", "Live Telemetry: enc=%.1f fps, cap=%.1f fps, encode=%.2f ms, bitrate=%.2f Mbps, drops=%llu",
+                            encFps, capFps, emaEncodeMs, mbps,
+                            static_cast<unsigned long long>(videoDrops_.load(std::memory_order_relaxed)));
+                }
                 lastRateSampleUs = rateNowUs;
                 lastRateBytes = curBytes;
+                lastRateFrames = curFrames;
+                lastRateUnique = curUnique;
             }
         }
 
-        if (!encodedDuplicateCfr) {
+        if (needsReleaseFrame) {
             capture->ReleaseFrame();
         }
     }
+
+    liveCapStop.store(true, std::memory_order_release);
+    if (liveCapThread.joinable()) {
+        liveCapThread.join();
+    }
+    (void)lastEncodedMailboxSeq;
 
     batchPackets.clear();
     encoder->Flush(batchPackets);
@@ -1287,8 +1446,10 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                       (wantStream ? streamWriter.VideoPacketsDropped() : 0ULL),
                       std::memory_order_relaxed);
 
-    LogLine("INFO", "=== Session End: frames=%llu, encoded=%llu, written=%llu, bytes=%llu ===",
+    LogLine("INFO", "=== Session End: frames=%llu (unique=%llu, avgEnc=%.2f ms), encoded=%llu, written=%llu, bytes=%llu ===",
             static_cast<unsigned long long>(framesProcessed_.load()),
+            static_cast<unsigned long long>(uniqueFrames_.load()),
+            emaEncodeMs,
             static_cast<unsigned long long>(totalEncodedPackets),
             static_cast<unsigned long long>(wantLocalFile ? writer.VideoPacketsWritten() : streamWriter.VideoPacketsWritten()),
             static_cast<unsigned long long>(bytesWritten_.load()));

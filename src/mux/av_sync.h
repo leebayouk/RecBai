@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <climits>
 #include <cstdint>
+#include <mutex>
 
 namespace fr {
 
@@ -164,6 +165,55 @@ struct CfrPacer {
         outPtsUs = (static_cast<int64_t>(frameIndex++) * 1'000'000LL) / targetFps;
         return true;
     }
+};
+
+
+// Wait-free-style triple-buffer slot mailbox for decoupling a variable-rate capture producer
+// (e.g. 100 Hz / 144 Hz DXGI) from a fixed 60.000 Hz high-resolution encode consumer.
+// Producer writes exclusively to writeSlot; consumer reads exclusively from readSlot.
+class TripleBufferMailbox {
+public:
+    int AcquireWriteSlot() const noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return writeSlot_;
+    }
+
+    uint64_t PublishWriteSlot() noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::swap(writeSlot_, readySlot_);
+        readySeq_ = ++seq_;
+        hasFrame_ = true;
+        return readySeq_;
+    }
+
+    bool AcquireReadSlot(int& outSlot, uint64_t& outSeq) noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!hasFrame_) return false;
+        if (readySeq_ != readSeq_) {
+            std::swap(readSlot_, readySlot_);
+            readSeq_ = readySeq_;
+        }
+        outSlot = readSlot_;
+        outSeq = readSeq_;
+        return true;
+    }
+
+    void Reset() noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        hasFrame_ = false;
+        readySeq_ = 0;
+        readSeq_ = 0;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    int writeSlot_ = 0;
+    int readySlot_ = 1;
+    int readSlot_ = 2;
+    uint64_t seq_ = 0;
+    uint64_t readySeq_ = 0;
+    uint64_t readSeq_ = 0;
+    bool hasFrame_ = false;
 };
 
 }  // namespace fr

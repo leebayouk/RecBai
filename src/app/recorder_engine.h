@@ -86,8 +86,11 @@ struct RecorderStats {
     uint32_t activeBitrateKbps = 0;
     bool paused = false;
     uint64_t framesProcessed = 0;
+    uint64_t uniqueFrames = 0;
     double elapsedSec = 0.0;
     double avgFps = 0.0;
+    double uniqueFps = 0.0;
+    double encodeMs = 0.0;
     double bitrateMbps = 0.0;
     bool micMuted = false;
     uint64_t bytesWritten = 0;
@@ -136,6 +139,7 @@ private:
     std::atomic<bool> paused_{false};
 
     std::atomic<uint64_t> framesProcessed_{0};
+    std::atomic<uint64_t> uniqueFrames_{0};
     std::atomic<uint64_t> bytesWritten_{0};
     std::atomic<uint64_t> videoDrops_{0};
     std::atomic<uint64_t> audioDrops_{0};
@@ -147,6 +151,9 @@ private:
     std::atomic<float> micGain_{1.0f};
     std::atomic<bool> micMuted_{false};
     std::atomic<double> liveBitrateMbps_{0.0};
+    std::atomic<double> liveEncodedFps_{0.0};
+    std::atomic<double> liveUniqueFps_{0.0};
+    std::atomic<double> liveEncodeMs_{0.0};
     std::atomic<float> sysPeak_{0.0f};
     std::atomic<float> micPeak_{0.0f};
 

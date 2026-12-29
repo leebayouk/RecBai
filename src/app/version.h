@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.11.5"
+#define RECBAI_VERSION "2.12.0"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.11.5 (Latest)\n"
+    L"v2.12.0 (Latest)\n"
+    L"\u2022 Decoupled 60.000 Hz High-Resolution Live Engine, GPU Priority Boost & Real FPS Telemetry: decoupled live capture onto a dedicated producer thread feeding a race-free triple-buffered NV12 mailbox (TripleBufferMailbox) while the encode thread wakes on an exact 16.667 ms Windows high-resolution waitable timer (CREATE_WAITABLE_TIMER_HIGH_RESOLUTION) at THREAD_PRIORITY_HIGHEST — eliminating 100 Hz / 144 Hz capture jitter and DXGI release stalls; boosted IDXGIDevice GPU thread priority to +5 (with automatic +2/+1 non-admin fallback) so heavy games cannot starve RecBai's GPU conversion or AMF encoding; added real-time windowed Encoded FPS vs Unique Captured FPS and rolling GPU encode time (ms) to the telemetry bar and 10-second live logs; and added Suite 17 multithreaded mailbox stress testing.\n\n"
+    L"v2.11.5\n"
     L"\u2022 Silky 100 Hz -> 60 FPS Live Pacing & RX 580 Zero-Stutter Fix: fixed CfrPacer::OnTimeout() preempting real 100 Hz game frames with stale duplicates every 3rd frame by adding a full frame-interval grace window (0 stale duplicates on 60/100/144 Hz monitors while still duplicating cleanly on real pauses/dips); skipped redundant 1080p GPU cursor-canvas copies in DxgiCapture when the OS cursor is hidden in-game; disabled Polaris VBAQ compute overhead during 1080p60 live CBR encoding; hoisted AsyncWriter waitingForKeyAfterFlush out of the loop so congestion flushes always resume cleanly on an IDR keyframe; and expanded Suite 16 to verify 0 stale duplicates on 100 Hz + 4 ms timeout capture.\n\n"
     L"v2.11.4\n"
     L"\u2022 Critical No-Sound & Lag Fixes + Stress Tests: fixed AMD AMF 1080p60 CBR lag on RX 580/Polaris by switching live 1080p60 Auto to Low-Latency + Speed preset with 1 reference frame (eliminating VCE 3.4 encoder overload stalls) and fixing the missing forceKeyframe_ reset in AmfEncoder::EncodeFrame; eliminated redundant per-frame 1080p VRAM copies in the CFR duplicator by reusing ColorConverter's zero-copy NV12 pool; fixed missing/choppy audio caused by overly tight -10 ms WASAPI jitter trimming, 250 ms interleave starvation, un-gated pre-handshake local audio pushes, and non-monotonic FLV millisecond DTS; added round-robin video/audio interleaving and monotonic WASAPI burst timestamping; and added Suites 15 & 16 (10,000-chunk A/V sync and 100Hz/144Hz/dip 60fps CFR stress tests).\n\n"

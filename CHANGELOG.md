@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.12.0
+- **Decoupled 60.000 Hz High-Resolution Live Engine (`src/util/clock.h`, `src/mux/av_sync.h`, `src/app/recorder_engine.cpp`):**
+  - Added `HighResWaitableTimer` (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` with automatic pre-1803 fallback) and `TripleBufferMailbox` (race-free 3-slot NV12 texture handoff).
+  - Decoupled live capture onto a dedicated `liveCapThread` producer that immediately converts and releases DXGI/WGC frames while the `THREAD_PRIORITY_HIGHEST` encode loop wakes on exact `16.667 ms` ticks independent of 100/144 Hz monitor refresh timing.
+- **GPU Thread Priority Boost (`src/gpu/d3d_context.cpp`, `src/app/recorder_engine.cpp`):**
+  - Boosted `D3DContext::SetGpuThreadPriority` to `+5` with automatic `+2`/`+1` fallback on non-elevated processes and diagnostic logging.
+- **Real Unique-FPS vs Encoded-FPS & Encode-Time Telemetry (`src/app/recorder_engine.h/.cpp`, `src/app/win32_ui.cpp`):**
+  - Added 1-second windowed `avgFps` (encoded), `uniqueFps` (captured), and exponentially smoothed `encodeMs` (GPU encode time per frame) to `RecorderStats`, the live UI telemetry strip, 10-second live diagnostic logs, and Session End logs.
+  - Added Suite 17 in `tests/recbai_tests.cpp` stress-testing `TripleBufferMailbox` across concurrent producer/consumer threads.
+
 ## v2.11.5
 - **Critical 100 Hz -> 60 FPS Stutter & GPU Overhead Fixes (`src/mux/av_sync.h`, `src/capture/dxgi_capture.cpp`, `src/encode/amf_encoder.cpp`, `src/mux/async_writer.cpp`, `tests/recbai_tests.cpp`):**
   - Fixed `CfrPacer::OnTimeout()` firing with 0 ms grace and injecting 1 stale duplicate every 3rd frame on 100 Hz monitors (throwing away real frames 2 ms later). Adding a full `frameIntervalUs` grace window yields 300/300 fresh real frames with 0 stale duplicates on 60/100/144 Hz monitors while still holding CFR during genuine pauses or FPS dips.

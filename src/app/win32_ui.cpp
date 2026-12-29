@@ -5510,17 +5510,27 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                         std::swprintf(timerBuf, 64, L"%02d:%02d:%02d", hrs, mins, secs);
                         st->timerText = timerBuf;
 
-                        wchar_t telBuf[144]{};
+                        wchar_t telBuf[160]{};
                         if (stats.streaming && stats.activeBitrateKbps > 0 &&
                             stats.activeBitrateKbps < static_cast<uint32_t>(st->settings.streamBitrateKbps)) {
-                            std::swprintf(telBuf, 144, L"%.1f FPS  \u2022  %.1f Mbps (ABR %uk)  \u2022  Drops %llu",
+                            std::swprintf(telBuf, 160, L"%.1f FPS (%.0f cap)  \u2022  %.1f ms  \u2022  %.1f Mbps (ABR %uk)  \u2022  Drops %llu",
                                           stats.avgFps,
+                                          stats.uniqueFps,
+                                          stats.encodeMs,
                                           stats.bitrateMbps,
                                           stats.activeBitrateKbps,
                                           static_cast<unsigned long long>(stats.videoDrops));
-                        } else {
-                            std::swprintf(telBuf, 144, L"%.1f FPS  \u2022  %.1f Mbps  \u2022  %.2f MB  \u2022  Drops %llu",
+                        } else if (stats.streaming) {
+                            std::swprintf(telBuf, 160, L"%.1f FPS (%.0f cap)  \u2022  %.1f ms  \u2022  %.1f Mbps  \u2022  Drops %llu",
                                           stats.avgFps,
+                                          stats.uniqueFps,
+                                          stats.encodeMs,
+                                          stats.bitrateMbps,
+                                          static_cast<unsigned long long>(stats.videoDrops));
+                        } else {
+                            std::swprintf(telBuf, 160, L"%.1f FPS  \u2022  %.1f ms  \u2022  %.1f Mbps  \u2022  %.2f MB  \u2022  Drops %llu",
+                                          stats.avgFps,
+                                          stats.encodeMs,
                                           stats.bitrateMbps,
                                           static_cast<double>(stats.bytesWritten) / (1024.0 * 1024.0),
                                           static_cast<unsigned long long>(stats.videoDrops));

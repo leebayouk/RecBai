@@ -593,6 +593,55 @@ int main() {
         RECBAI_CHECK(dupCount > 40);
     }
 
+    // 17. Decoupled TripleBufferMailbox Multithreaded Producer/Consumer Safety Stress Test
+    {
+        fr::TripleBufferMailbox mb;
+        int dummySlot = -1;
+        uint64_t dummySeq = 0;
+        RECBAI_CHECK(!mb.AcquireReadSlot(dummySlot, dummySeq));
+
+        std::array<std::atomic<int>, 3> slotInUseByProducer{};
+        std::array<std::atomic<int>, 3> slotInUseByConsumer{};
+        std::atomic<bool> done{false};
+        std::atomic<int> collisions{0};
+        std::atomic<uint64_t> consumedCount{0};
+
+        std::thread producer([&]() {
+            for (int i = 0; i < 4000; ++i) {
+                const int w = mb.AcquireWriteSlot();
+                slotInUseByProducer[static_cast<size_t>(w)].store(1, std::memory_order_release);
+                if (slotInUseByConsumer[static_cast<size_t>(w)].load(std::memory_order_acquire) != 0) {
+                    collisions.fetch_add(1, std::memory_order_relaxed);
+                }
+                slotInUseByProducer[static_cast<size_t>(w)].store(0, std::memory_order_release);
+                (void)mb.PublishWriteSlot();
+            }
+            done.store(true, std::memory_order_release);
+        });
+
+        uint64_t prevSeq = 0;
+        while (!done.load(std::memory_order_acquire) || consumedCount.load(std::memory_order_relaxed) < 20) {
+            int r = -1;
+            uint64_t seq = 0;
+            if (mb.AcquireReadSlot(r, seq)) {
+                RECBAI_CHECK(r >= 0 && r < 3);
+                RECBAI_CHECK(seq >= prevSeq);
+                prevSeq = seq;
+                slotInUseByConsumer[static_cast<size_t>(r)].store(1, std::memory_order_release);
+                if (slotInUseByProducer[static_cast<size_t>(r)].load(std::memory_order_acquire) != 0) {
+                    collisions.fetch_add(1, std::memory_order_relaxed);
+                }
+                slotInUseByConsumer[static_cast<size_t>(r)].store(0, std::memory_order_release);
+                consumedCount.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        producer.join();
+        RECBAI_CHECK(collisions.load() == 0);
+        RECBAI_CHECK(consumedCount.load() > 0);
+        mb.Reset();
+        RECBAI_CHECK(!mb.AcquireReadSlot(dummySlot, dummySeq));
+    }
+
     std::cout << "ALL_RECBAI_TESTS_PASSED\n";
     return 0;
 }
