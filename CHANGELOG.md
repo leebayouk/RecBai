@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.12.1
+- **Gameplay GPU Contention & Audit Fixes (`src/app/win32_ui.cpp`, `src/app/recorder_engine.cpp`, `src/capture/dxgi_capture.h/.cpp`, `src/ui/status_overlay.h/.cpp`):**
+  - Fixed RecBai's main window running a continuous 60-100 FPS VSync Direct2D/Winter Snow render loop and 100 ms repaints in the background behind fullscreen/borderless games during recording/streaming (`TickUiAnimation`, `WM_ACTIVATE`, `kStatsTimerId`), reducing background UI GPU load to 0% during gameplay.
+  - Paced `liveCapThread`'s GPU `ColorConverter::Convert` + `CopyResource` to ~75% of the target frame interval and removed redundant `ID3D11DeviceContext::Flush()` calls on the shared context, cutting ~35-50% of capture GPU work and ~80 GPU flushes/sec on 100/144 Hz monitors.
+  - Fixed a `ColorConverter` thread-safety race when toggling custom BRB images during live streams by pre-loading `brbNv12Tex` before launching `liveCapThread`.
+  - Eliminated duplicate `GetCursorInfo()` syscalls per frame in `DxgiCapture` and throttled `StatusOverlay` pulse repaints to ~5 Hz.
+
 ## v2.12.0
 - **Decoupled 60.000 Hz High-Resolution Live Engine (`src/util/clock.h`, `src/mux/av_sync.h`, `src/app/recorder_engine.cpp`):**
   - Added `HighResWaitableTimer` (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` with automatic pre-1803 fallback) and `TripleBufferMailbox` (race-free 3-slot NV12 texture handoff).

@@ -673,7 +673,7 @@ void TickUiAnimation(UiState& st, float dtSec) {
         approach(st.animRecHover, (st.hoveredHit == HitId::RecordBtn) ? 1.0f : 0.0f, 0.24f);
         approach(st.animRecPress, (st.pressedHit == HitId::RecordBtn) ? 1.0f : 0.0f, 0.36f);
         approach(st.animRecMorph, st.engine.IsRecording() ? 1.0f : 0.0f, 0.24f);
-        if (st.windowActive || (st.engine.IsRecording() && !st.engine.IsPaused())) {
+        if (st.windowActive) {
             moving = true;
         }
     } else if (st.activeTab == 2) {
@@ -750,12 +750,12 @@ void TickUiAnimation(UiState& st, float dtSec) {
         else ++it;
     }
 
-    const bool recVis = st.engine.IsRecording() && !st.engine.IsPaused();
+    const bool recVis = st.windowActive && st.engine.IsRecording() && !st.engine.IsPaused();
     if (recVis) {
         st.sysPeakHold = std::max(st.sysPeak, std::max(0.0f, st.sysPeakHold - 0.008f * frameScale));
         st.micPeakHold = std::max(st.micPeak, std::max(0.0f, st.micPeakHold - 0.008f * frameScale));
         moving = true;
-    } else if (st.sysPeakHold > 0.001f || st.micPeakHold > 0.001f) {
+    } else if (st.windowActive && (st.sysPeakHold > 0.001f || st.micPeakHold > 0.001f)) {
         st.sysPeakHold = std::max(0.0f, st.sysPeakHold - 0.03f * frameScale);
         st.micPeakHold = std::max(0.0f, st.micPeakHold - 0.03f * frameScale);
         moving = true;
@@ -5541,7 +5541,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                         st->micPeak = std::max(stats.micAudioLevel, st->micPeak * 0.72f);
                         st->sysPeakHold = std::max(st->sysPeakHold, st->sysPeak);
                         st->micPeakHold = std::max(st->micPeakHold, st->micPeak);
-                        RequestRepaint(*st);
+                        if (st->windowActive && IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
+                            RequestRepaint(*st);
+                        }
                     }
                 } else if (st->wasRecording) {
                     FinalizeStoppedSession(*st, stats, false);
@@ -5594,8 +5596,14 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case WM_ACTIVATE:
             if (st) {
                 st->windowActive = (LOWORD(wParam) != WA_INACTIVE);
-                if (st->windowActive && (st->activeTab == 0 || st->settings.winterTheme)) {
-                    StartUiAnimation(*st);
+                if (st->windowActive) {
+                    if (st->activeTab == 0 || st->settings.winterTheme || st->engine.IsRecording()) {
+                        StartUiAnimation(*st);
+                    }
+                    RequestRepaint(*st);
+                } else if (st->engine.IsRecording()) {
+                    // Stop background VSync D2D rendering while game has foreground focus so GPU stays 100% free.
+                    StopUiAnimation(*st);
                 }
             }
             if (st && st->windowActive &&

@@ -329,7 +329,10 @@ void StatusOverlay::ShowOrUpdate(bool enabled,
         } else {
             EnsureTopmost(false);
         }
-        if (created || wasHidden || geomChanged || visualChanged || pulseDot_) {
+        const ULONGLONG nowTick = GetTickCount64();
+        const bool pulseDue = pulseDot_ && ((nowTick - lastPulsePaintTick_) >= 200ULL);
+        if (created || wasHidden || geomChanged || visualChanged || pulseDue) {
+            lastPulsePaintTick_ = nowTick;
             InvalidateRect(hwnd_, nullptr, FALSE);
         }
     }

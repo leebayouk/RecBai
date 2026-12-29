@@ -31,7 +31,7 @@ private:
     bool EnsureCursorPipeline();
     bool EnsureCursorCanvas(uint32_t width, uint32_t height);
     bool UploadCursorTexture(HCURSOR hCursor);
-    void DrawCursorOnCanvas();
+    void DrawCursorOnCanvas(const CURSORINFO& ci);
 
     D3DContext* gpu_ = nullptr;
     uint32_t outputIndex_ = 0;

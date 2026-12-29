@@ -49,6 +49,7 @@ private:
     int lastW_ = 0;
     int lastH_ = 0;
     ULONGLONG lastTopmostTick_ = 0;
+    ULONGLONG lastPulsePaintTick_ = 0;
     std::wstring text_ = L"REC 00:00";
     D2D1_COLOR_F dotCol_{0.97f, 0.44f, 0.44f, 1.0f};
 

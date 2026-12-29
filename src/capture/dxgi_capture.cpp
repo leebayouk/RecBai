@@ -291,14 +291,8 @@ bool DxgiCapture::UploadCursorTexture(HCURSOR hCursor) {
     return true;
 }
 
-void DxgiCapture::DrawCursorOnCanvas() {
-    if (!cursorRtv_ || !EnsureCursorPipeline()) return;
-
-    CURSORINFO ci{};
-    ci.cbSize = sizeof(ci);
-    if (!GetCursorInfo(&ci) || (ci.flags & CURSOR_SHOWING) == 0 || !ci.hCursor) {
-        return;
-    }
+void DxgiCapture::DrawCursorOnCanvas(const CURSORINFO& ci) {
+    if (!cursorRtv_ || !EnsureCursorPipeline() || !ci.hCursor) return;
 
     if (ci.hCursor != lastCursor_) {
         lastCursor_ = ci.hCursor;
@@ -430,7 +424,7 @@ CaptureResult DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFr
             ci.ptScreenPos.y >= monitorRect_.top - 64 && ci.ptScreenPos.y <= monitorRect_.bottom + 64;
         if (cursorVisibleOnMonitor && EnsureCursorCanvas(width_, height_)) {
             gpu_->ImmediateContext()->CopyResource(cursorCanvas_.Get(), currentTexture_.Get());
-            DrawCursorOnCanvas();
+            DrawCursorOnCanvas(ci);
             outputTex = cursorCanvas_.Get();
             isPersistent = true;
         }

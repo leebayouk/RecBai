@@ -932,12 +932,24 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         }
     } liveCapGuard{liveCapStop, liveCapThread};
 
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> brbNv12Tex;
+    if (wantStream) {
+        if (!config.brbImagePath.empty()) {
+            brbNv12Tex = LoadCustomBrbImageNv12(gpu, converter, config.brbImagePath, encCfg.width, encCfg.height);
+        }
+        if (!brbNv12Tex) {
+            brbNv12Tex = CreateBrbStandbyNv12Texture(gpu.Device(), encCfg.width, encCfg.height);
+        }
+    }
+    bool wasBrb = false;
+
     if (wantStream) {
         liveCapThread = std::thread([&]() {
             winrt::init_apartment(winrt::apartment_type::multi_threaded);
             struct WinrtUninitGuard { ~WinrtUninitGuard() { winrt::uninit_apartment(); } } comGuard;
             MmcssGuard capMmcss(L"Capture");
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+            int64_t lastCapConvertUs = 0;
 
             while (!liveCapStop.load(std::memory_order_acquire) &&
                    !stopRequested_.load(std::memory_order_acquire)) {
@@ -982,21 +994,29 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                     }
                 }
 
-                ID3D11Texture2D* convNv12 = converter.Convert(capFrame.texture, cropW, cropH, capFrame.persistentTexture, cropX, cropY);
-                if (convNv12) {
-                    const int wSlot = liveMailbox.AcquireWriteSlot();
-                    if (!liveMailboxTex[static_cast<size_t>(wSlot)]) {
-                        D3D11_TEXTURE2D_DESC nvDesc{};
-                        convNv12->GetDesc(&nvDesc);
-                        nvDesc.Usage = D3D11_USAGE_DEFAULT;
-                        nvDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-                        (void)gpu.Device()->CreateTexture2D(&nvDesc, nullptr, &liveMailboxTex[static_cast<size_t>(wSlot)]);
-                    }
-                    if (liveMailboxTex[static_cast<size_t>(wSlot)]) {
-                        gpu.ImmediateContext()->CopyResource(liveMailboxTex[static_cast<size_t>(wSlot)].Get(), convNv12);
-                        gpu.ImmediateContext()->Flush();
-                        liveMailbox.PublishWriteSlot();
-                        uniqueFrames_.fetch_add(1, std::memory_order_relaxed);
+                // Pace GPU BGRA->NV12 conversion to ~75% of target frame interval (~80 Hz max for 60 Hz)
+                // so 100/144 Hz monitors don't waste 40-60% extra GPU VideoProcessorBlt & CopyResource bandwidth.
+                const int64_t capNowUs = NowMicroseconds();
+                const int64_t minConvertIntervalUs = (minFrameIntervalUs * 3) / 4;
+                if (lastCapConvertUs == 0 || (capNowUs - lastCapConvertUs) >= minConvertIntervalUs) {
+                    lastCapConvertUs = capNowUs;
+                    ID3D11Texture2D* convNv12 = converter.Convert(capFrame.texture, cropW, cropH, capFrame.persistentTexture, cropX, cropY);
+                    if (convNv12) {
+                        const int wSlot = liveMailbox.AcquireWriteSlot();
+                        if (!liveMailboxTex[static_cast<size_t>(wSlot)]) {
+                            D3D11_TEXTURE2D_DESC nvDesc{};
+                            convNv12->GetDesc(&nvDesc);
+                            nvDesc.Usage = D3D11_USAGE_DEFAULT;
+                            nvDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                            (void)gpu.Device()->CreateTexture2D(&nvDesc, nullptr, &liveMailboxTex[static_cast<size_t>(wSlot)]);
+                        }
+                        if (liveMailboxTex[static_cast<size_t>(wSlot)]) {
+                            // Shared ID3D11DeviceContext guarantees in-order GPU execution with AmfEncoder;
+                            // skipping Flush() here eliminates ~80 redundant GPU pipeline flushes/sec.
+                            gpu.ImmediateContext()->CopyResource(liveMailboxTex[static_cast<size_t>(wSlot)].Get(), convNv12);
+                            liveMailbox.PublishWriteSlot();
+                            uniqueFrames_.fetch_add(1, std::memory_order_relaxed);
+                        }
                     }
                 }
                 capture->ReleaseFrame();
@@ -1011,8 +1031,6 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     std::vector<EncodedPacket> batchPackets;
     batchPackets.reserve(8);
 
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> brbNv12Tex;
-    bool wasBrb = false;
     const uint32_t targetStreamKbps = encCfg.bitrateKbps;
     const uint32_t minStreamKbps = std::max(1500u, targetStreamKbps / 2u);
     uint32_t curStreamKbps = targetStreamKbps;
@@ -1137,12 +1155,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         }
         if (isBrb) {
             if (!brbNv12Tex) {
-                if (!config.brbImagePath.empty()) {
-                    brbNv12Tex = LoadCustomBrbImageNv12(gpu, converter, config.brbImagePath, encCfg.width, encCfg.height);
-                }
-                if (!brbNv12Tex) {
-                    brbNv12Tex = CreateBrbStandbyNv12Texture(gpu.Device(), encCfg.width, encCfg.height);
-                }
+                brbNv12Tex = CreateBrbStandbyNv12Texture(gpu.Device(), encCfg.width, encCfg.height);
             }
             const int64_t nowUs = NowMicroseconds();
             if (nextFrameDueUs > 0 && nowUs < nextFrameDueUs) {
