@@ -10,6 +10,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -538,7 +539,9 @@ inline std::wstring ReadTextFromClipboard(HWND hwnd) noexcept {
 
 struct StreamTestResult {
     bool reachable = false;
+    bool speedTested = false;
     int latencyMs = 0;
+    int uploadKbps = 0;
     std::wstring message;
 };
 
@@ -620,6 +623,103 @@ inline bool PickImageFileDialog(HWND owner, std::wstring& outPath) {
     outPath = rawPath;
     CoTaskMemFree(rawPath);
     return !outPath.empty();
+}
+
+
+// Measures sustained real-world upload bandwidth (in Kbps) using keep-alive HTTPS POSTs
+// to Cloudflare's public speed-test endpoint, waiting for server acknowledgment on each chunk
+// so local OS TCP send buffers never inflate the measurement.
+inline bool MeasureUploadBandwidthKbps(const std::atomic<bool>& aliveFlag,
+                                       int& outUploadKbps) noexcept {
+    outUploadKbps = 0;
+    HINTERNET hSession = WinHttpOpen(L"RecBai/2.13", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) return false;
+    WinHttpSetTimeouts(hSession, 4000, 4000, 6000, 6000);
+
+    HINTERNET hConn = WinHttpConnect(hSession, L"speed.cloudflare.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    if (!hConn) {
+        WinHttpCloseHandle(hSession);
+        return false;
+    }
+
+    // Incompressible pseudo-random payload so transparent proxy/ISP compression cannot skew results.
+    constexpr DWORD kWarmupBytes = 128u * 1024u;
+    constexpr DWORD kProbeBytes = 512u * 1024u;
+    constexpr DWORD kChunkBytes = 64u * 1024u;
+    std::vector<uint8_t> payload(kProbeBytes);
+    uint32_t rng = 0x51A7C3E9u;
+    for (size_t i = 0; i < payload.size(); ++i) {
+        rng = rng * 1664525u + 1013904223u;
+        payload[i] = static_cast<uint8_t>(rng >> 24);
+    }
+
+    auto sendPost = [&](DWORD totalBytes) -> bool {
+        HINTERNET hReq = WinHttpOpenRequest(hConn, L"POST", L"/__up", nullptr,
+                                            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                            WINHTTP_FLAG_SECURE);
+        if (!hReq) return false;
+        const wchar_t* hdr = L"Content-Type: application/octet-stream
+";
+        bool ok = WinHttpSendRequest(hReq, hdr, static_cast<DWORD>(-1),
+                                     WINHTTP_NO_REQUEST_DATA, 0, totalBytes, 0) != FALSE;
+        DWORD sent = 0;
+        while (ok && sent < totalBytes) {
+            if (!aliveFlag.load(std::memory_order_acquire)) {
+                ok = false;
+                break;
+            }
+            const DWORD toWrite = std::min(kChunkBytes, totalBytes - sent);
+            DWORD written = 0;
+            if (!WinHttpWriteData(hReq, payload.data() + sent, toWrite, &written) || written == 0) {
+                ok = false;
+                break;
+            }
+            sent += written;
+        }
+        if (ok) {
+            ok = (WinHttpReceiveResponse(hReq, nullptr) != FALSE);
+            if (ok) {
+                DWORD status = 0;
+                DWORD statusSz = sizeof(status);
+                if (WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                        WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSz, WINHTTP_NO_HEADER_INDEX)) {
+                    ok = (status >= 200 && status < 300);
+                }
+            }
+        }
+        WinHttpCloseHandle(hReq);
+        return ok;
+    };
+
+    // 1. Warm-up POST (primes TLS session & TCP congestion window, discarded from speed average)
+    if (!aliveFlag.load(std::memory_order_acquire) || !sendPost(kWarmupBytes)) {
+        WinHttpCloseHandle(hConn);
+        WinHttpCloseHandle(hSession);
+        return false;
+    }
+
+    // 2. Sustained measurement window (~4.0 seconds or up to 16 MB uploaded)
+    const ULONGLONG tStart = GetTickCount64();
+    uint64_t totalSentBytes = 0;
+    constexpr int kMaxProbes = 32;
+    for (int i = 0; i < kMaxProbes; ++i) {
+        if (!aliveFlag.load(std::memory_order_acquire)) break;
+        if (!sendPost(kProbeBytes)) break;
+        totalSentBytes += kProbeBytes;
+        const ULONGLONG elapsedMs = GetTickCount64() - tStart;
+        if (elapsedMs >= 4000ULL) break;
+    }
+    const ULONGLONG totalMs = std::max<ULONGLONG>(1ULL, GetTickCount64() - tStart);
+
+    WinHttpCloseHandle(hConn);
+    WinHttpCloseHandle(hSession);
+
+    if (totalSentBytes == 0) return false;
+    // bytes * 8 bits / ms == Kbps
+    const double kbps = (static_cast<double>(totalSentBytes) * 8.0) / static_cast<double>(totalMs);
+    outUploadKbps = static_cast<int>(std::clamp(kbps, 250.0, 200000.0));
+    return true;
 }
 
 }  // namespace fr::ui

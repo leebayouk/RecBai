@@ -17,6 +17,7 @@ struct ID3D11Texture2D;
 #include "mux/nal_utils.h"
 #include "mux/quick_trim.h"
 #include "mux/replay_buffer.h"
+#include "encode/hardware_advisor.h"
 #include "mux/av_sync.h"
 #include "mux/stream_utils.h"
 #include "mux/spsc_queue.h"
@@ -699,6 +700,129 @@ int main() {
         }
         RECBAI_CHECK(realFrames >= 115 && realFrames <= 125);
         RECBAI_CHECK(holdFrames >= 33 && holdFrames <= 38);
+    }
+
+    // 20. OBS-Style Connection Bitrate & Resolution Advisor Tests
+    {
+        // 15 Mbps upload -> safe video = 11,122 Kbps -> 9,000 Kbps 1080p60 Excellent
+        const auto r15 = fr::RecommendStreamSettings(15000, 18);
+        RECBAI_CHECK(r15.bitrateKbps == 9000 && r15.streamResolution == 1 && r15.fpsIndex == 2);
+
+        // 11 Mbps upload -> safe video = 8,122 Kbps -> 8,000 Kbps 1080p60 Excellent
+        const auto r11 = fr::RecommendStreamSettings(11000, 22);
+        RECBAI_CHECK(r11.bitrateKbps == 8000 && r11.streamResolution == 1 && r11.fpsIndex == 2);
+
+        // 8.5 Mbps upload -> safe video = 6,247 Kbps -> 6,000 Kbps 1080p60 Good
+        const auto r85 = fr::RecommendStreamSettings(8500, 28);
+        RECBAI_CHECK(r85.bitrateKbps == 6000 && r85.streamResolution == 1 && r85.fpsIndex == 2);
+
+        // 6.5 Mbps upload -> safe video = 4,747 Kbps -> 4,500 Kbps 1080p60 Good
+        const auto r65 = fr::RecommendStreamSettings(6500, 32);
+        RECBAI_CHECK(r65.bitrateKbps == 4500 && r65.streamResolution == 1 && r65.fpsIndex == 2);
+
+        // 5.0 Mbps upload -> safe video = 3,622 Kbps -> 3,500 Kbps 720p60 Fair
+        const auto r50 = fr::RecommendStreamSettings(5000, 40);
+        RECBAI_CHECK(r50.bitrateKbps == 3500 && r50.streamResolution == 3 && r50.fpsIndex == 2);
+
+        // 3.0 Mbps upload -> safe video = 2,122 Kbps -> 2,500 Kbps 720p30 Low
+        const auto r30 = fr::RecommendStreamSettings(3000, 55);
+        RECBAI_CHECK(r30.bitrateKbps == 2500 && r30.streamResolution == 3 && r30.fpsIndex == 0);
+    }
+
+    // 21. Smart Hardware Auto-Selector (CPU x264 vs GPU Hardware Advisor) Tests
+    {
+        // NVIDIA RTX / GTX -> always GPU NVENC for both Live & Local
+        fr::HardwareProfile nv{fr::GpuVendor::Nvidia, L"NVIDIA GeForce RTX 3060", 16, true, true};
+        RECBAI_CHECK(fr::RecommendBestEncoder(nv, true, 6000).backend == fr::EncoderBackend::GpuHardware);
+        RECBAI_CHECK(fr::RecommendBestEncoder(nv, false, 15000).backend == fr::EncoderBackend::GpuHardware);
+
+        // AMD RX 580 (Polaris) + 12-thread CPU (e.g. Ryzen 5 3600) -> CPU x264 for Live <=7000 Kbps, GPU AMF for Local
+        fr::HardwareProfile polaris12{fr::GpuVendor::Amd, L"Radeon RX 580 Series", 12, true, true};
+        RECBAI_CHECK(fr::RecommendBestEncoder(polaris12, true, 6000).backend == fr::EncoderBackend::CpuSoftware);
+        RECBAI_CHECK(fr::RecommendBestEncoder(polaris12, false, 15000).backend == fr::EncoderBackend::GpuHardware);
+
+        // AMD RX 580 + 4-thread CPU -> GPU AMF (don't overload weak 4T CPU)
+        fr::HardwareProfile polaris4{fr::GpuVendor::Amd, L"Radeon RX 580 Series", 4, true, true};
+        RECBAI_CHECK(fr::RecommendBestEncoder(polaris4, true, 6000).backend == fr::EncoderBackend::GpuHardware);
+
+        // Modern AMD RDNA3 -> GPU AMF for both Live & Local
+        fr::HardwareProfile rdna3{fr::GpuVendor::Amd, L"AMD Radeon RX 7800 XT", 16, true, true};
+        RECBAI_CHECK(fr::RecommendBestEncoder(rdna3, true, 6000).backend == fr::EncoderBackend::GpuHardware);
+
+        // No hardware encoder -> CPU software fallback
+        fr::HardwareProfile noGpu{fr::GpuVendor::Unknown, L"Microsoft Basic Render Driver", 8, false, true};
+        RECBAI_CHECK(fr::RecommendBestEncoder(noGpu, true, 4500).backend == fr::EncoderBackend::CpuSoftware);
+    }
+
+    // 22. PlanarAudioRingBuffer Wrap/Fold-Down & SharedBufferPool Lifetime/Recycling Stress Test
+    {
+        fr::PlanarAudioRingBuffer ring;
+        ring.Init(2, 2048);
+        ring.PushSilence(128);
+        RECBAI_CHECK(ring.Size() == 128);
+
+        std::vector<float> outL(1024, 0.0f);
+        std::vector<float> outR(1024, 0.0f);
+        float* dst[2] = {outL.data(), outR.data()};
+
+        std::vector<float> chunk(480 * 2, 0.0f);
+        int64_t produced = 128;
+        int64_t verified = 0;
+        for (int c = 0; c < 400; ++c) {
+            for (size_t i = 0; i < 480; ++i) {
+                const float v = static_cast<float>((produced + static_cast<int64_t>(i)) % 1000) * 0.001f;
+                chunk[i * 2] = v;
+                chunk[i * 2 + 1] = -v;
+            }
+            ring.PushInterleaved(chunk.data(), 480, 2);
+            produced += 480;
+
+            while (ring.Size() >= 1024) {
+                RECBAI_CHECK(ring.PopPlanar(dst, 1024));
+                for (size_t i = 0; i < 1024; ++i) {
+                    if (verified < 128) {
+                        RECBAI_CHECK(outL[i] == 0.0f && outR[i] == 0.0f);
+                    } else {
+                        const float exp = static_cast<float>(verified % 1000) * 0.001f;
+                        RECBAI_CHECK(std::fabs(outL[i] - exp) < 1e-6f);
+                        RECBAI_CHECK(std::fabs(outR[i] + exp) < 1e-6f);
+                    }
+                    ++verified;
+                }
+            }
+        }
+        RECBAI_CHECK(verified > 190000);
+
+        fr::PlanarAudioRingBuffer surroundRing;
+        surroundRing.Init(2, 1024);
+        std::vector<float> s6(600 * 6, 0.0f);
+        for (size_t i = 0; i < 600; ++i) {
+            s6[i * 6 + 0] = 0.2f;
+            s6[i * 6 + 1] = 0.4f;
+            s6[i * 6 + 2] = 0.2f;
+        }
+        surroundRing.PushSilence(2000);
+        surroundRing.PushInterleaved(s6.data(), 600, 6);
+        RECBAI_CHECK(surroundRing.Size() == 2600);
+
+        std::shared_ptr<const std::vector<uint8_t>> survivor;
+        {
+            auto pool = std::make_shared<fr::SharedBufferPool<uint8_t>>(8);
+            std::vector<uint8_t> buf(4096, 0xAB);
+            const uint8_t* origPtr = buf.data();
+            {
+                auto sp1 = pool->MakeShared(std::move(buf));
+                RECBAI_CHECK(sp1 && sp1->size() == 4096);
+            }
+            RECBAI_CHECK(pool->CachedCount() == 1);
+            std::vector<uint8_t> recycled;
+            pool->Acquire(recycled);
+            RECBAI_CHECK(recycled.capacity() >= 4096 && recycled.data() == origPtr);
+            recycled.assign(16, 0x55);
+            survivor = pool->MakeShared(std::move(recycled));
+        }
+        RECBAI_CHECK(survivor && survivor->size() == 16 && (*survivor)[0] == 0x55);
+        survivor.reset();
     }
 
     std::cout << "ALL_RECBAI_TESTS_PASSED\n";

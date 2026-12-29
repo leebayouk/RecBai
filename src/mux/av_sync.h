@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <climits>
 #include <cstdint>
+#include <cstring>
+#include <memory>
+#include <vector>
 #include <mutex>
 
 namespace fr {
@@ -293,6 +296,196 @@ private:
     int congestStreak_ = 0;
     int64_t lastCongestUs_ = 0;
     int64_t lastProbeUs_ = 0;
+};
+
+
+// Zero-shift planar ring buffer for audio encoding (AAC/Opus).
+// Eliminates per-sample push_back() overhead and periodic vector::erase() memmove compactions.
+class PlanarAudioRingBuffer {
+public:
+    void Init(size_t channels, size_t initialPow2Cap = 16384) {
+        channels_ = std::max<size_t>(1, channels);
+        size_t cap = 1024;
+        while (cap < initialPow2Cap) cap <<= 1;
+        cap_ = cap;
+        mask_ = cap_ - 1;
+        head_ = 0;
+        size_ = 0;
+        planes_.assign(channels_, std::vector<float>(cap_, 0.0f));
+    }
+
+    size_t Channels() const noexcept { return channels_; }
+    size_t Size() const noexcept { return size_; }
+
+    void Clear() noexcept {
+        head_ = 0;
+        size_ = 0;
+    }
+
+    void EnsureFree(size_t additional) {
+        if (size_ + additional <= cap_) return;
+        size_t newCap = cap_ ? cap_ : 1024;
+        while (size_ + additional > newCap) newCap <<= 1;
+        for (size_t c = 0; c < channels_; ++c) {
+            std::vector<float> next(newCap, 0.0f);
+            if (size_ > 0) {
+                const size_t first = std::min(size_, cap_ - head_);
+                std::memcpy(next.data(), planes_[c].data() + head_, first * sizeof(float));
+                if (size_ > first) {
+                    std::memcpy(next.data() + first, planes_[c].data(), (size_ - first) * sizeof(float));
+                }
+            }
+            planes_[c] = std::move(next);
+        }
+        cap_ = newCap;
+        mask_ = cap_ - 1;
+        head_ = 0;
+    }
+
+    void PushSilence(size_t count) {
+        if (count == 0 || channels_ == 0) return;
+        EnsureFree(count);
+        const size_t tail = (head_ + size_) & mask_;
+        const size_t first = std::min(count, cap_ - tail);
+        const size_t second = count - first;
+        for (size_t c = 0; c < channels_; ++c) {
+            std::memset(planes_[c].data() + tail, 0, first * sizeof(float));
+            if (second > 0) {
+                std::memset(planes_[c].data(), 0, second * sizeof(float));
+            }
+        }
+        size_ += count;
+    }
+
+    void PushInterleaved(const float* src, size_t frames, size_t srcCh) {
+        if (!src || frames == 0 || channels_ == 0 || srcCh == 0) return;
+        EnsureFree(frames);
+        size_t writePos = (head_ + size_) & mask_;
+        if (srcCh == channels_) {
+            if (channels_ == 2) {
+                float* p0 = planes_[0].data();
+                float* p1 = planes_[1].data();
+                for (size_t i = 0; i < frames; ++i) {
+                    p0[writePos] = src[i * 2];
+                    p1[writePos] = src[i * 2 + 1];
+                    writePos = (writePos + 1) & mask_;
+                }
+            } else {
+                for (size_t i = 0; i < frames; ++i) {
+                    for (size_t c = 0; c < channels_; ++c) {
+                        planes_[c][writePos] = src[i * srcCh + c];
+                    }
+                    writePos = (writePos + 1) & mask_;
+                }
+            }
+        } else if (channels_ == 2) {
+            // Stereo fold-down for 5.1/7.1 surround headsets
+            float* fl = planes_[0].data();
+            float* fr = planes_[1].data();
+            for (size_t i = 0; i < frames; ++i) {
+                const float* s = src + i * srcCh;
+                float l = s[0];
+                float r = (srcCh >= 2) ? s[1] : s[0];
+                if (srcCh >= 3) {
+                    const float center = s[2] * 0.7071f;
+                    l += center;
+                    r += center;
+                }
+                if (srcCh >= 6) {
+                    l += s[4] * 0.5f;
+                    r += s[5] * 0.5f;
+                }
+                if (srcCh >= 8) {
+                    l += s[6] * 0.5f;
+                    r += s[7] * 0.5f;
+                }
+                fl[writePos] = std::clamp(l, -1.0f, 1.0f);
+                fr[writePos] = std::clamp(r, -1.0f, 1.0f);
+                writePos = (writePos + 1) & mask_;
+            }
+        } else {
+            // Mono or fallback copy
+            float* dst = planes_[0].data();
+            for (size_t i = 0; i < frames; ++i) {
+                dst[writePos] = src[i * srcCh];
+                writePos = (writePos + 1) & mask_;
+            }
+        }
+        size_ += frames;
+    }
+
+    bool PopPlanar(float* const* dstChannels, size_t frames) noexcept {
+        if (frames == 0 || frames > size_ || !dstChannels) return false;
+        const size_t first = std::min(frames, cap_ - head_);
+        const size_t second = frames - first;
+        for (size_t c = 0; c < channels_; ++c) {
+            std::memcpy(dstChannels[c], planes_[c].data() + head_, first * sizeof(float));
+            if (second > 0) {
+                std::memcpy(dstChannels[c] + first, planes_[c].data(), second * sizeof(float));
+            }
+        }
+        head_ = (head_ + frames) & mask_;
+        size_ -= frames;
+        return true;
+    }
+
+private:
+    size_t channels_ = 0;
+    size_t cap_ = 0;
+    size_t mask_ = 0;
+    size_t head_ = 0;
+    size_t size_ = 0;
+    std::vector<std::vector<float>> planes_;
+};
+
+// Thread-safe, lifetime-safe recycling pool for shared_ptr<const std::vector<T>> packets.
+// Uses a weak_ptr inside the custom deleter so recycled buffers safely free themselves if the
+// pool is destroyed first (zero dangling-pointer risk even across ReplayBuffer/Live+Rec shutdown).
+template <typename T>
+class SharedBufferPool : public std::enable_shared_from_this<SharedBufferPool<T>> {
+public:
+    explicit SharedBufferPool(size_t maxCached = 48) noexcept : maxCached_(maxCached) {}
+
+    void Acquire(std::vector<T>& out) noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!free_.empty()) {
+            out = std::move(free_.back());
+            free_.pop_back();
+            out.clear();
+        }
+    }
+
+    std::shared_ptr<const std::vector<T>> MakeShared(std::vector<T>&& data) {
+        auto* raw = new std::vector<T>(std::move(data));
+        std::weak_ptr<SharedBufferPool<T>> weakPool = this->weak_from_this();
+        return std::shared_ptr<const std::vector<T>>(raw, [weakPool](const std::vector<T>* ptr) {
+            if (!ptr) return;
+            auto* mutPtr = const_cast<std::vector<T>*>(ptr);
+            if (auto pool = weakPool.lock()) {
+                pool->Return(std::move(*mutPtr));
+            }
+            delete mutPtr;
+        });
+    }
+
+    size_t CachedCount() const noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return free_.size();
+    }
+
+private:
+    void Return(std::vector<T>&& buf) noexcept {
+        if (buf.capacity() == 0) return;
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (free_.size() < maxCached_) {
+            buf.clear();
+            free_.push_back(std::move(buf));
+        }
+    }
+
+    size_t maxCached_ = 48;
+    mutable std::mutex mutex_;
+    std::vector<std::vector<T>> free_;
 };
 
 }  // namespace fr

@@ -20,4 +20,7 @@ bool IsHardwareCodecSupported(D3DContext& gpu,
                               VideoCodec codec,
                               int preferredEncodeAdapter = -1);
 
+// Returns true if FFmpeg libx264 or libopenh264 CPU encoding is available.
+bool IsCpuSoftwareEncoderAvailable() noexcept;
+
 }  // namespace fr

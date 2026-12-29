@@ -113,6 +113,7 @@ bool ColorConverter::Initialize(D3DContext& gpu, uint32_t outputWidth, uint32_t 
     downscaledTex_.Reset();
     downscaleReady_ = false;
     downscaleFailed_ = false;
+    downscaleCbValid_ = false;
 
     D3D11_TEXTURE2D_DESC texDesc{};
     texDesc.Width = outWidth_;
@@ -231,17 +232,26 @@ ID3D11Texture2D* ColorConverter::RunSharpenedDownscale(ID3D11Texture2D* bgraInpu
         }
     }
 
-    DownscaleConstants cb{};
-    cb.uvOffsetX = static_cast<float>(cropX) / static_cast<float>(texW);
-    cb.uvOffsetY = static_cast<float>(cropY) / static_cast<float>(texH);
-    cb.uvScaleX = static_cast<float>(cropW) / static_cast<float>(texW);
-    cb.uvScaleY = static_cast<float>(cropH) / static_cast<float>(texH);
-    cb.srcTexelX = 1.0f / static_cast<float>(texW);
-    cb.srcTexelY = 1.0f / static_cast<float>(texH);
-    cb.sharpStrength = 0.22f;
-
     ID3D11DeviceContext* ctx = gpu_->ImmediateContext();
-    ctx->UpdateSubresource(downscaleCb_.Get(), 0, nullptr, &cb, 0, 0);
+    if (!downscaleCbValid_ || texW != lastDsTexW_ || texH != lastDsTexH_ ||
+        cropX != lastDsCropX_ || cropY != lastDsCropY_ || cropW != lastDsCropW_ || cropH != lastDsCropH_) {
+        DownscaleConstants cb{};
+        cb.uvOffsetX = static_cast<float>(cropX) / static_cast<float>(texW);
+        cb.uvOffsetY = static_cast<float>(cropY) / static_cast<float>(texH);
+        cb.uvScaleX = static_cast<float>(cropW) / static_cast<float>(texW);
+        cb.uvScaleY = static_cast<float>(cropH) / static_cast<float>(texH);
+        cb.srcTexelX = 1.0f / static_cast<float>(texW);
+        cb.srcTexelY = 1.0f / static_cast<float>(texH);
+        cb.sharpStrength = 0.22f;
+        ctx->UpdateSubresource(downscaleCb_.Get(), 0, nullptr, &cb, 0, 0);
+        lastDsTexW_ = texW;
+        lastDsTexH_ = texH;
+        lastDsCropX_ = cropX;
+        lastDsCropY_ = cropY;
+        lastDsCropW_ = cropW;
+        lastDsCropH_ = cropH;
+        downscaleCbValid_ = true;
+    }
 
     ID3D11RenderTargetView* rtv = downscaledRtv_.Get();
     ctx->OMSetRenderTargets(1, &rtv, nullptr);

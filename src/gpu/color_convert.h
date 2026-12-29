@@ -67,6 +67,13 @@ private:
     std::unordered_map<ID3D11Texture2D*, Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>> downscaleSrvCache_;
     bool downscaleReady_ = false;
     bool downscaleFailed_ = false;
+    bool downscaleCbValid_ = false;
+    uint32_t lastDsTexW_ = 0;
+    uint32_t lastDsTexH_ = 0;
+    uint32_t lastDsCropX_ = 0;
+    uint32_t lastDsCropY_ = 0;
+    uint32_t lastDsCropW_ = 0;
+    uint32_t lastDsCropH_ = 0;
 
     std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, kPoolSize> nv12Pool_;
     std::array<Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView>, kPoolSize> outputViews_;

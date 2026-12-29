@@ -35,6 +35,12 @@ enum class EncoderPreset : uint8_t {
     Speed = 3,
 };
 
+enum class EncoderBackend : uint8_t {
+    Auto = 0,
+    GpuHardware = 1,
+    CpuSoftware = 2,
+};
+
 struct EncodeConfig {
     uint32_t width = 1920;
     uint32_t height = 1080;
@@ -46,6 +52,7 @@ struct EncodeConfig {
     uint32_t qp = 21;
     VideoCodec codec = VideoCodec::HEVC;
     EncoderPreset preset = EncoderPreset::Auto;
+    EncoderBackend backend = EncoderBackend::Auto;
     bool lowLatency = true;
 };
 

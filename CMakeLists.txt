@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(RecBai VERSION 2.12.4 LANGUAGES CXX)
+project(RecBai VERSION 2.14.1 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "RecBai targets Windows 10/11 (MSVC x64) with Direct3D 11, DXGI, and Windows.Graphics.Capture.")
@@ -58,6 +58,9 @@ add_executable(RecBai WIN32
     src/encode/nvenc_encoder.h
     src/encode/nvenc_encoder.cpp
     src/encode/amf_encoder.h
+    src/encode/cpu_encoder.cpp
+    src/encode/cpu_encoder.h
+    src/encode/hardware_advisor.h
     src/encode/amf_encoder.cpp
     src/encode/encoder_factory.h
     src/encode/encoder_factory.cpp

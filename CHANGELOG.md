@@ -1,5 +1,28 @@
 # Changelog
 
+## v2.14.1
+- **Core Pipeline, Memory & GPU Optimizations (`src/encode/cpu_encoder.h/.cpp`, `src/mux/av_sync.h`, `src/mux/async_writer.cpp`, `src/gpu/color_convert.h/.cpp`, `src/app/recorder_engine.cpp`, `src/app/win32_ui.cpp`):**
+  - Upgraded `CpuSoftwareEncoder` to true 2-slot async pipelined NV12 staging readback (`CopyResource` frame N into slot A while mapping/encoding completed frame N-1 from slot B, draining the final slot cleanly in `Flush`).
+  - Added `PlanarAudioRingBuffer` in `src/mux/av_sync.h` and wired it into `AsyncWriter` to replace per-sample `push_back` + `erase` compactions with zero-shift planar ring copies.
+  - Added thread-safe, `weak_ptr`-guarded `SharedBufferPool` recycling for `Live + Rec` and `Instant Replay` shared video/audio packets to cut heap churn.
+  - Cached `DwmGetWindowAttribute` crop rectangles in `RecorderEngine` (invalidated on `GetWindowStateEpoch()` change, `AccessLost`, or 500 ms interval).
+  - Cached `DownscaleConstants` uploads in `ColorConverter::RunSharpenedDownscale` when source/crop dimensions are unchanged.
+  - Cached `IsCpuSoftwareEncoderAvailable()`, CPU thread count, and Hardware Advisor label text in `UiState` so `Settings -> Video` does zero redundant probes per paint frame.
+  - Added Suite 22 in `tests/recbai_tests.cpp` verifying `PlanarAudioRingBuffer` wrap-around, 5.1 fold-down, dynamic growth, and `SharedBufferPool` recycling/post-destruction safety.
+
+## v2.14.0
+- **Smart Hardware Auto-Encoder & CPU x264 Engine (`src/encode/hardware_advisor.h`, `src/encode/cpu_encoder.h/.cpp`, `src/encode/encoder_factory.h/.cpp`, `.github/workflows/release.yml`):**
+  - Added `CpuSoftwareEncoder` backed by FFmpeg `libx264` (with `libopenh264` fallback), using a 2-slot D3D11 NV12 staging ring, `zerolatency` CBR + VBV + dynamic bitrate updates, and thread reservation (`threads - 2`, max 12) so gameplay stays responsive.
+  - Added `HardwareAdvisor` (`RecommendBestEncoder`) that inspects CPU thread count and GPU vendor/generation to automatically pick the best backend for Live vs Local Recording (e.g., GPU NVENC/RDNA/QSV, CPU x264 for sharp Live H.264 on Polaris GPUs paired with 12+ thread CPUs while keeping Local Recording on GPU HEVC, and universal CPU fallback when no hardware encoder exists).
+  - Added **Hardware (`Auto | GPU | CPU x264`)** selector and live **Auto-Detect** summary card in `Settings -> Video`, persisted `EncoderBackend` in `recbai.ini`, switched CI FFmpeg to `gpl-shared` for native `libx264`, and added Suite 21 unit tests.
+
+## v2.13.0
+- **OBS-Style Connection Speed Test & Bitrate Advisor (`src/mux/stream_utils.h`, `src/ui/ui_utils.h`, `src/app/win32_ui.cpp`):**
+  - Added `MeasureUploadBandwidthKbps()` using incompressible keep-alive HTTPS POST probes (with warm-up discard and server-ack timing so OS TCP send buffers cannot inflate upload speed).
+  - Added `RecommendStreamSettings()` reserving 25% upload headroom + 128 Kbps audio to suggest the optimal RecBai/Facebook Live CBR preset (`2,500` to `9,000 Kbps`), resolution (`720p` / `1080p`), and framerate (`30` / `60 FPS`).
+  - Upgraded the `Settings -> Stream` info card to show measured upload speed, RTMPS latency, quality rating, suggested settings, and a one-click **Apply Suggested** button (`StreamApplyRecBtn`), and converted the test worker to a joinable `streamTestThread`.
+  - Added Suite 20 in `tests/recbai_tests.cpp` verifying all 6 bitrate/resolution recommendation tiers.
+
 ## v2.12.4
 - **RTMPS Network, GPU & Logger Optimizations (`src/mux/async_writer.cpp`, `src/util/logger.h`, `src/gpu/color_convert.cpp`, `src/app/recorder_engine.cpp`):**
   - Enabled `tcp_nodelay=1` on live RTMPS sockets in `AsyncWriter` to eliminate TCP Nagle buffering jitter, and aborted queued live writes immediately once `ioError_` is set (preventing dead-socket error log floods).

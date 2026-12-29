@@ -100,4 +100,63 @@ inline bool ParseStreamEndpoint(const std::string& serverUrl, ParsedStreamEndpoi
     return !out.host.empty();
 }
 
+
+struct StreamRecommendation {
+    int bitrateKbps = 4500;       // Matches RecBai presets: 2500, 3500, 4500, 6000, 8000, 9000
+    int streamResolution = 1;     // 1 = 1080p, 3 = 720p
+    int fpsIndex = 2;             // 0 = 30 fps, 2 = 60 fps
+    int safeVideoKbps = 0;        // 75% of measured upload minus 128 Kbps audio headroom
+    const wchar_t* tierLabel = L"1080p 60fps";
+    const wchar_t* qualityRating = L"Good";
+};
+
+// OBS-style bitrate & resolution advisor: reserves 25% upload headroom for game traffic and ISP jitter
+// plus 128 Kbps for AAC stereo audio, then maps to the highest stable RecBai/Facebook Live tier.
+inline StreamRecommendation RecommendStreamSettings(int measuredUploadKbps,
+                                                    int latencyMs = 0) noexcept {
+    StreamRecommendation rec{};
+    (void)latencyMs;
+    const int clampedUp = std::max(0, measuredUploadKbps);
+    rec.safeVideoKbps = std::max(0, (clampedUp * 3) / 4 - 128);
+
+    if (rec.safeVideoKbps >= 9000) {
+        rec.bitrateKbps = 9000;
+        rec.streamResolution = 1;
+        rec.fpsIndex = 2;
+        rec.tierLabel = L"1080p 60fps";
+        rec.qualityRating = L"Excellent";
+    } else if (rec.safeVideoKbps >= 8000) {
+        rec.bitrateKbps = 8000;
+        rec.streamResolution = 1;
+        rec.fpsIndex = 2;
+        rec.tierLabel = L"1080p 60fps";
+        rec.qualityRating = L"Excellent";
+    } else if (rec.safeVideoKbps >= 6000) {
+        rec.bitrateKbps = 6000;
+        rec.streamResolution = 1;
+        rec.fpsIndex = 2;
+        rec.tierLabel = L"1080p 60fps";
+        rec.qualityRating = L"Good";
+    } else if (rec.safeVideoKbps >= 4500) {
+        rec.bitrateKbps = 4500;
+        rec.streamResolution = 1;
+        rec.fpsIndex = 2;
+        rec.tierLabel = L"1080p 60fps";
+        rec.qualityRating = L"Good";
+    } else if (rec.safeVideoKbps >= 3500) {
+        rec.bitrateKbps = 3500;
+        rec.streamResolution = 3;
+        rec.fpsIndex = 2;
+        rec.tierLabel = L"720p 60fps";
+        rec.qualityRating = L"Fair";
+    } else {
+        rec.bitrateKbps = 2500;
+        rec.streamResolution = 3;
+        rec.fpsIndex = 0;
+        rec.tierLabel = L"720p 30fps";
+        rec.qualityRating = L"Low";
+    }
+    return rec;
+}
+
 }  // namespace fr

@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.12.4"
+#define RECBAI_VERSION "2.14.1"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,13 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.12.4 (Latest)\n"
+    L"v2.14.1 (Latest)\n"
+    L"\u2022 Core Pipeline & Memory Efficiency Optimization Pass: upgraded CpuSoftwareEncoder to true 2-slot async pipelined D3D11 staging readback (eliminating synchronous GPU-to-CPU Map stalls while flushing the final in-flight frame cleanly on stop); cached DwmGetWindowAttribute window crop rectangles in RecorderEngine (refreshing only on window-state epoch changes or every 500 ms); added lifetime-safe SharedBufferPool recycling for Live+Rec and Instant Replay shared packets; replaced AsyncWriter's per-sample vector audio FIFO with a zero-shift power-of-two PlanarAudioRingBuffer; cached ColorConverter downscale constant-buffer uploads when crop dimensions are unchanged; cached CPU encoder availability and Hardware Advisor text in UiState (0 per-frame probes during 60-100 FPS UI paints); and added Suite 22 ring-buffer and pool lifetime stress tests.\n\n"
+    L"v2.14.0\n"
+    L"\u2022 Smart Hardware Auto-Encoder (CPU x264 vs GPU): added CpuSoftwareEncoder (FFmpeg libx264 with automatic libopenh264 fallback, zero-extra-conversion GPU NV12 staging ring, zerolatency CBR + dynamic bitrate, and thread headroom reservation so games stay smooth) and HardwareAdvisor (auto-detects your CPU threads and GPU architecture to choose GPU NVENC/AMF/QSV or CPU x264 automatically for Live vs Local Recording, plus universal CPU fallback on PCs without a hardware encoder); added Auto | GPU | CPU x264 selector and live Hardware Auto-Detection card in Settings -> Video; switched release CI FFmpeg to GPL-shared for built-in libx264 support; and added Suite 21 advisor unit tests.\n\n"
+    L"v2.13.0\n"
+    L"\u2022 OBS-Style Connection Speed Test & Bitrate Advisor: upgraded Test Server (Settings -> Stream and Quick Mixer) to measure both RTMPS server latency and real sustained upload bandwidth (~4s keep-alive HTTPS upload probes with TCP-buffer-proof server acknowledgment and warm-up discard); automatically calculates the highest safe CBR bitrate, resolution, and FPS using a 25% safety margin + 128 Kbps audio headroom (2,500 to 9,000 Kbps across 720p30/720p60/1080p60); displays the live result in Settings -> Stream with a one-click Apply Suggested button; replaced the detached test thread with a joinable streamTestThread; and added Suite 20 unit tests.\n\n"
+    L"v2.12.4\n"
     L"\u2022 Final Low-Latency & Resource Optimization Pass: enabled tcp_nodelay=1 on RTMPS sockets to eliminate Nagle packet buffering jitter; stopped AsyncWriter immediately on dead live sockets so disconnects never spam error logs or stall the queue; kept recbai.log open persistently instead of re-opening on every log line (eliminating disk/Defender spikes on hot threads); switched ColorConverter to D3D11_VIDEO_USAGE_PLAYBACK_NORMAL for 1:1 non-scaled 1080p BGRA->NV12 conversion; and fixed main-loop reconnect byte/packet accumulation and adapted FLV bitrate metadata on auto-reconnect.\n\n"
     L"v2.12.3\n"
     L"\u2022 Alt+Tab Live & Recording Survival Fix: fixed DxgiCapture::AcquireFrame() and GameCaptureSource::AcquireFrame() returning fatal CaptureResult::Error when DuplicateOutput temporarily failed with E_ACCESSDENIED (0x80070005) during Alt+Tab / fullscreen display-mode switches; added 100 ms rate-limited DXGI recovery while keeping Facebook Live alive at 60.00 FPS CFR using the last NV12 frame (or BRB standby texture) across Alt+Tab and UAC prompts; rate-limited transient DuplicateOutput warnings; fixed Auto-Reconnect drop counter reset and cumulative stream byte/packet totals; and added Suite 19 Alt+Tab CFR continuity tests.\n\n"

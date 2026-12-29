@@ -1,10 +1,13 @@
 #include "encode/encoder_factory.h"
 #include "encode/amf_encoder.h"
+#include "encode/cpu_encoder.h"
+#include "encode/hardware_advisor.h"
 #include "encode/mf_hw_encoder.h"
 #include "encode/nvenc_encoder.h"
 #include "util/logger.h"
 
 #include <memory>
+#include <thread>
 
 namespace fr {
 namespace {
@@ -79,6 +82,32 @@ std::unique_ptr<IVideoEncoder> TryCreateForConfig(D3DContext& gpu,
 std::unique_ptr<IVideoEncoder> CreateHardwareEncoder(D3DContext& gpu,
                                                      EncodeConfig& config,
                                                      int preferredEncodeAdapter) {
+    EncoderBackend chosenBackend = config.backend;
+    if (chosenBackend == EncoderBackend::Auto) {
+        HardwareProfile prof{};
+        prof.gpuVendor = gpu.Info().vendor;
+        prof.gpuName = gpu.Info().name;
+        prof.cpuThreads = std::max(2u, std::thread::hardware_concurrency());
+        prof.hasHardwareEncoder = true;
+        prof.hasCpuX264 = CpuSoftwareEncoder::IsAvailable();
+        const bool isLive = (config.rateControl == RateControlMode::CBR && config.lowLatency);
+        const auto decision = RecommendBestEncoder(prof, isLive, config.bitrateKbps);
+        chosenBackend = decision.backend;
+        LogLine("INFO", "HardwareAdvisor: %ls (CPU threads=%u, GPU='%ls', live=%d).",
+                decision.shortLabel, prof.cpuThreads, prof.gpuName.c_str(), isLive ? 1 : 0);
+    }
+
+    if (chosenBackend == EncoderBackend::CpuSoftware) {
+        EncodeConfig cpuCfg = config;
+        cpuCfg.codec = VideoCodec::H264;
+        auto cpuEnc = std::make_unique<CpuSoftwareEncoder>();
+        if (cpuEnc->Initialize(gpu.Device(), cpuCfg)) {
+            config.codec = VideoCodec::H264;
+            return cpuEnc;
+        }
+        LogLine("WARN", "EncoderFactory: CPU software encoder unavailable; falling back to GPU hardware.");
+    }
+
     if (auto enc = TryCreateForConfig(gpu, config, preferredEncodeAdapter)) {
         return enc;
     }
@@ -93,8 +122,24 @@ std::unique_ptr<IVideoEncoder> CreateHardwareEncoder(D3DContext& gpu,
         }
     }
 
-    LogLine("ERROR", "EncoderFactory: No hardware encoder could be initialized.");
+    // Last-resort universal CPU software fallback so PCs without hardware encoders can still record/stream.
+    if (chosenBackend != EncoderBackend::CpuSoftware) {
+        EncodeConfig cpuCfg = config;
+        cpuCfg.codec = VideoCodec::H264;
+        auto cpuEnc = std::make_unique<CpuSoftwareEncoder>();
+        if (cpuEnc->Initialize(gpu.Device(), cpuCfg)) {
+            config.codec = VideoCodec::H264;
+            LogLine("INFO", "EncoderFactory: Fell back to CPU software encoder.");
+            return cpuEnc;
+        }
+    }
+
+    LogLine("ERROR", "EncoderFactory: No hardware or software encoder could be initialized.");
     return nullptr;
+}
+
+bool IsCpuSoftwareEncoderAvailable() noexcept {
+    return CpuSoftwareEncoder::IsAvailable();
 }
 
 

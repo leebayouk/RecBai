@@ -67,8 +67,7 @@ struct AudioTrackState {
     int64_t samplesSent = 0;
     bool started = false;
     MonotonicAudioDts dtsGuard{};
-    std::vector<std::vector<float>> fifo;
-    size_t fifoOffset = 0;
+    PlanarAudioRingBuffer fifo;
 
     bool Init(AVFormatContext* fmtCtx,
               const std::string& outputPath,
@@ -147,7 +146,7 @@ struct AudioTrackState {
             Cleanup();
             return false;
         }
-        fifo.resize(static_cast<size_t>(channels));
+        fifo.Init(static_cast<size_t>(channels));
 
         LogLine("INFO", "AsyncWriter: Track '%s' (%s, %d Hz, %d ch, %u kbps) ready.",
                 trackTitle ? trackTitle : "Audio",
@@ -200,7 +199,7 @@ struct AudioTrackState {
         const size_t chCount = static_cast<size_t>(channels);
         if (chunk.Samples().size() < frames * srcCh) return;
 
-        const int64_t queuedSamples = samplesSent + static_cast<int64_t>(fifo[0].size() - fifoOffset);
+        const int64_t queuedSamples = samplesSent + static_cast<int64_t>(fifo.Size());
         const AudioSyncAction syncAct = ComputeAudioSyncAction(
             chunk.timestampUs, frames, firstPtsUs, syncOffsetUs, ctx->sample_rate, queuedSamples, started);
         if (syncAct.dropEntireChunk) return;
@@ -209,72 +208,27 @@ struct AudioTrackState {
         if (startFrame >= frames) return;
         frames -= startFrame;
         if (syncAct.padSamples > 0) {
-            for (size_t c = 0; c < chCount; ++c) {
-                fifo[c].insert(fifo[c].end(), syncAct.padSamples, 0.0f);
-            }
+            fifo.PushSilence(syncAct.padSamples);
         }
         started = true;
         if (frames == 0) return;
 
-        if (srcCh == chCount) {
-            for (size_t c = 0; c < chCount; ++c) {
-                auto& chBuf = fifo[c];
-                chBuf.reserve(chBuf.size() + frames);
-                for (size_t i = 0; i < frames; ++i) {
-                    chBuf.push_back(chunk.Samples()[(startFrame + i) * srcCh + c]);
-                }
-            }
-        } else {
-            // Stereo fold-down for 5.1/7.1 surround headsets when streaming over FLV/RTMPS
-            auto& fl = fifo[0];
-            auto& fr = fifo[1];
-            fl.reserve(fl.size() + frames);
-            fr.reserve(fr.size() + frames);
-            for (size_t i = 0; i < frames; ++i) {
-                const float* s = chunk.Samples().data() + (startFrame + i) * srcCh;
-                float l = s[0];
-                float r = s[1];
-                if (srcCh >= 3) {
-                    const float center = s[2] * 0.7071f;
-                    l += center;
-                    r += center;
-                }
-                if (srcCh >= 6) {
-                    l += s[4] * 0.5f;
-                    r += s[5] * 0.5f;
-                }
-                if (srcCh >= 8) {
-                    l += s[6] * 0.5f;
-                    r += s[7] * 0.5f;
-                }
-                fl.push_back(std::clamp(l, -1.0f, 1.0f));
-                fr.push_back(std::clamp(r, -1.0f, 1.0f));
-            }
-        }
+        fifo.PushInterleaved(chunk.Samples().data() + startFrame * srcCh, frames, srcCh);
 
         const size_t needed = static_cast<size_t>(frame->nb_samples);
-        while (fifo[0].size() - fifoOffset >= needed) {
+        float* dstPtrs[8]{};
+        const size_t safeCh = std::min<size_t>(chCount, 8u);
+        while (fifo.Size() >= needed) {
             if (av_frame_make_writable(frame) < 0) break;
-            for (size_t c = 0; c < chCount; ++c) {
-                std::memcpy(frame->data[c], fifo[c].data() + fifoOffset, needed * sizeof(float));
+            for (size_t c = 0; c < safeCh; ++c) {
+                dstPtrs[c] = reinterpret_cast<float*>(frame->data[c]);
             }
-            fifoOffset += needed;
+            if (!fifo.PopPlanar(dstPtrs, needed)) break;
             frame->pts = samplesSent;
             samplesSent += static_cast<int64_t>(needed);
             if (avcodec_send_frame(ctx, frame) >= 0) {
                 Drain(fmtCtx, avPkt, bytesWritten, ioError);
             }
-        }
-        if (fifoOffset > 0 && fifoOffset >= fifo[0].size()) {
-            for (size_t c = 0; c < chCount; ++c) {
-                fifo[c].clear();
-            }
-            fifoOffset = 0;
-        } else if (fifoOffset >= 4096) {
-            for (size_t c = 0; c < chCount; ++c) {
-                fifo[c].erase(fifo[c].begin(), fifo[c].begin() + static_cast<ptrdiff_t>(fifoOffset));
-            }
-            fifoOffset = 0;
         }
     }
 

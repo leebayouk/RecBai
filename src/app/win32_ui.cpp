@@ -7,6 +7,7 @@
 #include "capture/dxgi_capture.h"
 #include "capture/wgc_capture.h"
 #include "encode/encoder_factory.h"
+#include "encode/hardware_advisor.h"
 #include "mux/quick_trim.h"
 #include "mux/stream_utils.h"
 #include "ui/d2d_dropdown.h"
@@ -88,13 +89,13 @@ enum class HitId {
     StreamServiceDrop, StreamUrlPasteBtn, StreamUrlResetBtn, StreamTestBtn,
     StreamKeyRevealBtn, StreamKeyPasteBtn, StreamKeyClearBtn,
     StreamOpenFbBtn, StreamBitrateDrop, StreamResDrop,
-    StreamDynBitrateTog, StreamDuckingTog, StreamBrbBrowseBtn, StreamBrbClearBtn,
+    StreamDynBitrateTog, StreamDuckingTog, StreamBrbBrowseBtn, StreamBrbClearBtn, StreamApplyRecBtn,
     StreamOutModeRec, StreamOutModeLive, StreamOutModeBoth,
     // Settings -> Video & Output
     CodecHevc, CodecH264, CodecAv1,
     SizeDrop, FormatMp4, FormatMkv,
     Fps0, Fps1, Fps2, Fps3, Fps4, Fps5, Fps6, Fps7,
-    QualPresetDrop, QualSlider, EncPresetDrop, AutoStopDrop,
+    QualPresetDrop, QualSlider, EncBackendAuto, EncBackendGpu, EncBackendCpu, EncPresetDrop, AutoStopDrop,
     // Settings -> Audio Mixer
     AudioQualDrop, SysDevDrop, SysVolSlider,
     MicToggle, CleanMicModeBtn, MicBoostBtn, MicDevDrop, MicVolSlider,
@@ -170,11 +171,11 @@ struct UiLayout {
     D2D1_RECT_F streamDestCardRc{}, streamQualCardRc{};
     D2D1_RECT_F streamServiceDropRc{}, streamUrlBoxRc{}, streamUrlPasteRc{}, streamUrlResetRc{}, streamTestRc{};
     D2D1_RECT_F streamKeyBoxRc{}, streamKeyRevealRc{}, streamKeyPasteRc{}, streamKeyClearRc{}, streamOpenFbRc{};
-    D2D1_RECT_F streamBitrateDropRc{}, streamResDropRc{}, streamDynBrTogRc{}, streamDuckTogRc{}, streamBrbBoxRc{}, streamBrbBrowseRc{}, streamBrbClearRc{}, streamOutModeRc[3]{}, streamSpecBoxRc{};
+    D2D1_RECT_F streamBitrateDropRc{}, streamResDropRc{}, streamDynBrTogRc{}, streamDuckTogRc{}, streamBrbBoxRc{}, streamBrbBrowseRc{}, streamBrbClearRc{}, streamOutModeRc[3]{}, streamSpecBoxRc{}, streamApplyRecRc{};
     // Video sub-tab
     D2D1_RECT_F videoCardRc{}, codecRc[3]{}, sizeDropRc{}, formatMp4Rc{}, formatMkvRc{};
     D2D1_RECT_F fpsRc[8]{}, qualPresetDropRc{}, qualSliderRc{}, qualReadoutRc{};
-    D2D1_RECT_F autoCardRc{}, encPresetDropRc{}, autoStopDropRc{};
+    D2D1_RECT_F autoCardRc{}, encBackendRc[3]{}, encPresetDropRc{}, autoStopDropRc{}, hwAdvisorBoxRc{};
     // Audio sub-tab
     D2D1_RECT_F gamePanelRc{}, micPanelRc{}, audioOptsCardRc{};
     D2D1_RECT_F audioQualDropRc{}, sysDevDropRc{}, sysVolSliderRc{}, sysVolValRc{}, sysVuRc{};
@@ -236,9 +237,26 @@ struct UiState {
         std::atomic<bool> busy{false};
         std::mutex mutex;
         std::wstring status;
+        bool hasRec = false;
+        int latencyMs = 0;
+        int uploadKbps = 0;
+        int recBitrateKbps = 6000;
+        int recResolution = 1;
+        int recFpsIndex = 2;
+        std::wstring recTier;
+        std::wstring recRating;
     };
     bool streamKeyRevealed = false;
     std::shared_ptr<StreamTestShared> streamTest = std::make_shared<StreamTestShared>();
+    std::thread streamTestThread;
+    bool hasStreamRec = false;
+    int lastTestLatencyMs = 0;
+    int lastTestUploadKbps = 0;
+    int recStreamBitrateKbps = 6000;
+    int recStreamResolution = 1;
+    int recStreamFpsIndex = 2;
+    std::wstring recStreamTier;
+    std::wstring recStreamRating;
     struct ReplaySaveShared {
         std::atomic<bool> alive{true};
         std::atomic<bool> busy{false};
@@ -2146,6 +2164,9 @@ void ToggleRecording(UiState& st) {
     ui::SetProcessEcoQos(false);
     cfg.codec = CodecIndexToEnum(st.settings.codec);
     cfg.encoderPreset = EncoderPresetIndexToEnum(st.settings.encoderPreset);
+    cfg.encoderBackend = (st.settings.encoderBackend == 1) ? EncoderBackend::GpuHardware
+                       : (st.settings.encoderBackend == 2) ? EncoderBackend::CpuSoftware
+                                                           : EncoderBackend::Auto;
     if (st.settings.resolution == 1)      { cfg.outWidth = 1920; cfg.outHeight = 1080; }
     else if (st.settings.resolution == 2) { cfg.outWidth = 1600; cfg.outHeight = 900; }
     else if (st.settings.resolution == 3) { cfg.outWidth = 1280; cfg.outHeight = 720; }
@@ -2639,16 +2660,25 @@ void ComputeLayout(UiState& st) {
 
             const float aL = L.autoCardRc.left + 16.0f;
             const float aR = L.autoCardRc.right - 16.0f;
-            float ay = L.autoCardRc.top + 42.0f;
+            float ay = L.autoCardRc.top + 38.0f;
+            const float ebCtrlL = aL + 84.0f;
+            const float ebW = ((aR - ebCtrlL) - 12.0f) / 3.0f;
+            for (int i = 0; i < 3; ++i) {
+                const float x0 = ebCtrlL + static_cast<float>(i) * (ebW + 6.0f);
+                L.encBackendRc[i] = D2D1::RectF(x0, ay, x0 + ebW, ay + 26.0f);
+            }
+            ay += 36.0f;
             L.encPresetDropRc = D2D1::RectF(aL + 84.0f, ay, aR, ay + 28.0f);
-            ay += 42.0f;
+            ay += 38.0f;
             L.autoStopDropRc = D2D1::RectF(aL + 84.0f, ay, aR, ay + 28.0f);
-            ay += 50.0f;
-            L.setSavePathRc = D2D1::RectF(aL, ay, aR, ay + 30.0f);
-            ay += 40.0f;
+            ay += 46.0f;
+            L.setSavePathRc = D2D1::RectF(aL, ay, aR, ay + 28.0f);
+            ay += 36.0f;
             const float dirBtnW = ((aR - aL) - 8.0f) * 0.5f;
-            L.setBrowseRc = D2D1::RectF(aL, ay, aL + dirBtnW, ay + 30.0f);
-            L.setOpenDirRc = D2D1::RectF(L.setBrowseRc.right + 8.0f, ay, aR, ay + 30.0f);
+            L.setBrowseRc = D2D1::RectF(aL, ay, aL + dirBtnW, ay + 28.0f);
+            L.setOpenDirRc = D2D1::RectF(L.setBrowseRc.right + 8.0f, ay, aR, ay + 28.0f);
+            ay += 38.0f;
+            L.hwAdvisorBoxRc = D2D1::RectF(aL, ay, aR, L.autoCardRc.bottom - 14.0f);
         } else if (st.settingsSubTab == 1) {
             const float chanH = std::min(200.0f, bodyH - 156.0f);
             L.gamePanelRc = D2D1::RectF(contentL, bodyT, leftR, bodyT + chanH);
@@ -2735,6 +2765,13 @@ void ComputeLayout(UiState& st) {
             L.streamBrbBoxRc = D2D1::RectF(qL, qy + 16.0f, L.streamBrbBrowseRc.left - 6.0f, qy + 42.0f);
             qy += 52.0f;
             L.streamSpecBoxRc = D2D1::RectF(qL, qy, qR, L.streamQualCardRc.bottom - 12.0f);
+            if (st.hasStreamRec) {
+                const float sbCy = (L.streamSpecBoxRc.top + L.streamSpecBoxRc.bottom) * 0.5f;
+                L.streamApplyRecRc = D2D1::RectF(L.streamSpecBoxRc.right - 108.0f, sbCy - 14.0f,
+                                                 L.streamSpecBoxRc.right - 10.0f, sbCy + 14.0f);
+            } else {
+                L.streamApplyRecRc = D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+            }
         } else {
             L.setHotkeysCardRc = D2D1::RectF(contentL, bodyT, leftR, bodyT + 178.0f);
             L.setAboutCardRc = D2D1::RectF(contentL, L.setHotkeysCardRc.bottom + 10.0f, leftR, contentB);
@@ -2823,6 +2860,7 @@ bool GetRectForHit(const UiState& st, HitId id, D2D1_RECT_F& outRc, float& outRa
         case HitId::StreamDuckingTog: outRc = L.streamDuckTogRc; outRad = 9.0f; return true;
         case HitId::StreamBrbBrowseBtn: outRc = L.streamBrbBrowseRc; return true;
         case HitId::StreamBrbClearBtn: outRc = L.streamBrbClearRc; return true;
+        case HitId::StreamApplyRecBtn: outRc = L.streamApplyRecRc; outRad = 7.0f; return true;
         case HitId::StreamOutModeRec: outRc = L.streamOutModeRc[0]; outRad = 6.0f; return true;
         case HitId::StreamOutModeLive: outRc = L.streamOutModeRc[1]; outRad = 6.0f; return true;
         case HitId::StreamOutModeBoth: outRc = L.streamOutModeRc[2]; outRad = 6.0f; return true;
@@ -2846,6 +2884,9 @@ bool GetRectForHit(const UiState& st, HitId id, D2D1_RECT_F& outRc, float& outRa
         case HitId::MicBoostBtn: outRc = L.micBoostRc; outRad = 6.0f; return true;
         case HitId::MicDevDrop: outRc = L.micDevDropRc; return true;
         case HitId::MicVolSlider: outRc = L.micVolSliderRc; outRad = 6.0f; return true;
+        case HitId::EncBackendAuto: outRc = L.encBackendRc[0]; outRad = 6.0f; return true;
+        case HitId::EncBackendGpu: outRc = L.encBackendRc[1]; outRad = 6.0f; return true;
+        case HitId::EncBackendCpu: outRc = L.encBackendRc[2]; outRad = 6.0f; return true;
         case HitId::EncPresetDrop: outRc = L.encPresetDropRc; return true;
         case HitId::AutoStopDrop: outRc = L.autoStopDropRc; return true;
         case HitId::ClipsSearchBox: outRc = L.clipsSearchRc; return true;
@@ -2967,6 +3008,9 @@ HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClip
             }
             if (PtInDipRect(x, y, L.qualPresetDropRc)) return HitId::QualPresetDrop;
             if (PtInDipRect(x, y, L.qualSliderRc)) return HitId::QualSlider;
+            if (PtInDipRect(x, y, L.encBackendRc[0])) return HitId::EncBackendAuto;
+            if (PtInDipRect(x, y, L.encBackendRc[1])) return HitId::EncBackendGpu;
+            if (PtInDipRect(x, y, L.encBackendRc[2])) return HitId::EncBackendCpu;
             if (PtInDipRect(x, y, L.encPresetDropRc)) return HitId::EncPresetDrop;
             if (PtInDipRect(x, y, L.autoStopDropRc)) return HitId::AutoStopDrop;
             if (PtInDipRect(x, y, L.setBrowseRc) || PtInDipRect(x, y, L.setSavePathRc)) return HitId::SetBrowseBtn;
@@ -3000,6 +3044,7 @@ HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClip
             if (PtInDipRect(x, y, L.streamDuckTogRc)) return HitId::StreamDuckingTog;
             if (PtInDipRect(x, y, L.streamBrbBrowseRc)) return HitId::StreamBrbBrowseBtn;
             if (PtInDipRect(x, y, L.streamBrbClearRc)) return HitId::StreamBrbClearBtn;
+            if (L.streamApplyRecRc.right > L.streamApplyRecRc.left && PtInDipRect(x, y, L.streamApplyRecRc)) return HitId::StreamApplyRecBtn;
             if (PtInDipRect(x, y, L.streamOutModeRc[0])) return HitId::StreamOutModeRec;
             if (PtInDipRect(x, y, L.streamOutModeRc[1])) return HitId::StreamOutModeLive;
             if (PtInDipRect(x, y, L.streamOutModeRc[2])) return HitId::StreamOutModeBoth;
@@ -3063,6 +3108,8 @@ bool IsHitInteractive(const UiState& st, HitId id) noexcept {
             return !rec && st.settings.replayBufferEnabled;
         case HitId::StreamBrbClearBtn:
             return !rec && !st.settings.brbImagePath.empty();
+        case HitId::StreamApplyRecBtn:
+            return !rec && st.hasStreamRec;
         case HitId::TargetDrop:
             return !rec && (st.settings.captureMode == 0 || st.settings.captureMode == 2);
         case HitId::RefreshTargetBtn:
@@ -3111,7 +3158,7 @@ std::vector<HitId> GetFocusableOrder(const UiState& st) {
         if (st.settingsSubTab == 0) {
             for (HitId id : {HitId::CodecHevc, HitId::CodecH264, HitId::CodecAv1, HitId::SizeDrop, HitId::FormatMp4, HitId::FormatMkv,
                              HitId::Fps0, HitId::Fps1, HitId::Fps2, HitId::Fps3, HitId::Fps4, HitId::Fps5, HitId::Fps6, HitId::Fps7,
-                             HitId::QualPresetDrop, HitId::QualSlider, HitId::EncPresetDrop, HitId::AutoStopDrop, HitId::SetBrowseBtn, HitId::SetOpenDirBtn}) {
+                             HitId::QualPresetDrop, HitId::QualSlider, HitId::EncBackendAuto, HitId::EncBackendGpu, HitId::EncBackendCpu, HitId::EncPresetDrop, HitId::AutoStopDrop, HitId::SetBrowseBtn, HitId::SetOpenDirBtn}) {
                 candidates.push_back(id);
             }
         } else if (st.settingsSubTab == 1) {
@@ -3124,7 +3171,7 @@ std::vector<HitId> GetFocusableOrder(const UiState& st) {
             for (HitId id : {HitId::StreamServiceDrop, HitId::StreamUrlPasteBtn, HitId::StreamUrlResetBtn,
                              HitId::StreamKeyPasteBtn, HitId::StreamKeyRevealBtn, HitId::StreamKeyClearBtn,
                              HitId::StreamTestBtn, HitId::StreamOpenFbBtn, HitId::StreamResDrop, HitId::StreamBitrateDrop,
-                             HitId::StreamDynBitrateTog, HitId::StreamDuckingTog, HitId::StreamBrbBrowseBtn, HitId::StreamBrbClearBtn,
+                             HitId::StreamDynBitrateTog, HitId::StreamDuckingTog, HitId::StreamBrbBrowseBtn, HitId::StreamBrbClearBtn, HitId::StreamApplyRecBtn,
                              HitId::StreamOutModeRec, HitId::StreamOutModeLive, HitId::StreamOutModeBoth}) {
                 candidates.push_back(id);
             }
@@ -3848,8 +3895,21 @@ void PaintMainWindowD2d(UiState& st) {
 
             R.DrawCard(L.autoCardRc, 12.0f, theme::kCard, theme::kCardBorder);
             const float aL = L.autoCardRc.left + 16.0f;
-            R.DrawLabel(L"OUTPUT & SESSION LIMITS", D2D1::RectF(aL, L.autoCardRc.top + 14.0f, L.autoCardRc.right - 16.0f, L.autoCardRc.top + 30.0f), TextStyle::Section, theme::kTextMuted);
-            R.DrawLabel(L"Encoder", D2D1::RectF(aL, L.encPresetDropRc.top, aL + 78.0f, L.encPresetDropRc.bottom), TextStyle::Small, theme::kTextSec);
+            R.DrawLabel(L"ENCODER ENGINE & OUTPUT", D2D1::RectF(aL, L.autoCardRc.top + 12.0f, L.autoCardRc.right - 16.0f, L.autoCardRc.top + 28.0f), TextStyle::Section, theme::kTextMuted);
+            R.DrawLabel(L"Hardware", D2D1::RectF(aL, L.encBackendRc[0].top, aL + 78.0f, L.encBackendRc[0].bottom), TextStyle::Small, theme::kTextSec);
+            const wchar_t* ebLbls[3] = {L"Auto", L"GPU", L"CPU x264"};
+            const HitId ebIds[3] = {HitId::EncBackendAuto, HitId::EncBackendGpu, HitId::EncBackendCpu};
+            const bool cpuEncAvail = st.cachedCpuEncAvail;
+            for (int i = 0; i < 3; ++i) {
+                const bool dis = rec || (i == 2 && !cpuEncAvail);
+                const bool sel = !dis && (st.settings.encoderBackend == i);
+                R.DrawButton(pressRc(L.encBackendRc[i], ebIds[i]), 6.0f, ebLbls[i],
+                             sel ? theme::kSurfaceHover : btnFill(ebIds[i], theme::kWell, theme::kSurface),
+                             sel ? theme::kAccentAmber : theme::LerpColor(theme::kCardBorder, theme::kSurfaceHover, hovT(ebIds[i])),
+                             sel ? theme::kText : theme::LerpColor(theme::kTextSec, theme::kText, hovT(ebIds[i])),
+                             sel ? TextStyle::SmallBold : TextStyle::Caption, dis);
+            }
+            R.DrawLabel(L"Preset", D2D1::RectF(aL, L.encPresetDropRc.top, aL + 78.0f, L.encPresetDropRc.bottom), TextStyle::Small, theme::kTextSec);
             R.DrawDropdownField(L.encPresetDropRc, EncoderPresetLabel(st.settings.encoderPreset), isHov(HitId::EncPresetDrop), st.openDropdownId == HitId::EncPresetDrop, rec);
             R.DrawLabel(L"Auto-Stop", D2D1::RectF(aL, L.autoStopDropRc.top, aL + 78.0f, L.autoStopDropRc.bottom), TextStyle::Small, theme::kTextSec);
             R.DrawDropdownField(L.autoStopDropRc, AutoStopLabel(st.settings.autoStopMode), isHov(HitId::AutoStopDrop), st.openDropdownId == HitId::AutoStopDrop, rec);
@@ -3866,6 +3926,35 @@ void PaintMainWindowD2d(UiState& st) {
                          btnFill(HitId::SetOpenDirBtn, theme::kSurface, theme::kSurfaceHover),
                          theme::LerpColor(theme::kCardBorder, theme::kSurfaceHover, hovT(HitId::SetOpenDirBtn)),
                          theme::kText, TextStyle::Small, false);
+            if (L.hwAdvisorBoxRc.bottom - L.hwAdvisorBoxRc.top >= 44.0f) {
+                if (st.cachedHwAdvText.empty() ||
+                    st.cachedHwAdvGpuIdx != st.selectedGpuIdx ||
+                    st.cachedHwAdvBitrate != st.settings.streamBitrateKbps) {
+                    HardwareProfile hwProf{};
+                    hwProf.cpuThreads = st.cachedCpuThreads;
+                    hwProf.hasCpuX264 = cpuEncAvail;
+                    if (!st.gpus.empty()) {
+                        const size_t gi = (st.selectedGpuIdx >= 0 && static_cast<size_t>(st.selectedGpuIdx) < st.gpus.size())
+                                              ? static_cast<size_t>(st.selectedGpuIdx) : 0u;
+                        hwProf.gpuVendor = st.gpus[gi].vendor;
+                        hwProf.gpuName = st.gpus[gi].name;
+                    }
+                    const auto liveDec = RecommendBestEncoder(hwProf, true, static_cast<uint32_t>(st.settings.streamBitrateKbps));
+                    const auto recDec = RecommendBestEncoder(hwProf, false, 15000);
+                    wchar_t hwBuf[256]{};
+                    std::swprintf(hwBuf, 256,
+                                  L"Auto-Detect (%uT CPU) \u2022 Live: %ls \u2022 Rec: %ls\n%ls",
+                                  hwProf.cpuThreads, liveDec.shortLabel, recDec.shortLabel, liveDec.reason);
+                    st.cachedHwAdvText = hwBuf;
+                    st.cachedHwAdvGpuIdx = st.selectedGpuIdx;
+                    st.cachedHwAdvBitrate = st.settings.streamBitrateKbps;
+                }
+                R.DrawCard(L.hwAdvisorBoxRc, 8.0f, theme::kWell, theme::kCardBorder);
+                R.DrawLabel(st.cachedHwAdvText,
+                            D2D1::RectF(L.hwAdvisorBoxRc.left + 10.0f, L.hwAdvisorBoxRc.top + 6.0f,
+                                        L.hwAdvisorBoxRc.right - 10.0f, L.hwAdvisorBoxRc.bottom - 6.0f),
+                            TextStyle::Caption, theme::kTextSec, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true);
+            }
         } else if (st.settingsSubTab == 1) {
             R.DrawCard(L.gamePanelRc, 12.0f, theme::kCard, theme::kCardBorder);
             R.DrawCard(L.micPanelRc, 12.0f, theme::kCard, theme::kCardBorder);
@@ -4015,12 +4104,43 @@ void PaintMainWindowD2d(UiState& st) {
             R.DrawButton(pressRc(L.streamBrbClearRc, HitId::StreamBrbClearBtn), 6.0f, L"Clear",
                          btnFill(HitId::StreamBrbClearBtn, theme::kSurface, theme::kAccentRed), theme::kCardBorder, theme::kTextSec, TextStyle::Caption, rec || st.settings.brbImagePath.empty());
 
-            R.DrawCard(L.streamSpecBoxRc, 8.0f, theme::kWell, theme::kCardBorder);
-            R.DrawLabel(
-                L"FB Live: H.264 CBR \u2022 2s GOP \u2022 AAC 128k \u2022 RTMPS 443\n"
-                L"Press Pause Hotkey while Live to toggle BRB Privacy Screen.",
-                D2D1::RectF(L.streamSpecBoxRc.left + 10.0f, L.streamSpecBoxRc.top + 6.0f, L.streamSpecBoxRc.right - 10.0f, L.streamSpecBoxRc.bottom - 6.0f),
-                TextStyle::Caption, theme::kTextSec, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true);
+            const bool testRunning = st.streamTest && st.streamTest->busy.load(std::memory_order_acquire);
+            R.DrawCard(L.streamSpecBoxRc, 8.0f, theme::kWell,
+                       st.hasStreamRec ? theme::Rgba(46, 204, 138, 0.45f) : theme::kCardBorder);
+            if (testRunning) {
+                R.DrawLabel(
+                    L"Testing RTMPS server latency & upload bandwidth...\n"
+                    L"Measuring sustained speed (~4s) to suggest your best CBR bitrate.",
+                    D2D1::RectF(L.streamSpecBoxRc.left + 10.0f, L.streamSpecBoxRc.top + 6.0f, L.streamSpecBoxRc.right - 10.0f, L.streamSpecBoxRc.bottom - 6.0f),
+                    TextStyle::Caption, theme::kAccentAmberHi, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true);
+            } else if (st.hasStreamRec) {
+                const float txtR = (L.streamApplyRecRc.right > L.streamApplyRecRc.left)
+                                       ? (L.streamApplyRecRc.left - 8.0f)
+                                       : (L.streamSpecBoxRc.right - 10.0f);
+                wchar_t recBuf[192]{};
+                std::swprintf(recBuf, 192,
+                              L"Upload: %.1f Mbps (%d ms) \u2022 %ls\n"
+                              L"Suggested: %d Kbps \u2022 %ls",
+                              static_cast<double>(st.lastTestUploadKbps) / 1000.0,
+                              st.lastTestLatencyMs,
+                              st.recStreamRating.c_str(),
+                              st.recStreamBitrateKbps,
+                              st.recStreamTier.c_str());
+                R.DrawLabel(recBuf,
+                            D2D1::RectF(L.streamSpecBoxRc.left + 10.0f, L.streamSpecBoxRc.top + 6.0f, txtR, L.streamSpecBoxRc.bottom - 6.0f),
+                            TextStyle::Caption, theme::kText, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true, false);
+                R.DrawButton(pressRc(L.streamApplyRecRc, HitId::StreamApplyRecBtn), 7.0f, L"Apply Suggested",
+                             btnFill(HitId::StreamApplyRecBtn, theme::Rgba(26, 68, 52), theme::kAccentGreen),
+                             theme::kAccentGreen,
+                             theme::LerpColor(theme::kText, theme::kDarkText, hovT(HitId::StreamApplyRecBtn)),
+                             TextStyle::Caption, rec);
+            } else {
+                R.DrawLabel(
+                    L"FB Live: H.264 CBR \u2022 2s GOP \u2022 AAC 128k \u2022 RTMPS 443\n"
+                    L"Click Test Server to measure upload speed & suggest best bitrate.",
+                    D2D1::RectF(L.streamSpecBoxRc.left + 10.0f, L.streamSpecBoxRc.top + 6.0f, L.streamSpecBoxRc.right - 10.0f, L.streamSpecBoxRc.bottom - 6.0f),
+                    TextStyle::Caption, theme::kTextSec, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true);
+            }
         } else {
             R.DrawCard(L.setHotkeysCardRc, 12.0f, theme::kCard, theme::kCardBorder);
             const float hL = L.setHotkeysCardRc.left + 16.0f;
@@ -4684,9 +4804,24 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             SaveAppSettings(st.settings);
             SetUiStatus(st, L"Stream Key cleared.");
             return;
+        case HitId::StreamApplyRecBtn: {
+            if (rec || !st.hasStreamRec) return;
+            st.settings.streamBitrateKbps = st.recStreamBitrateKbps;
+            st.settings.streamResolution = st.recStreamResolution;
+            st.settings.fpsIndex = st.recStreamFpsIndex;
+            SaveAppSettings(st.settings);
+            ComputeLayout(st);
+            wchar_t abuf[128]{};
+            std::swprintf(abuf, 128, L"Applied suggested stream settings: %d Kbps CBR (%ls).",
+                          st.settings.streamBitrateKbps, st.recStreamTier.c_str());
+            SetUiStatus(st, abuf);
+            RequestRepaint(st);
+            return;
+        }
         case HitId::QuickStreamTestBtn:
         case HitId::StreamTestBtn: {
             if (!st.streamTest || st.streamTest->busy.exchange(true, std::memory_order_acq_rel)) return;
+            if (st.streamTestThread.joinable()) st.streamTestThread.join();
             const std::string urlUtf8 = ui::WideToUtf8(st.settings.streamServerUrl.empty() ? kFacebookLiveRtmpsUrlW : st.settings.streamServerUrl);
             ParsedStreamEndpoint ep{};
             if (!ParseStreamEndpoint(urlUtf8, ep)) {
@@ -4694,17 +4829,49 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
                 SetUiStatus(st, L"Invalid Server URL. Must start with rtmps:// or rtmp://");
                 return;
             }
-            SetUiStatus(st, L"Testing connection to " + ui::Utf8ToWide(ep.host) + L"...");
+            SetUiStatus(st, L"Testing " + ui::Utf8ToWide(ep.host) + L" & measuring upload speed (~4s)...");
+            RequestRepaint(st);
             HWND targetHwnd = st.hwnd;
             auto shared = st.streamTest;
-            std::thread([shared, targetHwnd, ep]() {
-                const auto res = ui::TestRtmpEndpointWinHttp(ui::Utf8ToWide(ep.host), ep.port, ep.tls);
+            st.streamTestThread = std::thread([shared, targetHwnd, ep]() {
+                auto res = ui::TestRtmpEndpointWinHttp(ui::Utf8ToWide(ep.host), ep.port, ep.tls);
+                int upKbps = 0;
+                bool speedOk = false;
                 if (shared->alive.load(std::memory_order_acquire)) {
-                    { std::lock_guard<std::mutex> lk(shared->mutex); shared->status = res.message; }
+                    speedOk = ui::MeasureUploadBandwidthKbps(shared->alive, upKbps);
+                }
+                if (shared->alive.load(std::memory_order_acquire)) {
+                    std::lock_guard<std::mutex> lk(shared->mutex);
+                    if (speedOk && upKbps > 0) {
+                        const auto rec = RecommendStreamSettings(upKbps, res.latencyMs);
+                        shared->hasRec = true;
+                        shared->latencyMs = res.latencyMs;
+                        shared->uploadKbps = upKbps;
+                        shared->recBitrateKbps = rec.bitrateKbps;
+                        shared->recResolution = rec.streamResolution;
+                        shared->recFpsIndex = rec.fpsIndex;
+                        shared->recTier = rec.tierLabel;
+                        shared->recRating = rec.qualityRating;
+                        wchar_t msgBuf[192]{};
+                        if (res.reachable) {
+                            std::swprintf(msgBuf, 192,
+                                          L"Upload: %.1f Mbps (%d ms) \u2022 Suggested: %d Kbps (%ls) — click Apply in Stream Settings.",
+                                          static_cast<double>(upKbps) / 1000.0, res.latencyMs,
+                                          rec.bitrateKbps, rec.tierLabel);
+                        } else {
+                            std::swprintf(msgBuf, 192,
+                                          L"Upload: %.1f Mbps \u2022 Suggested: %d Kbps (%ls) — warning: ingest server unreachable.",
+                                          static_cast<double>(upKbps) / 1000.0, rec.bitrateKbps, rec.tierLabel);
+                        }
+                        shared->status = msgBuf;
+                    } else {
+                        shared->hasRec = false;
+                        shared->status = res.message + L" (upload speed test unavailable)";
+                    }
                     shared->busy.store(false, std::memory_order_release);
                     if (IsWindow(targetHwnd)) PostMessageW(targetHwnd, kWmStreamTestDone, 0, 0);
                 }
-            }).detach();
+            });
             return;
         }
         case HitId::StreamDynBitrateTog:
@@ -4765,6 +4932,23 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             SaveAppSettings(st.settings);
             RequestRepaint(st);
             return;
+        case HitId::EncBackendAuto:
+        case HitId::EncBackendGpu:
+        case HitId::EncBackendCpu: {
+            if (rec) return;
+            const int nb = (id == HitId::EncBackendAuto) ? 0 : (id == HitId::EncBackendGpu ? 1 : 2);
+            if (nb == 2 && !st.cachedCpuEncAvail) {
+                SetUiStatus(st, L"CPU x264 encoder is unavailable in this FFmpeg build.");
+                return;
+            }
+            st.settings.encoderBackend = nb;
+            SaveAppSettings(st.settings);
+            SetUiStatus(st, nb == 0 ? L"Encoder engine set to Auto (picks best CPU/GPU for your hardware)."
+                                    : (nb == 1 ? L"Encoder engine locked to GPU Hardware."
+                                               : L"Encoder engine set to CPU Software (x264)."));
+            RequestRepaint(st);
+            return;
+        }
         case HitId::FormatMp4:
         case HitId::FormatMkv:
             if (rec) return;
@@ -4970,6 +5154,8 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
 
 void InitializeUiState(UiState& st) {
     st.settings = LoadAppSettings();
+    st.cachedCpuEncAvail = IsCpuSoftwareEncoderAvailable();
+    st.cachedCpuThreads = std::max(2u, std::thread::hardware_concurrency());
     st.dpi = GetDpiForWindow(st.hwnd);
     if (st.dpi == 0) st.dpi = 96u;
     st.logicalW = std::clamp(st.settings.windowWidth, static_cast<int>(kMinDipWidth), 1440);
@@ -5645,7 +5831,19 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         case kWmStreamTestDone:
             if (st && st->streamTest) {
                 std::wstring testMsg;
-                { std::lock_guard<std::mutex> lk(st->streamTest->mutex); testMsg = st->streamTest->status; }
+                {
+                    std::lock_guard<std::mutex> lk(st->streamTest->mutex);
+                    testMsg = st->streamTest->status;
+                    st->hasStreamRec = st->streamTest->hasRec;
+                    st->lastTestLatencyMs = st->streamTest->latencyMs;
+                    st->lastTestUploadKbps = st->streamTest->uploadKbps;
+                    st->recStreamBitrateKbps = st->streamTest->recBitrateKbps;
+                    st->recStreamResolution = st->streamTest->recResolution;
+                    st->recStreamFpsIndex = st->streamTest->recFpsIndex;
+                    st->recStreamTier = st->streamTest->recTier;
+                    st->recStreamRating = st->streamTest->recRating;
+                }
+                ComputeLayout(*st);
                 if (!testMsg.empty()) SetUiStatus(*st, testMsg);
                 RequestRepaint(*st);
             }
@@ -5897,6 +6095,7 @@ int RunWin32Ui(HINSTANCE hInstance, int nCmdShow, bool startMinimized) {
     state.shuttingDown.store(true, std::memory_order_release);
     StopClipThumbWorker(state);
     state.trimStudio.Shutdown();
+    if (state.streamTestThread.joinable()) state.streamTestThread.join();
     if (state.replaySaveThread.joinable()) state.replaySaveThread.join();
     JoinUpdateThread(state);
     return static_cast<int>(msg.wParam);

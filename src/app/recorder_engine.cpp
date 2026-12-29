@@ -645,6 +645,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                              : ((config.rateControl == RateControlMode::QVBR) ? smartCapKbps : std::max(500u, config.bitrateKbps));
     encCfg.codec = wantStream ? VideoCodec::H264 : config.codec;
     encCfg.preset = config.encoderPreset;
+    encCfg.backend = config.encoderBackend;
     encCfg.lowLatency = wantStream;
 
     auto encoder = CreateHardwareEncoder(gpu, encCfg, config.encodeAdapterIndex);
@@ -672,8 +673,13 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     std::atomic<bool> streamActive{wantStream};
     std::atomic<bool> captureReady{false};
     std::atomic<bool> streamReconnecting{false};
+    auto sharedVideoPool = std::make_shared<SharedBufferPool<uint8_t>>(48);
+    auto sharedAudioPool = std::make_shared<SharedBufferPool<float>>(64);
+    const bool useSharedVideoPool = (wantReplay || (wantStream && wantLocalFile));
+    const bool useSharedAudioPool = (wantReplay || (wantStream && wantLocalFile));
     encoder->SetVideoBufferAcquirer([&](std::vector<uint8_t>& buf) {
-        if (wantLocalFile) writer.AcquireVideoBuffer(buf);
+        if (useSharedVideoPool) sharedVideoPool->Acquire(buf);
+        else if (wantLocalFile) writer.AcquireVideoBuffer(buf);
         else streamWriter.AcquireVideoBuffer(buf);
     });
     WasapiCapture sysAudio;
@@ -708,7 +714,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                                          : 0.0f;
             mixer.MixIntoSystem(chunk.samples, mixSysGain, mixMicGain, wantStream && config.streamAudioDucking);
             if (wantReplay || (wantStream && wantLocalFile)) {
-                auto sharedAudio = std::make_shared<const std::vector<float>>(std::move(chunk.samples));
+                auto sharedAudio = sharedAudioPool->MakeShared(std::move(chunk.samples));
                 if (wantReplay && chunk.frameCount > 0) {
                     ReplayAudioPacket rp{};
                     rp.sharedSamples = sharedAudio;
@@ -737,7 +743,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                 if (!writer.PushAudio(std::move(chunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
             }
         }, config.sysAudioDeviceId, [&](std::vector<float>& buf) {
-            if (wantLocalFile) writer.AcquireAudioBuffer(buf);
+            if (useSharedAudioPool) sharedAudioPool->Acquire(buf);
+            else if (wantLocalFile) writer.AcquireAudioBuffer(buf);
             else streamWriter.AcquireAudioBuffer(buf);
         });
         if (sysRunning) {
@@ -776,7 +783,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                     0, chunk.timestampUs - sessionStartUsAtom.load(std::memory_order_acquire) - totalPausedUs_.load(std::memory_order_relaxed));
                 AudioMixer::ApplyGainInPlace(chunk.samples, mg);
                 if (wantReplay || (wantStream && wantLocalFile)) {
-                    auto sharedAudio = std::make_shared<const std::vector<float>>(std::move(chunk.samples));
+                    auto sharedAudio = sharedAudioPool->MakeShared(std::move(chunk.samples));
                     if (wantReplay && chunk.frameCount > 0) {
                         ReplayAudioPacket rp{};
                         rp.sharedSamples = sharedAudio;
@@ -808,7 +815,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         }, config.micAudioDeviceId, (!sysRunning || wantSepTracks)
             ? WasapiCapture::BufferAcquireCallback([&](std::vector<float>& buf) {
                   if (!sysRunning) {
-                      if (wantLocalFile) writer.AcquireAudioBuffer(buf);
+                      if (useSharedAudioPool) sharedAudioPool->Acquire(buf);
+                      else if (wantLocalFile) writer.AcquireAudioBuffer(buf);
                       else streamWriter.AcquireAudioBuffer(buf);
                   } else if (wantLocalFile) {
                       writer.AcquireMicAudioBuffer(buf);
@@ -913,6 +921,15 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     uint64_t priorStreamWritten = 0;
     bool inAccessLost = false;
     int64_t lastRecreateTryUs = 0;
+    struct WindowCropCache {
+        HWND hwnd = nullptr;
+        RECT monRect{0, 0, 0, 0};
+        uint32_t frameW = 0, frameH = 0;
+        uint64_t epoch = 0;
+        int64_t lastCheckUs = 0;
+        bool valid = false;
+        uint32_t x = 0, y = 0, w = 0, h = 0;
+    } cropCache{};
     bool autoStopped = false;
     bool wasLoopPaused = false;
 
@@ -1058,7 +1075,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                     for (auto& pkt : batchPackets) {
                         ++totalEncodedPackets;
                         if (wantReplay || (wantStream && wantLocalFile)) {
-                            auto sharedBuf = std::make_shared<const std::vector<uint8_t>>(std::move(pkt.data));
+                            auto sharedBuf = sharedVideoPool->MakeShared(std::move(pkt.data));
                             if (wantReplay) {
                                 EncodedPacket rp{};
                                 rp.sharedData = sharedBuf;
@@ -1136,6 +1153,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             const int64_t nowUs = NowMicroseconds();
             if (!inAccessLost) {
                 inAccessLost = true;
+                cropCache.hwnd = nullptr;
                 converter.ClearInputViewCache();
                 LogLine("INFO", "RecorderEngine: Capture access lost (Alt+Tab / display switch); keeping session alive while recovering...");
             }
@@ -1201,15 +1219,40 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             uint32_t cropX = 0, cropY = 0;
             uint32_t cropW = frame.width;
             uint32_t cropH = frame.height;
+            HWND cropHwnd = nullptr;
+            RECT cropMonRect{0, 0, 0, 0};
             if (windowMonitorFallback && fallbackWindowHwnd) {
-                uint32_t cx = 0, cy = 0, cw = 0, ch = 0;
-                if (computeWindowCropOnMonitor(fallbackWindowHwnd, fallbackMonitorRect, frame.width, frame.height, cx, cy, cw, ch)) {
-                    cropX = cx; cropY = cy; cropW = cw; cropH = ch;
-                }
+                cropHwnd = fallbackWindowHwnd;
+                cropMonRect = fallbackMonitorRect;
             } else if (gameCapturePtr && gameCapturePtr->UsingDxgi() && gameCapturePtr->TrackedWindow()) {
-                uint32_t cx = 0, cy = 0, cw = 0, ch = 0;
-                if (computeWindowCropOnMonitor(gameCapturePtr->TrackedWindow(), gameCapturePtr->ActiveMonitorRect(), frame.width, frame.height, cx, cy, cw, ch)) {
-                    cropX = cx; cropY = cy; cropW = cw; cropH = ch;
+                cropHwnd = gameCapturePtr->TrackedWindow();
+                cropMonRect = gameCapturePtr->ActiveMonitorRect();
+            }
+            if (cropHwnd) {
+                const uint64_t winEpoch = GetWindowStateEpoch();
+                const int64_t cropNowUs = frame.timestampUs;
+                const bool cacheHit = (cropCache.hwnd == cropHwnd &&
+                                       cropCache.monRect.left == cropMonRect.left &&
+                                       cropCache.monRect.top == cropMonRect.top &&
+                                       cropCache.monRect.right == cropMonRect.right &&
+                                       cropCache.monRect.bottom == cropMonRect.bottom &&
+                                       cropCache.frameW == frame.width &&
+                                       cropCache.frameH == frame.height &&
+                                       cropCache.epoch == winEpoch &&
+                                       (cropNowUs - cropCache.lastCheckUs) < 500'000LL);
+                if (!cacheHit) {
+                    cropCache.hwnd = cropHwnd;
+                    cropCache.monRect = cropMonRect;
+                    cropCache.frameW = frame.width;
+                    cropCache.frameH = frame.height;
+                    cropCache.epoch = winEpoch;
+                    cropCache.lastCheckUs = cropNowUs;
+                    cropCache.valid = computeWindowCropOnMonitor(
+                        cropHwnd, cropMonRect, frame.width, frame.height,
+                        cropCache.x, cropCache.y, cropCache.w, cropCache.h);
+                }
+                if (cropCache.valid) {
+                    cropX = cropCache.x; cropY = cropCache.y; cropW = cropCache.w; cropH = cropCache.h;
                 }
             }
             nv12Texture = converter.Convert(frame.texture, cropW, cropH, frame.persistentTexture, cropX, cropY);
@@ -1238,7 +1281,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                     }
                     ++totalEncodedPackets;
                     if (wantReplay || (wantStream && wantLocalFile)) {
-                        auto sharedBuf = std::make_shared<const std::vector<uint8_t>>(std::move(pkt.data));
+                        auto sharedBuf = sharedVideoPool->MakeShared(std::move(pkt.data));
                         if (wantReplay) {
                             EncodedPacket rp{};
                             rp.sharedData = sharedBuf;
@@ -1323,7 +1366,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     for (auto& pkt : batchPackets) {
         ++totalEncodedPackets;
         if (wantStream && wantLocalFile) {
-            auto sharedBuf = std::make_shared<const std::vector<uint8_t>>(std::move(pkt.data));
+            auto sharedBuf = sharedVideoPool->MakeShared(std::move(pkt.data));
             pkt.sharedData = sharedBuf;
             EncodedPacket streamPkt{};
             streamPkt.sharedData = std::move(sharedBuf);
