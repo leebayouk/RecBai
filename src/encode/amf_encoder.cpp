@@ -197,7 +197,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     if (config_.codec == VideoCodec::H264) {
         // Use LOW_LATENCY usage for live streaming & high-FPS capture so Polaris/VCE 3.4 and VCN
         // output frames immediately without multi-frame queue stalls or A/V sync drift.
-        const bool is1080p60Live = config_.lowLatency && config_.width >= 1920 && fpsNum >= 60;
+        const bool isLive60 = config_.lowLatency && fpsNum >= 60;
         comp->SetProperty(AMF_VIDEO_ENCODER_USAGE,
                           (highFps || config_.lowLatency) ? AMF_VIDEO_ENCODER_USAGE_LOW_LATENCY
                                                           : AMF_VIDEO_ENCODER_USAGE_TRANSCONDING);
@@ -205,7 +205,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
             (config_.preset == EncoderPreset::Quality)  ? AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY
           : (config_.preset == EncoderPreset::Balanced) ? AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED
           : (config_.preset == EncoderPreset::Speed)    ? AMF_VIDEO_ENCODER_QUALITY_PRESET_SPEED
-          : ((highFps || is1080p60Live) ? AMF_VIDEO_ENCODER_QUALITY_PRESET_SPEED
+          : ((highFps || isLive60) ? AMF_VIDEO_ENCODER_QUALITY_PRESET_SPEED
                                         : (fpsNum >= 60 ? AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED
                                                         : AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY));
         comp->SetProperty(AMF_VIDEO_ENCODER_QUALITY_PRESET, h264Preset);
@@ -213,7 +213,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         comp->SetProperty(AMF_VIDEO_ENCODER_INPUT_COLOR_PROFILE, AMF_VIDEO_CONVERTER_COLOR_PROFILE_709);
         comp->SetProperty(AMF_VIDEO_ENCODER_OUTPUT_COLOR_PROFILE, AMF_VIDEO_CONVERTER_COLOR_PROFILE_709);
 #endif
-        comp->SetProperty(AMF_VIDEO_ENCODER_ENABLE_VBAQ, !ultraHighFps && !is1080p60Live && config_.rateControl != RateControlMode::CQP);
+        comp->SetProperty(AMF_VIDEO_ENCODER_ENABLE_VBAQ, !ultraHighFps && !isLive60 && config_.rateControl != RateControlMode::CQP);
         comp->SetProperty(AMF_VIDEO_ENCODER_FILLER_DATA_ENABLE, false);
         comp->SetProperty(AMF_VIDEO_ENCODER_ENFORCE_HRD, false);
         comp->SetProperty(AMF_VIDEO_ENCODER_MOTION_HALF_PIXEL, true);

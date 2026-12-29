@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.14.4
+- **720p / 936p Gameplay Freeze Fix (`src/gpu/color_convert.cpp`, `src/encode/amf_encoder.cpp`, `src/app/recorder_engine.cpp`):**
+  - Bypassed the 16-tap 3D pixel-shader downscaler in `ColorConverter::Convert()` and switched `EnsureProcessor()` to `D3D11_VIDEO_USAGE_PLAYBACK_NORMAL`, letting `ID3D11VideoProcessor::VideoProcessorBlt` handle single-pass hardware scaling + BT.709 BGRA->NV12 conversion with 0% 3D shader contention.
+  - Generalized `is1080p60Live` to `isLive60` (`config_.lowLatency && fpsNum >= 60`) in `AmfEncoder` so `720p60` and `936p60` live streams also disable Polaris `VBAQ` compute overhead and use `SPEED` preset on Auto.
+  - Reduced `D3DContext::SetGpuThreadPriority` from `+5` to `+1` in `RecorderEngine` so RecBai never preempts or freezes the foreground game's 3D queue.
+
 ## v2.14.3
 - **Zero-Stutter Pacing & Crisp Sharpness Fix (`src/encode/cpu_encoder.cpp`, `src/encode/amf_encoder.cpp`, `src/encode/hardware_advisor.h`):**
   - Fixed `CpuSoftwareEncoder::EncodeFrame()` missing `ctx_->Flush()` after `CopyResource(writeTex, nv12Texture)`, ensuring the 2-slot async GPU->CPU DMA starts immediately instead of stalling on the next frame's `Map()`.

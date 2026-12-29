@@ -306,9 +306,7 @@ bool ColorConverter::EnsureProcessor(uint32_t inWidth, uint32_t inHeight) {
     contentDesc.InputHeight = inHeight;
     contentDesc.OutputWidth = outWidth_;
     contentDesc.OutputHeight = outHeight_;
-    contentDesc.Usage = (inWidth == outWidth_ && inHeight == outHeight_)
-                            ? D3D11_VIDEO_USAGE_PLAYBACK_NORMAL
-                            : D3D11_VIDEO_USAGE_OPTIMAL_QUALITY;
+    contentDesc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
 
     HRESULT hr = gpu_->VideoDevice()->CreateVideoProcessorEnumerator(&contentDesc, &enumerator_);
     if (FAILED(hr)) {
@@ -389,19 +387,10 @@ ID3D11Texture2D* ColorConverter::Convert(ID3D11Texture2D* bgraInput,
     uint32_t procInH = srcDesc.Height;
     bool procCacheView = cacheInputView;
 
-    if ((cropW > outWidth_ || cropH > outHeight_) && srcDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM &&
-        (srcDesc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0) {
-        if (ID3D11Texture2D* sharpened = RunSharpenedDownscale(bgraInput, srcDesc.Width, srcDesc.Height, cropX, cropY, cropW, cropH, cacheInputView)) {
-            procInput = sharpened;
-            procInW = outWidth_;
-            procInH = outHeight_;
-            cropX = 0;
-            cropY = 0;
-            cropW = outWidth_;
-            cropH = outHeight_;
-            procCacheView = true;
-        }
-    }
+    // Let ID3D11VideoProcessor perform single-pass hardware scaling + BT.709 BGRA->NV12 conversion
+    // directly from bgraInput. Bypassing the 16-tap 3D pixel shader eliminates 3D shader engine
+    // contention and gameplay freezes when downscaling (e.g. 1080p -> 720p/936p) on AMD Polaris/RX 580.
+    (void)0;
 
     if (!EnsureProcessor(procInW, procInH)) {
         return nullptr;

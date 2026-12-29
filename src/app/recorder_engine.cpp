@@ -451,7 +451,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         LogLine("WARN", "Fallback to primary adapter %u after adapter %u failed D3D11 init.",
                 config.adapterIndex, activeAdapter);
     }
-    (void)gpu.SetGpuThreadPriority(5);
+    (void)gpu.SetGpuThreadPriority(1);
 
     std::unique_ptr<ICaptureSource> capture;
     GameCaptureSource* gameCapturePtr = nullptr;
@@ -554,7 +554,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                     finishWithError(L"Error: Failed to reinitialize Direct3D 11 for monitor capture.");
                     return;
                 }
-                (void)gpu.SetGpuThreadPriority(5);
+                (void)gpu.SetGpuThreadPriority(1);
             }
 
             auto dxgi = std::make_unique<DxgiCapture>();

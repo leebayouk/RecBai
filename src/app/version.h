@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.14.3"
+#define RECBAI_VERSION "2.14.4"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.14.3 (Latest)\n"
+    L"v2.14.4 (Latest)\n"
+    L"\u2022 720p/936p Gameplay Freeze Fix (Zero 3D Shader Contention): bypassed the heavy 16-tap 3D pixel-shader downscaler in ColorConverter so ID3D11VideoProcessor handles 1080p->720p/936p scaling and BGRA->NV12 conversion in a single fixed-function pass with 0% 3D shader engine contention; extended AmfEncoder's 60fps live low-latency guard (VBAQ off + SPEED preset on Auto) from 1080p-only to all 60fps live resolutions including 720p60 and 936p60 so Polaris compute passes never freeze gameplay; and lowered D3D11 GPU thread priority from +5 to +1 so RecBai never preempts the foreground game's 3D rendering.\n\n"
+    L"v2.14.3\n"
     L"\u2022 Zero-Stutter v2.14.0 Smoothness + Crisp Sharpness Fix: fixed the missing ctx_->Flush() after CopyResource() in CpuSoftwareEncoder's 2-slot async staging ring (which previously left GPU->CPU DMA unflushed until Map() stalled); restored zero-burst 1-in/1-out live x264 pacing (tune=zerolatency, 0 B-frames, 10 worker threads on 12T CPUs) while adding lightweight zero-stutter perceptual sharpness (aq-mode=2, psy-rd=1.0,0.15, deblock=-1,-1); and restored RX 580 Polaris 1080p60 live AMF to Low-Latency Speed + 1-ref with VBAQ disabled so GPU 3D gameplay never stalls.\n\n"
     L"v2.14.2\n"
     L"\u2022 Stutter-Free Frame-Threaded x264 & Sharper Live Quality: removed tune=zerolatency (which forced sliced-threads=1 per-frame stalls and disabled mbtree/lookahead/B-frames) from CpuSoftwareEncoder and replaced it with OBS-style frame-threaded x264 (sliced-threads=0, rc-lookahead=15, bframes=2, ref=2, mbtree=1, aq-mode=2, psy-rd=1.0,0.15) capped to 4-8 worker threads so games stay silky smooth while video looks dramatically sharper; updated AsyncWriter to anchor FLV timestamps cleanly for B-frame streams; upgraded AMD AMF 1080p60 live Auto from Speed/1-ref to Low-Latency Balanced/2-ref + VBAQ for sharper GPU streams without stalls; wired HardwareAdvisor suggestedPreset into EncoderFactory; and boosted ColorConverter downscale sharpening to 0.28.\n\n"
