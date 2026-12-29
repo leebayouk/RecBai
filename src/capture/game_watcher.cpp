@@ -209,7 +209,7 @@ CaptureResult GameCaptureSource::AcquireFrame(uint32_t timeoutMs, CapturedFrame&
     }
 
     if (!active_) {
-        return CaptureResult::Error;
+        return CaptureResult::AccessLost;
     }
 
     const CaptureResult res = active_->AcquireFrame(timeoutMs, outFrame);

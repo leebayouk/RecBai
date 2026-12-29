@@ -80,9 +80,21 @@ bool DxgiCapture::CreateDuplication() {
 
     hr = output1->DuplicateOutput(gpu_->Device(), &duplication_);
     if (FAILED(hr)) {
-        LogLine("ERROR", "DxgiCapture: DuplicateOutput failed (0x%08X).", static_cast<unsigned>(hr));
+        const bool transient = (hr == E_ACCESSDENIED ||
+                                hr == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE ||
+                                hr == DXGI_ERROR_SESSION_DISCONNECTED ||
+                                hr == DXGI_ERROR_UNSUPPORTED);
+        const int64_t nowUs = NowMicroseconds();
+        if (!transient || lastDupWarnUs_ == 0 || (nowUs - lastDupWarnUs_) >= 2'000'000LL) {
+            lastDupWarnUs_ = nowUs;
+            LogLine(transient ? "WARN" : "ERROR",
+                    "DxgiCapture: DuplicateOutput failed (0x%08X)%s",
+                    static_cast<unsigned>(hr),
+                    transient ? " (transient Alt+Tab/display switch; retrying)." : ".");
+        }
         return false;
     }
+    lastDupWarnUs_ = 0;
 
     DXGI_OUTDUPL_DESC duplDesc{};
     duplication_->GetDesc(&duplDesc);
@@ -350,7 +362,9 @@ bool DxgiCapture::Recreate() {
 
 CaptureResult DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFrame) {
     if (!duplication_) {
-        return CaptureResult::Error;
+        // Duplication was cleared during a transient Alt+Tab / mode switch; keep signaling AccessLost so
+        // RecorderEngine retries Recreate() cleanly instead of terminating the recording/live stream.
+        return CaptureResult::AccessLost;
     }
 
     if (frameAcquired_) {

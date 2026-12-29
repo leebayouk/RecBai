@@ -1,5 +1,21 @@
 # Changelog
 
+## v2.12.4
+- **RTMPS Network, GPU & Logger Optimizations (`src/mux/async_writer.cpp`, `src/util/logger.h`, `src/gpu/color_convert.cpp`, `src/app/recorder_engine.cpp`):**
+  - Enabled `tcp_nodelay=1` on live RTMPS sockets in `AsyncWriter` to eliminate TCP Nagle buffering jitter, and aborted queued live writes immediately once `ioError_` is set (preventing dead-socket error log floods).
+  - Replaced per-line `std::ofstream` open/close in `LogLine` with a single persistent stream so logging never triggers repeated file-open or antivirus scan latency spikes.
+  - Used `D3D11_VIDEO_USAGE_PLAYBACK_NORMAL` in `ColorConverter` for 1:1 non-scaled BGRA->NV12 conversion (keeping `OPTIMAL_QUALITY` when scaling).
+  - Fixed missing `priorStreamBytes`/`priorStreamWritten` accumulation in the main-loop reconnect path and synced `sCfg.video.bitrateKbps = abrCtrl.CurrentKbps()` before auto-reconnecting.
+
+## v2.12.3
+- **Alt+Tab / Fullscreen Switch Survival Fix (`src/capture/dxgi_capture.h/.cpp`, `src/capture/game_watcher.cpp`, `src/app/recorder_engine.cpp`):**
+  - Fixed `DxgiCapture::AcquireFrame()` and `GameCaptureSource::AcquireFrame()` returning fatal `CaptureResult::Error` when `duplication_` / `active_` was null after a transient `E_ACCESSDENIED (0x80070005)` failure during Alt+Tab or display-mode changes; both now return `CaptureResult::AccessLost` so the session never terminates.
+  - Updated `RecorderEngine`'s `AccessLost` handler to preserve `lastLiveNv12Ptr`, retry `capture->Recreate()` cleanly every 100 ms, and continue emitting 60.00 FPS CFR heartbeat frames (from `lastLiveNv12Ptr` or `brbNv12Tex`) during Alt+Tab or UAC prompts so Facebook Live never stalls or disconnects.
+  - Rate-limited transient `DuplicateOutput` warnings in `DxgiCapture` to once every 2 seconds.
+- **Auto-Reconnect Telemetry Audit Fixes (`src/app/recorder_engine.cpp`, `tests/recbai_tests.cpp`):**
+  - Reset `lastStreamDrops = 0` upon successful RTMPS reconnect so `AdaptiveBitrateController` tracks post-reconnect drops accurately, and accumulated `priorStreamBytes` / `priorStreamWritten` across reconnects so `Session End` stats never reset to `0`.
+  - Added Suite 19 in `tests/recbai_tests.cpp` verifying 60.00 FPS CFR continuity across a simulated 600 ms Alt+Tab blackout.
+
 ## v2.12.2
 - **True 60.0 FPS Zero-Contention Pipeline (`src/app/recorder_engine.cpp`, `src/encode/amf_encoder.cpp`):**
   - Replaced the contending 2-thread D3D11 `liveCapThread` (which caused 19-34 ms `ID3D11Multithread` lock stalls on AMD Polaris and locked 100 Hz capture to 50 fps) with a single-threaded zero-copy `AcquireFrame -> Convert -> ReleaseFrame -> EncodeFrame` pipeline that releases DXGI desktop frames immediately before encoding while keeping 0% background UI GPU usage and `+5` GPU thread priority.

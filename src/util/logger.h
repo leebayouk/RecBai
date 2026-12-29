@@ -16,19 +16,15 @@ inline void LogLine(const char* level, const char* fmt, ...) {
     static std::mutex logMutex;
     std::lock_guard<std::mutex> lock(logMutex);
 
-    static const std::wstring logPath = []() {
+    static std::ofstream logFile = []() {
         wchar_t exePath[MAX_PATH]{};
         GetModuleFileNameW(nullptr, exePath, MAX_PATH);
         std::wstring p(exePath);
         const size_t slash = p.find_last_of(L"\\/");
         const std::wstring dir = (slash != std::wstring::npos) ? p.substr(0, slash) : L".";
-        return dir + L"\\recbai.log";
-    }();
+        const std::wstring logPath = dir + L"\\recbai.log";
 
-    static bool checkedSize = false;
-    std::ios::openmode mode = std::ios::app;
-    if (!checkedSize) {
-        checkedSize = true;
+        std::ios::openmode mode = std::ios::app;
         WIN32_FILE_ATTRIBUTE_DATA fad{};
         if (GetFileAttributesExW(logPath.c_str(), GetFileExInfoStandard, &fad)) {
             const uint64_t bytes =
@@ -37,6 +33,11 @@ inline void LogLine(const char* level, const char* fmt, ...) {
                 mode = std::ios::trunc;
             }
         }
+        return std::ofstream(logPath, mode);
+    }();
+
+    if (!logFile.is_open()) {
+        return;
     }
 
     char msg[1024]{};
@@ -51,10 +52,8 @@ inline void LogLine(const char* level, const char* fmt, ...) {
     char ts[32]{};
     std::snprintf(ts, sizeof(ts), "%02d:%02d:%02d", tmBuf.tm_hour, tmBuf.tm_min, tmBuf.tm_sec);
 
-    std::ofstream out(logPath, mode);
-    if (out.is_open()) {
-        out << "[" << ts << "] [" << level << "] " << msg << "\n";
-    }
+    logFile << "[" << ts << "] [" << level << "] " << msg << "\n";
+    logFile.flush();
 }
 
 }  // namespace fr

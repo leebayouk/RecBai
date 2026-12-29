@@ -909,6 +909,10 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     uint64_t lastRateUnique = 0;
     double emaEncodeMs = 0.0;
     uint64_t totalEncodedPackets = 0;
+    uint64_t priorStreamBytes = 0;
+    uint64_t priorStreamWritten = 0;
+    bool inAccessLost = false;
+    int64_t lastRecreateTryUs = 0;
     bool autoStopped = false;
     bool wasLoopPaused = false;
 
@@ -984,9 +988,11 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                 wchar_t rMsg[96]{};
                 std::swprintf(rMsg, 96, L"Reconnecting (%d/%d)...", reconnectAttempts, kMaxReconnectAttempts);
                 SetStatus(rMsg);
+                sCfg.video.bitrateKbps = abrCtrl.CurrentKbps();
                 if (streamWriter.Start(sCfg)) {
                     streamReconnecting.store(false, std::memory_order_release);
                     reconnectAttempts = 0;
+                    lastStreamDrops = 0;
                     streamHealth_.store(static_cast<uint8_t>(StreamHealth::Good), std::memory_order_release);
                     encoder->ForceNextKeyframe();
                     SetStatus(brbActive_.load(std::memory_order_acquire) ? L"BRB Privacy Active"
@@ -1084,6 +1090,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                 LogLine("WARN", "RecorderEngine: RTMPS connection dropped during BRB; starting auto-reconnect.");
                 streamReconnecting.store(true, std::memory_order_release);
                 streamHealth_.store(static_cast<uint8_t>(StreamHealth::Reconnecting), std::memory_order_release);
+                priorStreamBytes += streamWriter.BytesWritten();
+                priorStreamWritten += streamWriter.VideoPacketsWritten();
                 streamWriter.Stop();
                 reconnectAttempts = 0;
                 nextReconnectUs = NowMicroseconds() + 3'000'000LL;
@@ -1125,12 +1133,35 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                 continue;
             }
         } else if (res == CaptureResult::AccessLost) {
-            lastLiveNv12Ptr = nullptr;
-            converter.ClearInputViewCache();
-            if (!capture->Recreate()) {
-                Sleep(40);
+            const int64_t nowUs = NowMicroseconds();
+            if (!inAccessLost) {
+                inAccessLost = true;
+                converter.ClearInputViewCache();
+                LogLine("INFO", "RecorderEngine: Capture access lost (Alt+Tab / display switch); keeping session alive while recovering...");
             }
-            continue;
+            if ((nowUs - lastRecreateTryUs) >= 100'000LL) {
+                lastRecreateTryUs = nowUs;
+                if (capture->Recreate()) {
+                    inAccessLost = false;
+                    LogLine("INFO", "RecorderEngine: Capture recovered cleanly after Alt+Tab / display switch.");
+                    continue;
+                }
+            }
+            // Keep Facebook Live alive at exact 60 FPS CFR during Alt+Tab / UAC transitions using the
+            // last converted NV12 frame (or BRB standby texture) instead of stalling or disconnecting.
+            if (wantStream) {
+                ID3D11Texture2D* holdTex = lastLiveNv12Ptr ? lastLiveNv12Ptr : brbNv12Tex.Get();
+                if (holdTex) {
+                    const int64_t elapsedUs = std::max<int64_t>(0, nowUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
+                    if (cfrPacer.OnTimeout(elapsedUs, relPtsUs)) {
+                        nv12Texture = holdTex;
+                    }
+                }
+            }
+            if (!nv12Texture) {
+                Sleep(8);
+                continue;
+            }
         } else if (res == CaptureResult::Closed) {
             SetStatus(L"Stopped (target window closed)");
             break;
@@ -1139,6 +1170,10 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             break;
         } else {
             // Fresh captured frame arrived
+            if (inAccessLost) {
+                inAccessLost = false;
+                LogLine("INFO", "RecorderEngine: Capture resumed cleanly.");
+            }
             bool shouldEncode = true;
             if (wantStream) {
                 const int64_t elapsedUs = std::max<int64_t>(
@@ -1240,12 +1275,14 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                 LogLine("WARN", "RecorderEngine: RTMPS connection dropped; starting auto-reconnect.");
                 streamReconnecting.store(true, std::memory_order_release);
                 streamHealth_.store(static_cast<uint8_t>(StreamHealth::Reconnecting), std::memory_order_release);
+                priorStreamBytes += streamWriter.BytesWritten();
+                priorStreamWritten += streamWriter.VideoPacketsWritten();
                 streamWriter.Stop();
                 reconnectAttempts = 0;
                 nextReconnectUs = NowMicroseconds() + 3'000'000LL;
                 SetStatus(L"Reconnecting to Live Server...");
             }
-            const uint64_t curBytes = wantLocalFile ? writer.BytesWritten() : streamWriter.BytesWritten();
+            const uint64_t curBytes = wantLocalFile ? writer.BytesWritten() : (priorStreamBytes + streamWriter.BytesWritten());
             const uint64_t curDrops = (wantLocalFile ? writer.VideoPacketsDropped() : 0ULL) +
                                       (wantStream ? streamWriter.VideoPacketsDropped() : 0ULL);
             bytesWritten_.store(curBytes, std::memory_order_relaxed);
@@ -1307,7 +1344,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     encoder->SetVideoBufferAcquirer(nullptr);
     if (wantStream) streamWriter.Stop();
     if (wantLocalFile) writer.Stop();
-    bytesWritten_.store(wantLocalFile ? writer.BytesWritten() : streamWriter.BytesWritten(), std::memory_order_relaxed);
+    bytesWritten_.store(wantLocalFile ? writer.BytesWritten() : (priorStreamBytes + streamWriter.BytesWritten()), std::memory_order_relaxed);
     videoDrops_.store((wantLocalFile ? writer.VideoPacketsDropped() : 0ULL) +
                       (wantStream ? streamWriter.VideoPacketsDropped() : 0ULL),
                       std::memory_order_relaxed);
@@ -1317,7 +1354,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             static_cast<unsigned long long>(uniqueFrames_.load()),
             emaEncodeMs,
             static_cast<unsigned long long>(totalEncodedPackets),
-            static_cast<unsigned long long>(wantLocalFile ? writer.VideoPacketsWritten() : streamWriter.VideoPacketsWritten()),
+            static_cast<unsigned long long>(wantLocalFile ? writer.VideoPacketsWritten() : (priorStreamWritten + streamWriter.VideoPacketsWritten())),
             static_cast<unsigned long long>(bytesWritten_.load()));
 
     if (stopRequested_.load(std::memory_order_acquire) && !autoStopped) {

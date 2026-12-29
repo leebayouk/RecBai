@@ -448,6 +448,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             if (streamMode) {
                 av_dict_set(&ioOpts, "rw_timeout", "6000000", 0);
                 av_dict_set(&ioOpts, "rtmp_live", "live", 0);
+                av_dict_set(&ioOpts, "tcp_nodelay", "1", 0);
             } else {
                 av_dict_set(&ioOpts, "blocksize", "1048576", 0);
             }
@@ -587,6 +588,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
         bool fatalMuxError = false;
         bool waitingForKeyAfterFlush = false;
         while (!fatalMuxError &&
+               !(streamMode && ioError_.load(std::memory_order_acquire)) &&
                (running_.load(std::memory_order_acquire) || !videoQueue_.Empty() ||
                 (headerWritten && (!audioQueue_.Empty() || !gameAudioQueue_.Empty() || !micAudioQueue_.Empty())))) {
             bool didWork = false;
@@ -622,7 +624,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
                     pkt.data.clear();
                     (void)freeVideoBufs_.TryPush(std::move(pkt.data));
                 }
-                if (!ok) {
+                if (!ok || (streamMode && ioError_.load(std::memory_order_acquire))) {
                     fatalMuxError = true;
                     break;
                 }
@@ -633,7 +635,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             if (headerWritten) {
                 int audioBudget = 6;
                 AudioChunk chunk{};
-                while (audioBudget-- > 0 && audioQueue_.TryPop(chunk)) {
+                while (audioBudget-- > 0 && !(streamMode && ioError_.load(std::memory_order_acquire)) && audioQueue_.TryPop(chunk)) {
                     audioTrack.ProcessChunk(chunk, firstPtsUs, fmtCtx, avPkt, bytesWritten_, streamMode ? &ioError_ : nullptr, static_cast<int64_t>(config_.audioSyncOffsetMs) * 1000LL);
                     if (!chunk.sharedSamples && chunk.samples.capacity() > 0) {
                         chunk.samples.clear();

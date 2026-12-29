@@ -671,6 +671,36 @@ int main() {
         RECBAI_CHECK(probed && kbps == beforeProbe + 250u);
     }
 
+    // 19. Alt+Tab AccessLost 60.00 FPS CFR Continuity Test
+    {
+        fr::CfrPacer pacer(60);
+        int64_t prevPts = -1;
+        int realFrames = 0;
+        int holdFrames = 0;
+
+        // 1s normal 100 Hz gameplay -> 600 ms Alt+Tab AccessLost blackout -> 1s resumed 100 Hz gameplay
+        for (int ms = 0; ms < 2600; ms += 10) {
+            const int64_t elapsedUs = static_cast<int64_t>(ms) * 1000LL;
+            int64_t pts = 0;
+            const bool inAltTab = (ms >= 1000 && ms < 1600);
+            if (!inAltTab) {
+                if (pacer.OnCapturedFrame(elapsedUs, pts)) {
+                    RECBAI_CHECK(pts > prevPts);
+                    prevPts = pts;
+                    ++realFrames;
+                }
+            } else {
+                if (pacer.OnTimeout(elapsedUs, pts)) {
+                    RECBAI_CHECK(pts > prevPts);
+                    prevPts = pts;
+                    ++holdFrames;
+                }
+            }
+        }
+        RECBAI_CHECK(realFrames >= 115 && realFrames <= 125);
+        RECBAI_CHECK(holdFrames >= 33 && holdFrames <= 38);
+    }
+
     std::cout << "ALL_RECBAI_TESTS_PASSED\n";
     return 0;
 }

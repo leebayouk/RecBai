@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.12.2"
+#define RECBAI_VERSION "2.12.4"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,11 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.12.2 (Latest)\n"
+    L"v2.12.4 (Latest)\n"
+    L"\u2022 Final Low-Latency & Resource Optimization Pass: enabled tcp_nodelay=1 on RTMPS sockets to eliminate Nagle packet buffering jitter; stopped AsyncWriter immediately on dead live sockets so disconnects never spam error logs or stall the queue; kept recbai.log open persistently instead of re-opening on every log line (eliminating disk/Defender spikes on hot threads); switched ColorConverter to D3D11_VIDEO_USAGE_PLAYBACK_NORMAL for 1:1 non-scaled 1080p BGRA->NV12 conversion; and fixed main-loop reconnect byte/packet accumulation and adapted FLV bitrate metadata on auto-reconnect.\n\n"
+    L"v2.12.3\n"
+    L"\u2022 Alt+Tab Live & Recording Survival Fix: fixed DxgiCapture::AcquireFrame() and GameCaptureSource::AcquireFrame() returning fatal CaptureResult::Error when DuplicateOutput temporarily failed with E_ACCESSDENIED (0x80070005) during Alt+Tab / fullscreen display-mode switches; added 100 ms rate-limited DXGI recovery while keeping Facebook Live alive at 60.00 FPS CFR using the last NV12 frame (or BRB standby texture) across Alt+Tab and UAC prompts; rate-limited transient DuplicateOutput warnings; fixed Auto-Reconnect drop counter reset and cumulative stream byte/packet totals; and added Suite 19 Alt+Tab CFR continuity tests.\n\n"
+    L"v2.12.2\n"
     L"\u2022 True 60 FPS Zero-Contention Pipeline & Adaptive Ceiling ABR: eliminated the D3D11 cross-thread immediate-context lock contention that caused 20+ ms AMF encode times (43-51 fps) by restoring a single-threaded zero-copy capture->convert->release->encode pipeline that releases DXGI frames immediately before encoding; removed mid-stream VBV_BUFFER_SIZE mutation in AmfEncoder::UpdateBitrate (which stalled Polaris VCE rate control); added AdaptiveBitrateController with a learned safe upload ceiling (45s hold before gentle +250 Kbps probes) and raised AsyncWriter's live flush threshold to 120 packets to eliminate repeated 119-frame (2s) GOP drop stutters; and added Suite 18 ABR ceiling unit tests.\n\n"
     L"v2.12.1\n"
     L"\u2022 Gameplay Lag & Full-Codebase Audit Fix: stopped RecBai's background 60-100 FPS Direct2D/Winter Snow VSync UI loop and 100 ms main-window repaints whenever the game has foreground focus (0% UI GPU usage during gameplay while keeping the lightweight in-game overlay active); throttled liveCapThread GPU BGRA->NV12 conversion on 100/144 Hz monitors and removed ~80 redundant GPU Flush() stalls/sec on the shared D3D11 immediate context; fixed a ColorConverter thread-safety race by pre-loading custom BRB images before starting liveCapThread; eliminated duplicate GetCursorInfo() syscalls per frame in DxgiCapture; and cut StatusOverlay pulse repaint frequency in half.\n\n"
