@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.14.3
+- **Zero-Stutter Pacing & Crisp Sharpness Fix (`src/encode/cpu_encoder.cpp`, `src/encode/amf_encoder.cpp`, `src/encode/hardware_advisor.h`):**
+  - Fixed `CpuSoftwareEncoder::EncodeFrame()` missing `ctx_->Flush()` after `CopyResource(writeTex, nv12Texture)`, ensuring the 2-slot async GPU->CPU DMA starts immediately instead of stalling on the next frame's `Map()`.
+  - Restored `v2.14.0`'s smooth 1-in/1-out live x264 cadence (`tune=zerolatency`, `max_b_frames=0`, up to 10 threads) to eliminate B-frame/lookahead burst stuttering while adding lightweight perceptual sharpness (`aq-mode=2:psy-rd=1.0,0.15:deblock=-1,-1`) at ~0% extra CPU overhead.
+  - Restored AMD AMF 1080p60 live Auto on Polaris/RX 580 to `SPEED` + `1 ref` + `VBAQ = false` so VCE never contends with 3D gameplay shaders, while keeping `v2.14.1`'s planar audio ring buffer, shared buffer pool, DWM crop cache, and UI caching.
+
 ## v2.14.2
 - **Stutter-Free Frame-Threaded x264 & Sharper Live Quality (`src/encode/cpu_encoder.cpp`, `src/encode/amf_encoder.cpp`, `src/encode/hardware_advisor.h`, `src/encode/encoder_factory.cpp`, `src/mux/async_writer.cpp`, `src/gpu/color_convert.cpp`):**
   - Removed `tune=zerolatency` from `CpuSoftwareEncoder` (which forced synchronous `sliced-threads=1` stalls and disabled `mbtree`, `rc-lookahead`, and B-frames) and switched to OBS-style frame-threaded `libx264` (`sliced-threads=0`, `rc-lookahead=15`, `bframes=2`, `ref=2`, `mbtree=1`, `aq-mode=2`, `psy-rd=1.0,0.15`) with thread count capped to `4..8` so games never starve and stream detail is much sharper.

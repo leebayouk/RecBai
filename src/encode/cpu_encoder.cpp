@@ -92,8 +92,8 @@ bool CpuSoftwareEncoder::Initialize(ID3D11Device* device, const EncodeConfig& co
     const uint32_t fps = std::max(1u, config_.fpsNum);
     const uint32_t gop = std::max(30u, fps * std::max(1u, config_.gopSeconds));
     const uint32_t hwThreads = std::max(2u, std::thread::hardware_concurrency());
-    // Cap x264 worker threads (e.g. 8 on 12T CPUs) so the game, DWM, and audio threads never starve.
-    const int encThreads = static_cast<int>(std::clamp((hwThreads / 2u) + 2u, 4u, 8u));
+    // Reserve 2 logical threads for the game & audio threads (matches v2.14.0 smooth pacing).
+    const int encThreads = static_cast<int>(std::clamp(hwThreads > 4 ? (hwThreads - 2) : 2u, 2u, 10u));
 
     avCtx_->width = static_cast<int>(config_.width);
     avCtx_->height = static_cast<int>(config_.height);
@@ -101,8 +101,8 @@ bool CpuSoftwareEncoder::Initialize(ID3D11Device* device, const EncodeConfig& co
     avCtx_->time_base = AVRational{1, 1'000'000};
     avCtx_->framerate = AVRational{static_cast<int>(fps), static_cast<int>(std::max(1u, config_.fpsDen))};
     avCtx_->gop_size = static_cast<int>(gop);
-    // 2 B-frames give noticeably sharper 1080p60 CBR detail at 4,500-6,000 Kbps with only 33 ms reorder delay.
-    avCtx_->max_b_frames = 2;
+    // Keep 0 B-frames for live streaming so packets emit 1-in/1-out with zero FLV reorder/burst stutter.
+    avCtx_->max_b_frames = config_.lowLatency ? 0 : 2;
     avCtx_->thread_count = encThreads;
     avCtx_->color_primaries = AVCOL_PRI_BT709;
     avCtx_->color_trc = AVCOL_TRC_BT709;
@@ -132,15 +132,17 @@ bool CpuSoftwareEncoder::Initialize(ID3D11Device* device, const EncodeConfig& co
         }
         av_opt_set(avCtx_->priv_data, "preset", x264Preset, 0);
         av_opt_set(avCtx_->priv_data, "profile", "high", 0);
-        // Never use tune=zerolatency: it enables sliced-threads=1 (causing per-frame sync stutters)
-        // and disables mbtree/rc-lookahead/bframes (making streams blurry). Use OBS-style frame-threaded
-        // x264 with short 15-frame lookahead, AQ mode 2, and psy-rd for silky 60fps + sharp detail.
+        if (config_.lowLatency) {
+            // 1-in/1-out zerolatency keeps live pacing silky smooth (no lookahead/B-frame bursts).
+            av_opt_set(avCtx_->priv_data, "tune", "zerolatency", 0);
+        }
         if (config_.rateControl == RateControlMode::CBR) {
+            // Add lightweight perceptual sharpness (aq-mode=2, psy-rd, crisp deblock -1,-1) at ~0% extra CPU cost.
             char x264Params[320]{};
             std::snprintf(
                 x264Params, sizeof(x264Params),
                 "nal-hrd=cbr:force-cfr=1:keyint=%u:min-keyint=%u:scenecut=0:repeat-headers=1:"
-                "sliced-threads=0:rc-lookahead=15:bframes=2:ref=2:mbtree=1:aq-mode=2:psy-rd=1.0,0.15",
+                "aq-mode=2:psy-rd=1.0,0.15:deblock=-1,-1",
                 gop, gop);
             av_opt_set(avCtx_->priv_data, "x264-params", x264Params, 0);
         } else {
@@ -149,7 +151,7 @@ bool CpuSoftwareEncoder::Initialize(ID3D11Device* device, const EncodeConfig& co
             std::snprintf(crfBuf, sizeof(crfBuf), "%d", crf);
             av_opt_set(avCtx_->priv_data, "crf", crfBuf, 0);
             av_opt_set(avCtx_->priv_data, "x264-params",
-                       "repeat-headers=1:sliced-threads=0:rc-lookahead=20:aq-mode=2:psy-rd=1.0,0.15", 0);
+                       "repeat-headers=1:aq-mode=2:psy-rd=1.0,0.15:deblock=-1,-1", 0);
         }
         name_ = std::string("CPU Software (x264 ") + x264Preset + ")";
     } else {
@@ -291,10 +293,11 @@ bool CpuSoftwareEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
 #else
     if (!avCtx_ || !avFrame_ || !ctx_ || !nv12Texture) return false;
 
-    // 1. Enqueue async GPU->staging copy of the current frame into writeIdx_
+    // 1. Enqueue async GPU->staging copy of the current frame into writeIdx_ and kick DMA immediately
     ID3D11Texture2D* writeTex = staging_[writeIdx_].Get();
     if (!writeTex) return false;
     ctx_->CopyResource(writeTex, nv12Texture);
+    ctx_->Flush();
     pendingPts_[writeIdx_] = ptsUs;
     pendingForceKey_[writeIdx_] = forceKeyframe_;
     pendingValid_[writeIdx_] = true;

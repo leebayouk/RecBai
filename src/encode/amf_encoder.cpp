@@ -189,7 +189,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     const amf_int64 fpsDen = static_cast<amf_int64>(std::max(1u, config_.fpsDen));
     const bool ultraHighFps = (fpsNum >= 144);
     const bool highFps = (fpsNum >= 100);
-    const amf_int64 targetRefs = ultraHighFps ? 1 : ((highFps || (config_.lowLatency && fpsNum >= 60)) ? 2 : 4);
+    const amf_int64 targetRefs = (ultraHighFps || (config_.lowLatency && fpsNum >= 60)) ? 1 : (highFps ? 2 : 4);
     const amf_int64 gop = std::max<amf_int64>(30, (fpsNum / fpsDen) * std::max<amf_int64>(1, config_.gopSeconds));
     const amf_int64 targetBps = static_cast<amf_int64>(config_.bitrateKbps) * 1000LL;
     const amf_int64 qp = static_cast<amf_int64>(std::clamp(config_.qp, 16u, 38u));
@@ -205,15 +205,15 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
             (config_.preset == EncoderPreset::Quality)  ? AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY
           : (config_.preset == EncoderPreset::Balanced) ? AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED
           : (config_.preset == EncoderPreset::Speed)    ? AMF_VIDEO_ENCODER_QUALITY_PRESET_SPEED
-          : (highFps ? AMF_VIDEO_ENCODER_QUALITY_PRESET_SPEED
-                     : ((fpsNum >= 60 || is1080p60Live) ? AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED
+          : ((highFps || is1080p60Live) ? AMF_VIDEO_ENCODER_QUALITY_PRESET_SPEED
+                                        : (fpsNum >= 60 ? AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED
                                                         : AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY));
         comp->SetProperty(AMF_VIDEO_ENCODER_QUALITY_PRESET, h264Preset);
 #ifdef AMF_VIDEO_ENCODER_INPUT_COLOR_PROFILE
         comp->SetProperty(AMF_VIDEO_ENCODER_INPUT_COLOR_PROFILE, AMF_VIDEO_CONVERTER_COLOR_PROFILE_709);
         comp->SetProperty(AMF_VIDEO_ENCODER_OUTPUT_COLOR_PROFILE, AMF_VIDEO_CONVERTER_COLOR_PROFILE_709);
 #endif
-        comp->SetProperty(AMF_VIDEO_ENCODER_ENABLE_VBAQ, !ultraHighFps && config_.rateControl != RateControlMode::CQP);
+        comp->SetProperty(AMF_VIDEO_ENCODER_ENABLE_VBAQ, !ultraHighFps && !is1080p60Live && config_.rateControl != RateControlMode::CQP);
         comp->SetProperty(AMF_VIDEO_ENCODER_FILLER_DATA_ENABLE, false);
         comp->SetProperty(AMF_VIDEO_ENCODER_ENFORCE_HRD, false);
         comp->SetProperty(AMF_VIDEO_ENCODER_MOTION_HALF_PIXEL, true);
