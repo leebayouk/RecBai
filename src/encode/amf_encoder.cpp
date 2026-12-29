@@ -574,9 +574,10 @@ bool AmfEncoder::UpdateBitrate(uint32_t bitrateKbps) {
     auto* comp = static_cast<amf::AMFComponent*>(component_);
     const amf_int64 targetBps = static_cast<amf_int64>(std::clamp(bitrateKbps, 1000u, 20000u)) * 1000LL;
     if (config_.codec == VideoCodec::H264) {
+        // Only update TARGET/PEAK bitrate dynamically; mutating VBV_BUFFER_SIZE mid-stream
+        // stalls Polaris VCE 3.4 rate-control for 15-30 ms.
         const AMF_RESULT r1 = comp->SetProperty(AMF_VIDEO_ENCODER_TARGET_BITRATE, targetBps);
         comp->SetProperty(AMF_VIDEO_ENCODER_PEAK_BITRATE, targetBps);
-        comp->SetProperty(AMF_VIDEO_ENCODER_VBV_BUFFER_SIZE, (targetBps * 3) / 2);
         if (r1 == AMF_OK) {
             config_.bitrateKbps = bitrateKbps;
             return true;

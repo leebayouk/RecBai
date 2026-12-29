@@ -642,6 +642,35 @@ int main() {
         RECBAI_CHECK(!mb.AcquireReadSlot(dummySlot, dummySeq));
     }
 
+    // 18. AdaptiveBitrateController Learned Safe Ceiling (Eliminates Sawtooth Drop Loops)
+    {
+        fr::AdaptiveBitrateController abr;
+        abr.Configure(9000);
+        uint32_t kbps = 9000;
+        bool congested = false;
+
+        // Simulate a 5.2 Mbps real upload link with a 9,000 Kbps target:
+        // congestion triggers step-downs until bitrate settles under 5,200 Kbps, then holds flat with 0 drops!
+        int64_t tUs = 0;
+        int dropEvents = 0;
+        for (int step = 0; step < 30; ++step) {
+            tUs += 1'500'000LL;
+            const bool overloaded = (abr.CurrentKbps() > 5400u);
+            if (overloaded) ++dropEvents;
+            (void)abr.Update(tUs, overloaded ? 60u : 2u, overloaded, kbps, congested);
+        }
+        // Must learn ceiling <= 5,500 Kbps and stop crashing repeatedly
+        RECBAI_CHECK(abr.SafeCeilingKbps() <= 5500u);
+        RECBAI_CHECK(abr.CurrentKbps() <= abr.SafeCeilingKbps());
+        RECBAI_CHECK(dropEvents <= 5);
+
+        // After 45+ seconds of clean 0-drop stability, controller gently probes +250 Kbps
+        const uint32_t beforeProbe = abr.SafeCeilingKbps();
+        tUs += 46'000'000LL;
+        const bool probed = abr.Update(tUs, 0u, false, kbps, congested);
+        RECBAI_CHECK(probed && kbps == beforeProbe + 250u);
+    }
+
     std::cout << "ALL_RECBAI_TESTS_PASSED\n";
     return 0;
 }

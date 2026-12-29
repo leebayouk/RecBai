@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.12.2
+- **True 60.0 FPS Zero-Contention Pipeline (`src/app/recorder_engine.cpp`, `src/encode/amf_encoder.cpp`):**
+  - Replaced the contending 2-thread D3D11 `liveCapThread` (which caused 19-34 ms `ID3D11Multithread` lock stalls on AMD Polaris and locked 100 Hz capture to 50 fps) with a single-threaded zero-copy `AcquireFrame -> Convert -> ReleaseFrame -> EncodeFrame` pipeline that releases DXGI desktop frames immediately before encoding while keeping 0% background UI GPU usage and `+5` GPU thread priority.
+  - Stopped mutating `AMF_VIDEO_ENCODER_VBV_BUFFER_SIZE` during dynamic bitrate updates in `AmfEncoder::UpdateBitrate()` so Polaris VCE 3.4 no longer stalls its rate-control pipeline mid-stream.
+- **Adaptive Ceiling ABR & Zero-Stutter Queueing (`src/mux/av_sync.h`, `src/mux/async_writer.cpp`, `src/app/recorder_engine.cpp`, `tests/recbai_tests.cpp`):**
+  - Added `AdaptiveBitrateController` with a learned `safeCeilingKbps` (holding 45s after congestion before gently probing `+250 Kbps`) and raised `AsyncWriter`'s live flush threshold from `60` to `120` frames, eliminating the 10-second sawtooth loop that dropped 119 frames (a full 2s GOP) whenever target bitrate exceeded actual upload throughput.
+  - Added Suite 18 in `tests/recbai_tests.cpp` verifying learned ABR ceiling convergence and 45s probe behavior.
+
 ## v2.12.1
 - **Gameplay GPU Contention & Audit Fixes (`src/app/win32_ui.cpp`, `src/app/recorder_engine.cpp`, `src/capture/dxgi_capture.h/.cpp`, `src/ui/status_overlay.h/.cpp`):**
   - Fixed RecBai's main window running a continuous 60-100 FPS VSync Direct2D/Winter Snow render loop and 100 ms repaints in the background behind fullscreen/borderless games during recording/streaming (`TickUiAnimation`, `WM_ACTIVATE`, `kStatsTimerId`), reducing background UI GPU load to 0% during gameplay.

@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.12.1"
+#define RECBAI_VERSION "2.12.2"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.12.1 (Latest)\n"
+    L"v2.12.2 (Latest)\n"
+    L"\u2022 True 60 FPS Zero-Contention Pipeline & Adaptive Ceiling ABR: eliminated the D3D11 cross-thread immediate-context lock contention that caused 20+ ms AMF encode times (43-51 fps) by restoring a single-threaded zero-copy capture->convert->release->encode pipeline that releases DXGI frames immediately before encoding; removed mid-stream VBV_BUFFER_SIZE mutation in AmfEncoder::UpdateBitrate (which stalled Polaris VCE rate control); added AdaptiveBitrateController with a learned safe upload ceiling (45s hold before gentle +250 Kbps probes) and raised AsyncWriter's live flush threshold to 120 packets to eliminate repeated 119-frame (2s) GOP drop stutters; and added Suite 18 ABR ceiling unit tests.\n\n"
+    L"v2.12.1\n"
     L"\u2022 Gameplay Lag & Full-Codebase Audit Fix: stopped RecBai's background 60-100 FPS Direct2D/Winter Snow VSync UI loop and 100 ms main-window repaints whenever the game has foreground focus (0% UI GPU usage during gameplay while keeping the lightweight in-game overlay active); throttled liveCapThread GPU BGRA->NV12 conversion on 100/144 Hz monitors and removed ~80 redundant GPU Flush() stalls/sec on the shared D3D11 immediate context; fixed a ColorConverter thread-safety race by pre-loading custom BRB images before starting liveCapThread; eliminated duplicate GetCursorInfo() syscalls per frame in DxgiCapture; and cut StatusOverlay pulse repaint frequency in half.\n\n"
     L"v2.12.0\n"
     L"\u2022 Decoupled 60.000 Hz High-Resolution Live Engine, GPU Priority Boost & Real FPS Telemetry: decoupled live capture onto a dedicated producer thread feeding a race-free triple-buffered NV12 mailbox (TripleBufferMailbox) while the encode thread wakes on an exact 16.667 ms Windows high-resolution waitable timer (CREATE_WAITABLE_TIMER_HIGH_RESOLUTION) at THREAD_PRIORITY_HIGHEST — eliminating 100 Hz / 144 Hz capture jitter and DXGI release stalls; boosted IDXGIDevice GPU thread priority to +5 (with automatic +2/+1 non-admin fallback) so heavy games cannot starve RecBai's GPU conversion or AMF encoding; added real-time windowed Encoded FPS vs Unique Captured FPS and rolling GPU encode time (ms) to the telemetry bar and 10-second live logs; and added Suite 17 multithreaded mailbox stress testing.\n\n"

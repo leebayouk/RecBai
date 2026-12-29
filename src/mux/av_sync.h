@@ -216,4 +216,83 @@ private:
     bool hasFrame_ = false;
 };
 
+
+// OBS-style Adaptive Bitrate controller with a learned safe ceiling.
+// Prevents sawtooth crash loops when targetBitrateKbps exceeds the user's real RTMPS upload speed:
+// once congestion occurs at bitrate X, recovery stays capped at (X - 500 Kbps) for 45 seconds
+// before gently probing +250 Kbps, eliminating repeated 119-frame GOP drops.
+class AdaptiveBitrateController {
+public:
+    void Configure(uint32_t targetKbps) noexcept {
+        targetKbps_ = std::max(1500u, targetKbps);
+        minKbps_ = std::max(1500u, targetKbps_ / 2u);
+        curKbps_ = targetKbps_;
+        safeCeilingKbps_ = targetKbps_;
+        congestStreak_ = 0;
+        lastCongestUs_ = 0;
+        lastProbeUs_ = 0;
+    }
+
+    uint32_t CurrentKbps() const noexcept { return curKbps_; }
+    uint32_t SafeCeilingKbps() const noexcept { return safeCeilingKbps_; }
+
+    // Call every ~1.5 s. Returns true if curKbps_ changed (caller should apply UpdateBitrate).
+    bool Update(int64_t nowUs, size_t pendingVideoPkts, bool hadNewDrops, uint32_t& outNewKbps, bool& outCongested) noexcept {
+        outNewKbps = curKbps_;
+        if (hadNewDrops || pendingVideoPkts >= 50u) {
+            ++congestStreak_;
+        } else {
+            congestStreak_ = 0;
+        }
+
+        if (hadNewDrops || congestStreak_ >= 2) {
+            lastCongestUs_ = nowUs;
+            lastProbeUs_ = nowUs;
+            outCongested = true;
+            // Learn the real upload ceiling just below the bitrate that caused congestion
+            const uint32_t learned = (curKbps_ > minKbps_ + 500u) ? (curKbps_ - 500u) : minKbps_;
+            safeCeilingKbps_ = std::min(safeCeilingKbps_, std::max(minKbps_, learned));
+            const uint32_t stepped = std::max(minKbps_, (curKbps_ * 17u) / 20u);
+            congestStreak_ = 0;
+            if (stepped < curKbps_) {
+                curKbps_ = stepped;
+                outNewKbps = curKbps_;
+                return true;
+            }
+            return false;
+        }
+
+        outCongested = (curKbps_ < targetKbps_);
+        if (pendingVideoPkts <= 6u) {
+            // Fast recovery up to safeCeilingKbps_ after 6 seconds clear
+            if (curKbps_ < safeCeilingKbps_ && (nowUs - lastCongestUs_) >= 6'000'000LL) {
+                curKbps_ = std::min(safeCeilingKbps_, curKbps_ + 400u);
+                outNewKbps = curKbps_;
+                outCongested = (curKbps_ < targetKbps_);
+                return true;
+            }
+            // Gentle ceiling probe (+250 Kbps) only after 45 seconds of clean 0-drop stability
+            if (curKbps_ >= safeCeilingKbps_ && safeCeilingKbps_ < targetKbps_ &&
+                (nowUs - lastCongestUs_) >= 45'000'000LL && (nowUs - lastProbeUs_) >= 15'000'000LL) {
+                lastProbeUs_ = nowUs;
+                safeCeilingKbps_ = std::min(targetKbps_, safeCeilingKbps_ + 250u);
+                curKbps_ = safeCeilingKbps_;
+                outNewKbps = curKbps_;
+                outCongested = (curKbps_ < targetKbps_);
+                return true;
+            }
+        }
+        return false;
+    }
+
+private:
+    uint32_t targetKbps_ = 6000;
+    uint32_t minKbps_ = 3000;
+    uint32_t curKbps_ = 6000;
+    uint32_t safeCeilingKbps_ = 6000;
+    int congestStreak_ = 0;
+    int64_t lastCongestUs_ = 0;
+    int64_t lastProbeUs_ = 0;
+};
+
 }  // namespace fr

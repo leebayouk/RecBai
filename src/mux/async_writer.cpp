@@ -594,7 +594,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
             EncodedPacket pkt{};
             while (videoBudget-- > 0 && videoQueue_.TryPop(pkt)) {
                 if (streamMode && headerWritten) {
-                    if (videoQueue_.Size() > 60 && !pkt.keyframe) {
+                    if (videoQueue_.Size() > 120 && !pkt.keyframe) {
                         waitingForKeyAfterFlush = true;
                         videoDropped_.fetch_add(1, std::memory_order_relaxed);
                         if (!pkt.sharedData && pkt.data.capacity() > 0) {
