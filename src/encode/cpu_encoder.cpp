@@ -92,8 +92,8 @@ bool CpuSoftwareEncoder::Initialize(ID3D11Device* device, const EncodeConfig& co
     const uint32_t fps = std::max(1u, config_.fpsNum);
     const uint32_t gop = std::max(30u, fps * std::max(1u, config_.gopSeconds));
     const uint32_t hwThreads = std::max(2u, std::thread::hardware_concurrency());
-    // Reserve 2 logical threads for the game & audio threads so CPU encoding never starves gameplay.
-    const int encThreads = static_cast<int>(std::clamp(hwThreads > 4 ? (hwThreads - 2) : 2u, 2u, 12u));
+    // Cap x264 worker threads (e.g. 8 on 12T CPUs) so the game, DWM, and audio threads never starve.
+    const int encThreads = static_cast<int>(std::clamp((hwThreads / 2u) + 2u, 4u, 8u));
 
     avCtx_->width = static_cast<int>(config_.width);
     avCtx_->height = static_cast<int>(config_.height);
@@ -101,7 +101,8 @@ bool CpuSoftwareEncoder::Initialize(ID3D11Device* device, const EncodeConfig& co
     avCtx_->time_base = AVRational{1, 1'000'000};
     avCtx_->framerate = AVRational{static_cast<int>(fps), static_cast<int>(std::max(1u, config_.fpsDen))};
     avCtx_->gop_size = static_cast<int>(gop);
-    avCtx_->max_b_frames = config_.lowLatency ? 0 : 2;
+    // 2 B-frames give noticeably sharper 1080p60 CBR detail at 4,500-6,000 Kbps with only 33 ms reorder delay.
+    avCtx_->max_b_frames = 2;
     avCtx_->thread_count = encThreads;
     avCtx_->color_primaries = AVCOL_PRI_BT709;
     avCtx_->color_trc = AVCOL_TRC_BT709;
@@ -131,21 +132,24 @@ bool CpuSoftwareEncoder::Initialize(ID3D11Device* device, const EncodeConfig& co
         }
         av_opt_set(avCtx_->priv_data, "preset", x264Preset, 0);
         av_opt_set(avCtx_->priv_data, "profile", "high", 0);
-        if (config_.lowLatency) {
-            av_opt_set(avCtx_->priv_data, "tune", "zerolatency", 0);
-        }
+        // Never use tune=zerolatency: it enables sliced-threads=1 (causing per-frame sync stutters)
+        // and disables mbtree/rc-lookahead/bframes (making streams blurry). Use OBS-style frame-threaded
+        // x264 with short 15-frame lookahead, AQ mode 2, and psy-rd for silky 60fps + sharp detail.
         if (config_.rateControl == RateControlMode::CBR) {
-            char x264Params[256]{};
-            std::snprintf(x264Params, sizeof(x264Params),
-                          "nal-hrd=cbr:force-cfr=1:keyint=%u:min-keyint=%u:scenecut=0:repeat-headers=1",
-                          gop, gop);
+            char x264Params[320]{};
+            std::snprintf(
+                x264Params, sizeof(x264Params),
+                "nal-hrd=cbr:force-cfr=1:keyint=%u:min-keyint=%u:scenecut=0:repeat-headers=1:"
+                "sliced-threads=0:rc-lookahead=15:bframes=2:ref=2:mbtree=1:aq-mode=2:psy-rd=1.0,0.15",
+                gop, gop);
             av_opt_set(avCtx_->priv_data, "x264-params", x264Params, 0);
         } else {
             const int crf = static_cast<int>(std::clamp(config_.qp, 16u, 32u));
             char crfBuf[16]{};
             std::snprintf(crfBuf, sizeof(crfBuf), "%d", crf);
             av_opt_set(avCtx_->priv_data, "crf", crfBuf, 0);
-            av_opt_set(avCtx_->priv_data, "x264-params", "repeat-headers=1", 0);
+            av_opt_set(avCtx_->priv_data, "x264-params",
+                       "repeat-headers=1:sliced-threads=0:rc-lookahead=20:aq-mode=2:psy-rd=1.0,0.15", 0);
         }
         name_ = std::string("CPU Software (x264 ") + x264Preset + ")";
     } else {
@@ -340,6 +344,7 @@ bool CpuSoftwareEncoder::UpdateBitrate(uint32_t bitrateKbps) {
     avCtx_->bit_rate = targetBps;
     avCtx_->rc_max_rate = targetBps;
     avCtx_->rc_min_rate = targetBps;
+    avCtx_->rc_buffer_size = static_cast<int>((targetBps * 3) / 2);
     config_.bitrateKbps = bitrateKbps;
     return true;
 #else

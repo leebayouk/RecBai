@@ -472,9 +472,12 @@ bool AsyncWriter::Start(const WriterConfig& config) {
                 if (!isTrueKey) return true;
                 if (!writeHeaderWithPacket(pkt)) return false;
             }
-            if (firstPtsUs < 0) firstPtsUs = pkt.ptsUs;
+            if (firstPtsUs < 0) {
+                firstPtsUs = (streamMode && pkt.dtsUs < pkt.ptsUs) ? pkt.dtsUs : pkt.ptsUs;
+            }
             const int64_t relPts = std::max<int64_t>(0, pkt.ptsUs - firstPtsUs);
-            const int64_t relDts = (pkt.dtsUs <= pkt.ptsUs) ? (pkt.dtsUs - firstPtsUs) : relPts;
+            int64_t relDts = (pkt.dtsUs <= pkt.ptsUs) ? (pkt.dtsUs - firstPtsUs) : relPts;
+            if (streamMode && relDts < 0) relDts = 0;
 
             av_packet_unref(avPkt);
             const int pktSize = static_cast<int>(pkt.Payload().size());

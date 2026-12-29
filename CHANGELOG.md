@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.14.2
+- **Stutter-Free Frame-Threaded x264 & Sharper Live Quality (`src/encode/cpu_encoder.cpp`, `src/encode/amf_encoder.cpp`, `src/encode/hardware_advisor.h`, `src/encode/encoder_factory.cpp`, `src/mux/async_writer.cpp`, `src/gpu/color_convert.cpp`):**
+  - Removed `tune=zerolatency` from `CpuSoftwareEncoder` (which forced synchronous `sliced-threads=1` stalls and disabled `mbtree`, `rc-lookahead`, and B-frames) and switched to OBS-style frame-threaded `libx264` (`sliced-threads=0`, `rc-lookahead=15`, `bframes=2`, `ref=2`, `mbtree=1`, `aq-mode=2`, `psy-rd=1.0,0.15`) with thread count capped to `4..8` so games never starve and stream detail is much sharper.
+  - Updated `CpuSoftwareEncoder::UpdateBitrate` to keep `rc_buffer_size` proportional (`1.5x`) during ABR changes, and updated `AsyncWriter` to anchor FLV `firstPtsUs` cleanly at `min(pts, dts)` so B-frame streams never emit negative FLV DTS.
+  - Upgraded AMD AMF 1080p60 live Auto from `SPEED` + `1 ref` to `LOW_LATENCY` + `BALANCED` + `2 refs` + `VBAQ` for noticeably sharper GPU live quality without frame stalls, applied `HardwareAdvisor` `suggestedPreset` in `EncoderFactory`, and tuned `ColorConverter` downscale sharpening to `0.28`.
+
 ## v2.14.1
 - **Core Pipeline, Memory & GPU Optimizations (`src/encode/cpu_encoder.h/.cpp`, `src/mux/av_sync.h`, `src/mux/async_writer.cpp`, `src/gpu/color_convert.h/.cpp`, `src/app/recorder_engine.cpp`, `src/app/win32_ui.cpp`):**
   - Upgraded `CpuSoftwareEncoder` to true 2-slot async pipelined NV12 staging readback (`CopyResource` frame N into slot A while mapping/encoding completed frame N-1 from slot B, draining the final slot cleanly in `Flush`).

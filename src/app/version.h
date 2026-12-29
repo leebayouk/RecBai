@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.14.1"
+#define RECBAI_VERSION "2.14.2"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.14.1 (Latest)\n"
+    L"v2.14.2 (Latest)\n"
+    L"\u2022 Stutter-Free Frame-Threaded x264 & Sharper Live Quality: removed tune=zerolatency (which forced sliced-threads=1 per-frame stalls and disabled mbtree/lookahead/B-frames) from CpuSoftwareEncoder and replaced it with OBS-style frame-threaded x264 (sliced-threads=0, rc-lookahead=15, bframes=2, ref=2, mbtree=1, aq-mode=2, psy-rd=1.0,0.15) capped to 4-8 worker threads so games stay silky smooth while video looks dramatically sharper; updated AsyncWriter to anchor FLV timestamps cleanly for B-frame streams; upgraded AMD AMF 1080p60 live Auto from Speed/1-ref to Low-Latency Balanced/2-ref + VBAQ for sharper GPU streams without stalls; wired HardwareAdvisor suggestedPreset into EncoderFactory; and boosted ColorConverter downscale sharpening to 0.28.\n\n"
+    L"v2.14.1\n"
     L"\u2022 Core Pipeline & Memory Efficiency Optimization Pass: upgraded CpuSoftwareEncoder to true 2-slot async pipelined D3D11 staging readback (eliminating synchronous GPU-to-CPU Map stalls while flushing the final in-flight frame cleanly on stop); cached DwmGetWindowAttribute window crop rectangles in RecorderEngine (refreshing only on window-state epoch changes or every 500 ms); added lifetime-safe SharedBufferPool recycling for Live+Rec and Instant Replay shared packets; replaced AsyncWriter's per-sample vector audio FIFO with a zero-shift power-of-two PlanarAudioRingBuffer; cached ColorConverter downscale constant-buffer uploads when crop dimensions are unchanged; cached CPU encoder availability and Hardware Advisor text in UiState (0 per-frame probes during 60-100 FPS UI paints); and added Suite 22 ring-buffer and pool lifetime stress tests.\n\n"
     L"v2.14.0\n"
     L"\u2022 Smart Hardware Auto-Encoder (CPU x264 vs GPU): added CpuSoftwareEncoder (FFmpeg libx264 with automatic libopenh264 fallback, zero-extra-conversion GPU NV12 staging ring, zerolatency CBR + dynamic bitrate, and thread headroom reservation so games stay smooth) and HardwareAdvisor (auto-detects your CPU threads and GPU architecture to choose GPU NVENC/AMF/QSV or CPU x264 automatically for Live vs Local Recording, plus universal CPU fallback on PCs without a hardware encoder); added Auto | GPU | CPU x264 selector and live Hardware Auto-Detection card in Settings -> Video; switched release CI FFmpeg to GPL-shared for built-in libx264 support; and added Suite 21 advisor unit tests.\n\n"

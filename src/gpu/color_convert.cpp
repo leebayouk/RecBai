@@ -242,7 +242,7 @@ ID3D11Texture2D* ColorConverter::RunSharpenedDownscale(ID3D11Texture2D* bgraInpu
         cb.uvScaleY = static_cast<float>(cropH) / static_cast<float>(texH);
         cb.srcTexelX = 1.0f / static_cast<float>(texW);
         cb.srcTexelY = 1.0f / static_cast<float>(texH);
-        cb.sharpStrength = 0.22f;
+        cb.sharpStrength = 0.28f;
         ctx->UpdateSubresource(downscaleCb_.Get(), 0, nullptr, &cb, 0, 0);
         lastDsTexW_ = texW;
         lastDsTexH_ = texH;

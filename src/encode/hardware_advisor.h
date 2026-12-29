@@ -80,13 +80,13 @@ inline HardwareEncoderDecision RecommendBestEncoder(const HardwareProfile& hw,
         if (isLiveStream && hw.hasCpuX264 && hw.cpuThreads >= 12 &&
             IsOlderAmdPolarisOrVega(hw.gpuName) && streamBitrateKbps <= 7000) {
             d.backend = EncoderBackend::CpuSoftware;
-            d.suggestedPreset = (hw.cpuThreads >= 16) ? EncoderPreset::Balanced : EncoderPreset::Speed;
+            d.suggestedPreset = EncoderPreset::Balanced;
             d.shortLabel = L"CPU (x264)";
             d.reason = L"Strong multi-core CPU + Polaris GPU: x264 gives sharper H.264 Live quality.";
             return d;
         }
         d.backend = EncoderBackend::GpuHardware;
-        d.suggestedPreset = isLiveStream ? EncoderPreset::Speed : EncoderPreset::Auto;
+        d.suggestedPreset = isLiveStream ? EncoderPreset::Balanced : EncoderPreset::Auto;
         d.shortLabel = L"GPU (AMD AMF)";
         d.reason = isLiveStream
                        ? L"AMD AMF hardware encoder keeps gameplay smooth with minimal CPU load."

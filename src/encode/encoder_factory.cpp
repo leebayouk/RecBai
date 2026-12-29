@@ -93,6 +93,9 @@ std::unique_ptr<IVideoEncoder> CreateHardwareEncoder(D3DContext& gpu,
         const bool isLive = (config.rateControl == RateControlMode::CBR && config.lowLatency);
         const auto decision = RecommendBestEncoder(prof, isLive, config.bitrateKbps);
         chosenBackend = decision.backend;
+        if (config.preset == EncoderPreset::Auto && decision.suggestedPreset != EncoderPreset::Auto) {
+            config.preset = decision.suggestedPreset;
+        }
         LogLine("INFO", "HardwareAdvisor: %ls (CPU threads=%u, GPU='%ls', live=%d).",
                 decision.shortLabel, prof.cpuThreads, prof.gpuName.c_str(), isLive ? 1 : 0);
     }
