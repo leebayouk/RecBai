@@ -1327,10 +1327,13 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                 nextReconnectUs = NowMicroseconds() + 3'000'000LL;
                 SetStatus(L"Reconnecting to Live Server...");
             }
-            const uint64_t curBytes = wantLocalFile ? writer.BytesWritten() : (priorStreamBytes + streamWriter.BytesWritten());
+            const uint64_t curFileBytes = wantLocalFile ? writer.BytesWritten() : (priorStreamBytes + streamWriter.BytesWritten());
+            // When streaming (including Live + Rec), measure bitrate from the live RTMPS socket
+            // rather than local fragmented MP4 disk flushes so telemetry reflects true network CBR.
+            const uint64_t curRateBytes = wantStream ? (priorStreamBytes + streamWriter.BytesWritten()) : curFileBytes;
             const uint64_t curDrops = (wantLocalFile ? writer.VideoPacketsDropped() : 0ULL) +
                                       (wantStream ? streamWriter.VideoPacketsDropped() : 0ULL);
-            bytesWritten_.store(curBytes, std::memory_order_relaxed);
+            bytesWritten_.store(curFileBytes, std::memory_order_relaxed);
             videoDrops_.store(curDrops, std::memory_order_relaxed);
             const int64_t rateNowUs = NowMicroseconds();
             const int64_t rateDtUs = rateNowUs - lastRateSampleUs;
@@ -1338,24 +1341,25 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                 const uint64_t curFrames = framesProcessed_.load(std::memory_order_relaxed);
                 const uint64_t curUnique = uniqueFrames_.load(std::memory_order_relaxed);
                 const double sec = static_cast<double>(rateDtUs) / 1'000'000.0;
-                const uint64_t deltaB = (curBytes >= lastRateBytes) ? (curBytes - lastRateBytes) : 0ULL;
+                const uint64_t deltaB = (curRateBytes >= lastRateBytes) ? (curRateBytes - lastRateBytes) : 0ULL;
                 const uint64_t deltaF = (curFrames >= lastRateFrames) ? (curFrames - lastRateFrames) : 0ULL;
                 const uint64_t deltaU = (curUnique >= lastRateUnique) ? (curUnique - lastRateUnique) : 0ULL;
                 const double mbps = (static_cast<double>(deltaB) * 8.0) / static_cast<double>(rateDtUs);
                 const double encFps = static_cast<double>(deltaF) / sec;
                 const double capFps = static_cast<double>(deltaU) / sec;
                 const double prev = liveBitrateMbps_.load(std::memory_order_relaxed);
-                liveBitrateMbps_.store((prev > 0.01) ? (prev * 0.4 + mbps * 0.6) : mbps, std::memory_order_relaxed);
+                const double smoothedMbps = (prev > 0.01) ? (prev * 0.4 + mbps * 0.6) : mbps;
+                liveBitrateMbps_.store(smoothedMbps, std::memory_order_relaxed);
                 liveEncodedFps_.store(encFps, std::memory_order_relaxed);
                 liveUniqueFps_.store(capFps, std::memory_order_relaxed);
                 if (wantStream && (rateNowUs - lastDiagLogUs) >= 10'000'000LL) {
                     lastDiagLogUs = rateNowUs;
                     LogLine("INFO", "Live Telemetry: enc=%.1f fps, cap=%.1f fps, encode=%.2f ms, bitrate=%.2f Mbps, drops=%llu",
-                            encFps, capFps, emaEncodeMs, mbps,
+                            encFps, capFps, emaEncodeMs, smoothedMbps,
                             static_cast<unsigned long long>(videoDrops_.load(std::memory_order_relaxed)));
                 }
                 lastRateSampleUs = rateNowUs;
-                lastRateBytes = curBytes;
+                lastRateBytes = curRateBytes;
                 lastRateFrames = curFrames;
                 lastRateUnique = curUnique;
             }

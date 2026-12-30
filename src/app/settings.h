@@ -14,6 +14,7 @@ struct AppSettings {
     int streamService = 0;        // 0 = Facebook Live (RTMPS), 1 = Custom RTMP/RTMPS
     int streamBitrateKbps = 6000; // 2500, 3500, 4500, 6000, 8000, 9000 Kbps CBR
     int streamResolution = 1;     // 0 = Match Recording, 1 = 1080p (FB Live), 2 = 936p (Twitch/Kick), 3 = 720p
+    int streamFps = 60;           // Dedicated Live Stream FPS (30 or 60) independent of local recording FPS
     bool dynamicBitrate = true;   // OBS-style dynamic CBR adaptation on congestion
     bool streamAudioDucking = true; // Gentle -5 dB game audio ducking while speaking on stream
     bool replayBufferEnabled = false; // Keep last N seconds in RAM for Instant Replay (F9)

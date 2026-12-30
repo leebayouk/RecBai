@@ -7,11 +7,18 @@
 #include <thread>
 
 #ifdef FR_ENABLE_FFMPEG
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4244)
+#endif
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixfmt.h>
 }
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 #endif
 
 namespace fr {

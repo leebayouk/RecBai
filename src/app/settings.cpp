@@ -52,10 +52,32 @@ AppSettings LoadAppSettings() {
     s.captureMode = std::clamp<int>(GetPrivateProfileIntW(kSec, L"CaptureMode", s.captureMode, ini.c_str()), 0, 2);
     s.monitorIndex = std::clamp<int>(GetPrivateProfileIntW(kSec, L"MonitorIndex", 0, ini.c_str()), 0, 15);
     s.outputFormat = std::clamp<int>(GetPrivateProfileIntW(kSec, L"OutputFormat", s.outputFormat, ini.c_str()), 0, 1);
+    s.outputMode = std::clamp<int>(GetPrivateProfileIntW(kSec, L"OutputMode", s.outputMode, ini.c_str()), 0, 2);
+    s.streamService = std::clamp<int>(GetPrivateProfileIntW(kSec, L"StreamService", s.streamService, ini.c_str()), 0, 1);
+    s.streamBitrateKbps = std::clamp<int>(GetPrivateProfileIntW(kSec, L"StreamBitrateKbps", s.streamBitrateKbps, ini.c_str()), 1500, 15000);
+    s.streamResolution = std::clamp<int>(GetPrivateProfileIntW(kSec, L"StreamResolution", s.streamResolution, ini.c_str()), 0, 3);
+    s.streamFps = (GetPrivateProfileIntW(kSec, L"StreamFps", s.streamFps, ini.c_str()) <= 30) ? 30 : 60;
+    s.dynamicBitrate = GetPrivateProfileIntW(kSec, L"DynamicBitrate", s.dynamicBitrate ? 1 : 0, ini.c_str()) != 0;
+    s.streamAudioDucking = GetPrivateProfileIntW(kSec, L"StreamAudioDucking", s.streamAudioDucking ? 1 : 0, ini.c_str()) != 0;
+    s.replayBufferEnabled = GetPrivateProfileIntW(kSec, L"ReplayBufferEnabled", s.replayBufferEnabled ? 1 : 0, ini.c_str()) != 0;
+    s.replayDurationSec = std::clamp<int>(GetPrivateProfileIntW(kSec, L"ReplayDurationSec", s.replayDurationSec, ini.c_str()), 15, 120);
+    {
+        wchar_t strBuf[512]{};
+        GetPrivateProfileStringW(kSec, L"StreamServerUrl", s.streamServerUrl.c_str(), strBuf, 512, ini.c_str());
+        if (strBuf[0] != L'\0') s.streamServerUrl = strBuf;
+        strBuf[0] = L'\0';
+        GetPrivateProfileStringW(kSec, L"StreamKey", L"", strBuf, 512, ini.c_str());
+        s.streamKey = strBuf;
+        strBuf[0] = L'\0';
+        GetPrivateProfileStringW(kSec, L"BrbImagePath", L"", strBuf, 512, ini.c_str());
+        s.brbImagePath = strBuf;
+    }
     s.videoQualityPreset = std::clamp<int>(GetPrivateProfileIntW(kSec, L"VideoQualityPreset", s.videoQualityPreset, ini.c_str()), 0, 4);
     s.audioQualityPreset = std::clamp<int>(GetPrivateProfileIntW(kSec, L"AudioQualityPreset", s.audioQualityPreset, ini.c_str()), 0, 4);
 
     s.codec = std::clamp<int>(GetPrivateProfileIntW(kSec, L"Codec", s.codec, ini.c_str()), 0, 2);
+    s.encoderPreset = std::clamp<int>(GetPrivateProfileIntW(kSec, L"EncoderPreset", s.encoderPreset, ini.c_str()), 0, 3);
+    s.encoderBackend = std::clamp<int>(GetPrivateProfileIntW(kSec, L"EncoderBackend", s.encoderBackend, ini.c_str()), 0, 2);
     if (settingsVer > 0 && settingsVer < 2) {
         s.outputFormat = 0;
         s.codec = 0;
@@ -154,6 +176,7 @@ void SaveAppSettings(const AppSettings& s) {
     WriteInt(kSec, L"StreamService", s.streamService, ini);
     WriteInt(kSec, L"StreamBitrateKbps", s.streamBitrateKbps, ini);
     WriteInt(kSec, L"StreamResolution", s.streamResolution, ini);
+    WriteInt(kSec, L"StreamFps", (s.streamFps <= 30) ? 30 : 60, ini);
     WriteInt(kSec, L"DynamicBitrate", s.dynamicBitrate ? 1 : 0, ini);
     WriteInt(kSec, L"StreamAudioDucking", s.streamAudioDucking ? 1 : 0, ini);
     WriteInt(kSec, L"ReplayBufferEnabled", s.replayBufferEnabled ? 1 : 0, ini);

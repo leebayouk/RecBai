@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.14.7
+- **Dedicated Stream FPS Toggle, Settings Persistence Fix, 0.5s Strict VBV Cap & Accurate Live Telemetry (`src/app/settings.h/.cpp`, `src/app/win32_ui.cpp`, `src/encode/amf_encoder.cpp`, `src/app/recorder_engine.cpp`, `src/encode/cpu_encoder.cpp`):**
+  - Added a persisted `StreamFps` (`30` or `60`, default `60`) setting and inline `30 fps` / `60 fps` toggle buttons in `Settings -> Stream` next to `Stream Size`, keeping live streaming FPS completely independent from local recording FPS (`Settings -> Video -> FPS`). Updated `Apply Suggested` to apply `streamFps` without changing local recording FPS.
+  - Fixed `LoadAppSettings()` in `src/app/settings.cpp` to restore all saved stream and encoder fields (`OutputMode`, `StreamService`, `StreamBitrateKbps`, `StreamResolution`, `StreamFps`, `DynamicBitrate`, `StreamAudioDucking`, `ReplayBufferEnabled`, `ReplayDurationSec`, `StreamServerUrl`, `StreamKey`, `BrbImagePath`, `EncoderPreset`, `EncoderBackend`) on app startup.
+  - Tightened `AmfEncoder` CBR `VBV_BUFFER_SIZE` to `0.5s` (`targetBps / 2`) and `MAX_AU_SIZE` to `3x` average frame size so Polaris VCE cannot stockpile unused bits during static/Alt+Tab screens and dump 20-29 Mbps bursts when motion resumes.
+  - Fixed `RecorderEngine` live telemetry in `Live + Rec` mode to measure smoothed bitrate from `streamWriter.BytesWritten()` (RTMPS socket) rather than local MP4 fragment flushes, while keeping the local file size counter accurate.
+  - Wrapped FFmpeg includes in `src/encode/cpu_encoder.cpp` with `#pragma warning(disable : 4244)` (matching `async_writer.cpp`) for a clean zero-warning MSVC Release build.
+
 ## v2.14.6
 - **Max-Bitrate 1080p60 Strict CBR & RTMPS Pacing Fix (`src/encode/amf_encoder.cpp`, `src/encode/cpu_encoder.cpp`, `src/mux/async_writer.cpp`):**
   - Enabled `AMF_VIDEO_ENCODER_ENFORCE_HRD = true`, tightened `AMF_VIDEO_ENCODER_VBV_BUFFER_SIZE` from `1.5x` to `1.0x`, added `AMF_VIDEO_ENCODER_INITIAL_VBV_BUFFER_FULLNESS = 64` and `AMF_VIDEO_ENCODER_MAX_AU_SIZE` (4x average frame size, also updated in `UpdateBitrate`), and disabled `FILLER_DATA_ENABLE` in `AmfEncoder` CBR so Polaris VCE no longer bursts to 14–27 Mbps on 9 Mbps streams.

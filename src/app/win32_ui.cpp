@@ -88,7 +88,7 @@ enum class HitId {
     // Settings -> Stream (Facebook Live / Custom RTMPS)
     StreamServiceDrop, StreamUrlPasteBtn, StreamUrlResetBtn, StreamTestBtn,
     StreamKeyRevealBtn, StreamKeyPasteBtn, StreamKeyClearBtn,
-    StreamOpenFbBtn, StreamBitrateDrop, StreamResDrop,
+    StreamOpenFbBtn, StreamBitrateDrop, StreamResDrop, StreamFps30, StreamFps60,
     StreamDynBitrateTog, StreamDuckingTog, StreamBrbBrowseBtn, StreamBrbClearBtn, StreamApplyRecBtn,
     StreamOutModeRec, StreamOutModeLive, StreamOutModeBoth,
     // Settings -> Video & Output
@@ -171,7 +171,7 @@ struct UiLayout {
     D2D1_RECT_F streamDestCardRc{}, streamQualCardRc{};
     D2D1_RECT_F streamServiceDropRc{}, streamUrlBoxRc{}, streamUrlPasteRc{}, streamUrlResetRc{}, streamTestRc{};
     D2D1_RECT_F streamKeyBoxRc{}, streamKeyRevealRc{}, streamKeyPasteRc{}, streamKeyClearRc{}, streamOpenFbRc{};
-    D2D1_RECT_F streamBitrateDropRc{}, streamResDropRc{}, streamDynBrTogRc{}, streamDuckTogRc{}, streamBrbBoxRc{}, streamBrbBrowseRc{}, streamBrbClearRc{}, streamOutModeRc[3]{}, streamSpecBoxRc{}, streamApplyRecRc{};
+    D2D1_RECT_F streamBitrateDropRc{}, streamResDropRc{}, streamFpsRc[2]{}, streamDynBrTogRc{}, streamDuckTogRc{}, streamBrbBoxRc{}, streamBrbBrowseRc{}, streamBrbClearRc{}, streamOutModeRc[3]{}, streamSpecBoxRc{}, streamApplyRecRc{};
     // Video sub-tab
     D2D1_RECT_F videoCardRc{}, codecRc[3]{}, sizeDropRc{}, formatMp4Rc{}, formatMkvRc{};
     D2D1_RECT_F fpsRc[8]{}, qualPresetDropRc{}, qualSliderRc{}, qualReadoutRc{};
@@ -2237,6 +2237,7 @@ void ToggleRecording(UiState& st) {
         if (st.settings.streamResolution == 1) { cfg.outWidth = 1920; cfg.outHeight = 1080; }
         else if (st.settings.streamResolution == 2) { cfg.outWidth = 1664; cfg.outHeight = 936; }
         else if (st.settings.streamResolution == 3) { cfg.outWidth = 1280; cfg.outHeight = 720; }
+        cfg.fps = (st.settings.streamFps <= 30) ? 30u : 60u;
         const std::string serverUtf8 = ui::WideToUtf8(st.settings.streamServerUrl);
         const std::string keyUtf8 = ui::WideToUtf8(st.settings.streamKey);
         cfg.streamUrl = BuildFullStreamUrl(serverUtf8, keyUtf8);
@@ -2751,7 +2752,9 @@ void ComputeLayout(UiState& st) {
             const float qL = L.streamQualCardRc.left + 16.0f;
             const float qR = L.streamQualCardRc.right - 16.0f;
             float qy = L.streamQualCardRc.top + 36.0f;
-            L.streamResDropRc = D2D1::RectF(qL + 72.0f, qy, qR, qy + 26.0f);
+            L.streamFpsRc[1] = D2D1::RectF(qR - 50.0f, qy, qR, qy + 26.0f);
+            L.streamFpsRc[0] = D2D1::RectF(L.streamFpsRc[1].left - 54.0f, qy, L.streamFpsRc[1].left - 4.0f, qy + 26.0f);
+            L.streamResDropRc = D2D1::RectF(qL + 72.0f, qy, L.streamFpsRc[0].left - 8.0f, qy + 26.0f);
             qy += 34.0f;
             L.streamBitrateDropRc = D2D1::RectF(qL + 72.0f, qy, qR, qy + 26.0f);
             qy += 36.0f;
@@ -2861,6 +2864,8 @@ bool GetRectForHit(const UiState& st, HitId id, D2D1_RECT_F& outRc, float& outRa
         case HitId::StreamOpenFbBtn: outRc = L.streamOpenFbRc; return true;
         case HitId::StreamBitrateDrop: outRc = L.streamBitrateDropRc; return true;
         case HitId::StreamResDrop: outRc = L.streamResDropRc; return true;
+        case HitId::StreamFps30: outRc = L.streamFpsRc[0]; outRad = 6.0f; return true;
+        case HitId::StreamFps60: outRc = L.streamFpsRc[1]; outRad = 6.0f; return true;
         case HitId::StreamDynBitrateTog: outRc = L.streamDynBrTogRc; outRad = 9.0f; return true;
         case HitId::StreamDuckingTog: outRc = L.streamDuckTogRc; outRad = 9.0f; return true;
         case HitId::StreamBrbBrowseBtn: outRc = L.streamBrbBrowseRc; return true;
@@ -3044,6 +3049,8 @@ HitId HitTest(const UiState& st, float x, float y, int& outClipRow, int& outClip
             if (PtInDipRect(x, y, L.streamKeyClearRc)) return HitId::StreamKeyClearBtn;
             if (PtInDipRect(x, y, L.streamOpenFbRc)) return HitId::StreamOpenFbBtn;
             if (PtInDipRect(x, y, L.streamResDropRc)) return HitId::StreamResDrop;
+            if (PtInDipRect(x, y, L.streamFpsRc[0])) return HitId::StreamFps30;
+            if (PtInDipRect(x, y, L.streamFpsRc[1])) return HitId::StreamFps60;
             if (PtInDipRect(x, y, L.streamBitrateDropRc)) return HitId::StreamBitrateDrop;
             if (PtInDipRect(x, y, L.streamDynBrTogRc)) return HitId::StreamDynBitrateTog;
             if (PtInDipRect(x, y, L.streamDuckTogRc)) return HitId::StreamDuckingTog;
@@ -3175,7 +3182,7 @@ std::vector<HitId> GetFocusableOrder(const UiState& st) {
         } else if (st.settingsSubTab == 2) {
             for (HitId id : {HitId::StreamServiceDrop, HitId::StreamUrlPasteBtn, HitId::StreamUrlResetBtn,
                              HitId::StreamKeyPasteBtn, HitId::StreamKeyRevealBtn, HitId::StreamKeyClearBtn,
-                             HitId::StreamTestBtn, HitId::StreamOpenFbBtn, HitId::StreamResDrop, HitId::StreamBitrateDrop,
+                             HitId::StreamTestBtn, HitId::StreamOpenFbBtn, HitId::StreamResDrop, HitId::StreamFps30, HitId::StreamFps60, HitId::StreamBitrateDrop,
                              HitId::StreamDynBitrateTog, HitId::StreamDuckingTog, HitId::StreamBrbBrowseBtn, HitId::StreamBrbClearBtn, HitId::StreamApplyRecBtn,
                              HitId::StreamOutModeRec, HitId::StreamOutModeLive, HitId::StreamOutModeBoth}) {
                 candidates.push_back(id);
@@ -4071,6 +4078,17 @@ void PaintMainWindowD2d(UiState& st) {
 
             R.DrawLabel(L"Stream Size", D2D1::RectF(qL, L.streamResDropRc.top, qL + 68.0f, L.streamResDropRc.bottom), TextStyle::Small, theme::kTextSec);
             R.DrawDropdownField(L.streamResDropRc, StreamResolutionLabel(st.settings.streamResolution), isHov(HitId::StreamResDrop), st.openDropdownId == HitId::StreamResDrop, rec);
+            const wchar_t* sfLbls[2] = {L"30 fps", L"60 fps"};
+            const HitId sfIds[2] = {HitId::StreamFps30, HitId::StreamFps60};
+            const int curSfIdx = (st.settings.streamFps <= 30) ? 0 : 1;
+            for (int i = 0; i < 2; ++i) {
+                const bool sel = (curSfIdx == i);
+                R.DrawButton(pressRc(L.streamFpsRc[i], sfIds[i]), 6.0f, sfLbls[i],
+                             sel ? theme::Rgba(24, 144, 255, 0.28f) : btnFill(sfIds[i], theme::kWell, theme::kSurface),
+                             sel ? theme::kAccentBlue : theme::LerpColor(theme::kCardBorder, theme::kSurfaceHover, hovT(sfIds[i])),
+                             sel ? theme::kText : theme::LerpColor(theme::kTextSec, theme::kText, hovT(sfIds[i])),
+                             sel ? TextStyle::SmallBold : TextStyle::Caption, rec);
+            }
 
             R.DrawLabel(L"Bitrate", D2D1::RectF(qL, L.streamBitrateDropRc.top, qL + 68.0f, L.streamBitrateDropRc.bottom), TextStyle::Small, theme::kTextSec);
             R.DrawDropdownField(L.streamBitrateDropRc, StreamBitrateLabel(st.settings.streamBitrateKbps), isHov(HitId::StreamBitrateDrop), st.openDropdownId == HitId::StreamBitrateDrop, rec);
@@ -4749,6 +4767,17 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
         case HitId::OutModeRecord:
         case HitId::OutModeLive:
         case HitId::OutModeLiveRec:
+        case HitId::StreamFps30:
+        case HitId::StreamFps60: {
+            if (rec) return;
+            st.settings.streamFps = (id == HitId::StreamFps30) ? 30 : 60;
+            SaveAppSettings(st.settings);
+            SetUiStatus(st, st.settings.streamFps == 30
+                                ? L"Live stream FPS set to 30 fps (local recording FPS unchanged)."
+                                : L"Live stream FPS set to 60 fps (local recording FPS unchanged).");
+            RequestRepaint(st);
+            return;
+        }
         case HitId::StreamOutModeRec:
         case HitId::StreamOutModeLive:
         case HitId::StreamOutModeBoth: {
@@ -4812,7 +4841,7 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             if (rec || !st.hasStreamRec) return;
             st.settings.streamBitrateKbps = st.recStreamBitrateKbps;
             st.settings.streamResolution = st.recStreamResolution;
-            st.settings.fpsIndex = st.recStreamFpsIndex;
+            st.settings.streamFps = (FpsIndexToValue(st.recStreamFpsIndex) <= 30u) ? 30 : 60;
             SaveAppSettings(st.settings);
             ComputeLayout(st);
             wchar_t abuf[128]{};

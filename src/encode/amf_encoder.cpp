@@ -266,12 +266,14 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
             comp->SetProperty(AMF_VIDEO_ENCODER_PEAK_BITRATE, targetBps);
             // Strict HRD + 1.0s VBV (OBS-style) prevents AMD Polaris VCE from bursting 14-27 Mbps
             // on 9 Mbps 1080p60 streams, eliminating RTMPS TCP bufferbloat and viewer stuttering.
-            comp->SetProperty(AMF_VIDEO_ENCODER_VBV_BUFFER_SIZE, targetBps);
+            // Tight 0.5s VBV + 3x Max AU cap prevents Polaris VCE from stockpiling unused bits
+            // during static/Alt+Tab screens and dumping 20-29 Mbps bursts when motion resumes.
+            comp->SetProperty(AMF_VIDEO_ENCODER_VBV_BUFFER_SIZE, std::max<amf_int64>(500000, targetBps / 2));
 #ifdef AMF_VIDEO_ENCODER_INITIAL_VBV_BUFFER_FULLNESS
             comp->SetProperty(AMF_VIDEO_ENCODER_INITIAL_VBV_BUFFER_FULLNESS, static_cast<amf_int64>(64));
 #endif
 #ifdef AMF_VIDEO_ENCODER_MAX_AU_SIZE
-            const amf_int64 maxAuBits = std::max<amf_int64>(200000, (targetBps / std::max<amf_int64>(1, fpsNum)) * 4);
+            const amf_int64 maxAuBits = std::max<amf_int64>(160000, (targetBps / std::max<amf_int64>(1, fpsNum)) * 3);
             comp->SetProperty(AMF_VIDEO_ENCODER_MAX_AU_SIZE, maxAuBits);
 #endif
             comp->SetProperty(AMF_VIDEO_ENCODER_FILLER_DATA_ENABLE, false);
@@ -587,7 +589,7 @@ bool AmfEncoder::UpdateBitrate(uint32_t bitrateKbps) {
         const AMF_RESULT r1 = comp->SetProperty(AMF_VIDEO_ENCODER_TARGET_BITRATE, targetBps);
         comp->SetProperty(AMF_VIDEO_ENCODER_PEAK_BITRATE, targetBps);
 #ifdef AMF_VIDEO_ENCODER_MAX_AU_SIZE
-        const amf_int64 maxAuBits = std::max<amf_int64>(200000, (targetBps / std::max<amf_int64>(1, config_.fpsNum)) * 4);
+        const amf_int64 maxAuBits = std::max<amf_int64>(160000, (targetBps / std::max<amf_int64>(1, config_.fpsNum)) * 3);
         comp->SetProperty(AMF_VIDEO_ENCODER_MAX_AU_SIZE, maxAuBits);
 #endif
         if (r1 == AMF_OK) {
