@@ -113,7 +113,7 @@ bool CpuSoftwareEncoder::Initialize(ID3D11Device* device, const EncodeConfig& co
     if (config_.rateControl == RateControlMode::CBR) {
         avCtx_->bit_rate = targetBps;
         avCtx_->rc_max_rate = targetBps;
-        avCtx_->rc_buffer_size = static_cast<int>((targetBps * 3) / 2);
+        avCtx_->rc_buffer_size = static_cast<int>(targetBps);
     } else {
         avCtx_->bit_rate = targetBps;
         avCtx_->rc_max_rate = (targetBps * 3) / 2;
@@ -345,7 +345,7 @@ bool CpuSoftwareEncoder::UpdateBitrate(uint32_t bitrateKbps) {
     const int64_t targetBps = static_cast<int64_t>(std::clamp(bitrateKbps, 1000u, 50000u)) * 1000LL;
     avCtx_->bit_rate = targetBps;
     avCtx_->rc_max_rate = targetBps;
-    avCtx_->rc_buffer_size = static_cast<int>((targetBps * 3) / 2);
+    avCtx_->rc_buffer_size = static_cast<int>(targetBps);
     config_.bitrateKbps = bitrateKbps;
     return true;
 #else

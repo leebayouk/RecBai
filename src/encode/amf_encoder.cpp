@@ -264,10 +264,18 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
                               AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CBR);
             comp->SetProperty(AMF_VIDEO_ENCODER_TARGET_BITRATE, targetBps);
             comp->SetProperty(AMF_VIDEO_ENCODER_PEAK_BITRATE, targetBps);
-            // 1.5s VBV buffer + HRD off prevents severe QP blur spikes on 2s IDR keyframes and fast pans.
-            comp->SetProperty(AMF_VIDEO_ENCODER_VBV_BUFFER_SIZE, (targetBps * 3) / 2);
-            comp->SetProperty(AMF_VIDEO_ENCODER_FILLER_DATA_ENABLE, true);
-            comp->SetProperty(AMF_VIDEO_ENCODER_ENFORCE_HRD, false);
+            // Strict HRD + 1.0s VBV (OBS-style) prevents AMD Polaris VCE from bursting 14-27 Mbps
+            // on 9 Mbps 1080p60 streams, eliminating RTMPS TCP bufferbloat and viewer stuttering.
+            comp->SetProperty(AMF_VIDEO_ENCODER_VBV_BUFFER_SIZE, targetBps);
+#ifdef AMF_VIDEO_ENCODER_INITIAL_VBV_BUFFER_FULLNESS
+            comp->SetProperty(AMF_VIDEO_ENCODER_INITIAL_VBV_BUFFER_FULLNESS, static_cast<amf_int64>(64));
+#endif
+#ifdef AMF_VIDEO_ENCODER_MAX_AU_SIZE
+            const amf_int64 maxAuBits = std::max<amf_int64>(200000, (targetBps / std::max<amf_int64>(1, fpsNum)) * 4);
+            comp->SetProperty(AMF_VIDEO_ENCODER_MAX_AU_SIZE, maxAuBits);
+#endif
+            comp->SetProperty(AMF_VIDEO_ENCODER_FILLER_DATA_ENABLE, false);
+            comp->SetProperty(AMF_VIDEO_ENCODER_ENFORCE_HRD, true);
             comp->SetProperty(AMF_VIDEO_ENCODER_HEADER_INSERTION_SPACING, gop);
 #ifdef AMF_VIDEO_ENCODER_RATE_CONTROL_SKIP_FRAME_ENABLE
             comp->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_SKIP_FRAME_ENABLE, false);
@@ -578,6 +586,10 @@ bool AmfEncoder::UpdateBitrate(uint32_t bitrateKbps) {
         // stalls Polaris VCE 3.4 rate-control for 15-30 ms.
         const AMF_RESULT r1 = comp->SetProperty(AMF_VIDEO_ENCODER_TARGET_BITRATE, targetBps);
         comp->SetProperty(AMF_VIDEO_ENCODER_PEAK_BITRATE, targetBps);
+#ifdef AMF_VIDEO_ENCODER_MAX_AU_SIZE
+        const amf_int64 maxAuBits = std::max<amf_int64>(200000, (targetBps / std::max<amf_int64>(1, config_.fpsNum)) * 4);
+        comp->SetProperty(AMF_VIDEO_ENCODER_MAX_AU_SIZE, maxAuBits);
+#endif
         if (r1 == AMF_OK) {
             config_.bitrateKbps = bitrateKbps;
             return true;

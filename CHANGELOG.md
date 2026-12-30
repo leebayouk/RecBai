@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.14.6
+- **Max-Bitrate 1080p60 Strict CBR & RTMPS Pacing Fix (`src/encode/amf_encoder.cpp`, `src/encode/cpu_encoder.cpp`, `src/mux/async_writer.cpp`):**
+  - Enabled `AMF_VIDEO_ENCODER_ENFORCE_HRD = true`, tightened `AMF_VIDEO_ENCODER_VBV_BUFFER_SIZE` from `1.5x` to `1.0x`, added `AMF_VIDEO_ENCODER_INITIAL_VBV_BUFFER_FULLNESS = 64` and `AMF_VIDEO_ENCODER_MAX_AU_SIZE` (4x average frame size, also updated in `UpdateBitrate`), and disabled `FILLER_DATA_ENABLE` in `AmfEncoder` CBR so Polaris VCE no longer bursts to 14–27 Mbps on 9 Mbps streams.
+  - Tightened `CpuSoftwareEncoder` live CBR `rc_buffer_size` to `1.0x` target bitrate.
+  - Added `send_buffer_size=524288` (512 KB) to live RTMPS sockets, tightened `max_interleave_delta` from `1,000,000 us` to `100,000 us` (100 ms), and raised `AsyncWriter`'s video dequeue budget (`4` live / `8` local) to eliminate keyframe TCP stalls and 1-second muxing bursts at max bitrate.
+
 ## v2.14.5
 - **Auto-Encoder GPU Priority & CPU x264 Freeze Fix (`src/encode/hardware_advisor.h`, `src/encode/cpu_encoder.cpp`, `src/app/recorder_engine.cpp`, `tests/recbai_tests.cpp`):**
   - Updated `HardwareAdvisor` so `Auto` always prefers dedicated AMD AMF GPU hardware (~0.25 ms/frame, 0% CPU load) instead of silently switching Polaris GPUs to CPU x264 at `<= 7,000 Kbps` (which caused 10-thread CPU contention during gameplay).

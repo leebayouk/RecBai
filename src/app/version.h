@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.14.5"
+#define RECBAI_VERSION "2.14.6"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.14.5 (Latest)\n"
+    L"v2.14.6 (Latest)\n"
+    L"\u2022 Max-Bitrate 1080p60 Strict CBR & RTMPS Burst Fix: enabled strict HRD enforcement (ENFORCE_HRD=true), tight 1.0s VBV buffer, 4x Max AU frame-size cap, and disabled filler-data waste in AmfEncoder CBR (stopping Polaris VCE from bursting 14-27 Mbps on 9 Mbps streams and flooding Facebook Live's ingest cap); tightened CpuSoftwareEncoder live VBV to 1.0s; expanded AsyncWriter's live TCP send_buffer_size to 512 KB so 1080p60 9 Mbps IDR keyframes never stall on the default 64 KB Windows TCP buffer; reduced live FLV max_interleave_delta from 1.0s to 100 ms; and increased AsyncWriter video dequeue budget to drain bursts cleanly.\n\n"
+    L"v2.14.5\n"
     L"\u2022 Auto-Encoder GPU Priority & CPU x264 Thread-Cap Fix: updated HardwareAdvisor Auto mode to always prefer dedicated GPU hardware encoding (AMD AMF ~0.25 ms/frame, 0% CPU load) instead of silently switching Polaris GPUs to CPU x264 at <=7,000 Kbps; capped manual CPU x264 worker threads to half of logical CPU cores (max 6) and lowered CPU-encode thread priority from HIGHEST to ABOVE_NORMAL so CPU encoding never freezes games; and removed pinned rc_min_rate in CpuSoftwareEncoder so dynamic ABR step-downs apply cleanly.\n\n"
     L"v2.14.4\n"
     L"\u2022 720p/936p Gameplay Freeze Fix (Zero 3D Shader Contention): bypassed the heavy 16-tap 3D pixel-shader downscaler in ColorConverter so ID3D11VideoProcessor handles 1080p->720p/936p scaling and BGRA->NV12 conversion in a single fixed-function pass with 0% 3D shader engine contention; extended AmfEncoder's 60fps live low-latency guard (VBAQ off + SPEED preset on Auto) from 1080p-only to all 60fps live resolutions including 720p60 and 936p60 so Polaris compute passes never freeze gameplay; and lowered D3D11 GPU thread priority from +5 to +1 so RecBai never preempts the foreground game's 3D rendering.\n\n"

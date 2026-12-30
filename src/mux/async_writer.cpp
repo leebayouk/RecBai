@@ -364,7 +364,9 @@ bool AsyncWriter::Start(const WriterConfig& config) {
         AudioTrackState gameTrack{};
         AudioTrackState micTrack{};
         if (streamMode) {
-            fmtCtx->max_interleave_delta = 1'000'000;
+            // Keep FLV audio/video tightly interleaved (100 ms max delta) so 9 Mbps packets
+            // flow smoothly every frame instead of batching into stuttery 1-second bursts.
+            fmtCtx->max_interleave_delta = 100'000;
             fmtCtx->flags |= AVFMT_FLAG_FLUSH_PACKETS;
         }
         bool silentStreamAudio = false;
@@ -403,6 +405,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
                 av_dict_set(&ioOpts, "rw_timeout", "6000000", 0);
                 av_dict_set(&ioOpts, "rtmp_live", "live", 0);
                 av_dict_set(&ioOpts, "tcp_nodelay", "1", 0);
+                av_dict_set(&ioOpts, "send_buffer_size", "524288", 0);
             } else {
                 av_dict_set(&ioOpts, "blocksize", "1048576", 0);
             }
@@ -549,7 +552,7 @@ bool AsyncWriter::Start(const WriterConfig& config) {
                (running_.load(std::memory_order_acquire) || !videoQueue_.Empty() ||
                 (headerWritten && (!audioQueue_.Empty() || !gameAudioQueue_.Empty() || !micAudioQueue_.Empty())))) {
             bool didWork = false;
-            int videoBudget = headerWritten ? 2 : 64;
+            int videoBudget = headerWritten ? (streamMode ? 4 : 8) : 64;
             EncodedPacket pkt{};
             while (videoBudget-- > 0 && videoQueue_.TryPop(pkt)) {
                 if (streamMode && headerWritten) {
