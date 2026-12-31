@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.15.1"
+#define RECBAI_VERSION "2.15.2"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.15.1 (Latest)\n"
+    L"v2.15.2 (Latest)\n"
+    L"\u2022 Quick Trim & Trim Studio Audit Fixes: checked av_interleaved_write_frame() and av_write_trailer() errors in LosslessTrimVideo() (and cleaned up orphan outputs) so disk-full or I/O failures can never overwrite an original recording; preserved trailing B-frames and audio at the trim end using a 0.25s DTS reorder grace window; retained the last valid decoded frame in VideoFramePreviewer::SeekAndDecode() so scrubbing to the very end of a clip renders cleanly; moved Trim Studio audio waveform extraction onto its own background thread so pressing Play immediately never freezes video playback; and added a timestamp fallback + non-overwrite MoveFileExW guard for Save Copy.\n\n"
+    L"v2.15.1\n"
     L"\u2022 Home Output Mode Switcher Fix: fixed a switch-case fallthrough in HandleClick() where clicking Record, Go Live, or Live+Rec on the Home tab fell into the StreamFps30/StreamFps60 handler instead of switching Output Mode.\n\n"
     L"v2.15.0\n"
     L"\u2022 Full-Codebase Audit & Polish Release: fixed Save Replay hotkey persistence in LoadAppSettings() so all 57 AppSettings fields load and save cleanly; fixed pause/resume and BRB bitrate telemetry in RecorderEngine to track the live RTMPS socket consistently; added audio tail padding/drain in AsyncWriter::AudioTrackState::Flush() so short clips never clip the final ~21 ms of audio; removed ~250 lines of dead 3D downscale shader code from ColorConverter; extracted shared AmfEncoder::Cleanup() for leak-free re-init/error paths and added strict 0.5s VBV/HRD CBR parity to Stage 2 fallback; and updated the Home dashboard live pills to display active Stream FPS (30/60).\n\n"

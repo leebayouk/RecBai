@@ -825,6 +825,52 @@ int main() {
         survivor.reset();
     }
 
+    // 23. Quick Trim B-Frame Boundary & Save Copy Unique Stem Tests
+    {
+        bool breakLoop = false;
+        // Packet before baseSec -> drop without breaking
+        RECBAI_CHECK(!fr::ShouldKeepTrimPacket(1.90, 1.90, 2.00, 10.00, true, true, breakLoop));
+        RECBAI_CHECK(!breakLoop);
+
+        // Normal packet inside [baseSec, endSec] -> keep
+        RECBAI_CHECK(fr::ShouldKeepTrimPacket(9.95, 9.90, 2.00, 10.00, true, true, breakLoop));
+        RECBAI_CHECK(!breakLoop);
+
+        // Future P-frame in B-frame reorder window (PTS=10.08 > endSec+0.02, DTS=9.98 <= endSec+0.25) -> skip but DO NOT break
+        RECBAI_CHECK(!fr::ShouldKeepTrimPacket(10.08, 9.98, 2.00, 10.00, true, true, breakLoop));
+        RECBAI_CHECK(!breakLoop);
+
+        // Trailing B-frame arriving right after that P-frame (PTS=9.99 <= endSec) -> must be kept
+        RECBAI_CHECK(fr::ShouldKeepTrimPacket(9.99, 10.01, 2.00, 10.00, true, true, breakLoop));
+        RECBAI_CHECK(!breakLoop);
+
+        // Audio packet past endSec -> skip without breaking video loop
+        RECBAI_CHECK(!fr::ShouldKeepTrimPacket(10.40, 10.40, 2.00, 10.00, false, true, breakLoop));
+        RECBAI_CHECK(!breakLoop);
+
+        // Video packet once DTS passes endSec + 0.25 -> break cleanly
+        RECBAI_CHECK(!fr::ShouldKeepTrimPacket(10.30, 10.26, 2.00, 10.00, true, true, breakLoop));
+        RECBAI_CHECK(breakLoop);
+
+        // PickUniqueCopyStem: free base name -> returns base directly
+        const std::wstring s1 = fr::PickUniqueCopyStem(L"C:\\Clips", L"Match", L".mp4", 99999ULL,
+                                                       [](const std::wstring&) { return false; });
+        RECBAI_CHECK(s1 == L"Match");
+
+        // PickUniqueCopyStem: base + _trim exist -> returns _trim2
+        const std::wstring s2 = fr::PickUniqueCopyStem(L"C:\\Clips", L"Match", L".mp4", 99999ULL,
+                                                       [](const std::wstring& p) {
+                                                           return p == L"C:\\Clips\\Match.mp4" ||
+                                                                  p == L"C:\\Clips\\Match_trim.mp4";
+                                                       });
+        RECBAI_CHECK(s2 == L"Match_trim2");
+
+        // PickUniqueCopyStem: all _trim.._trim99 taken -> falls back to timestamp suffix, never overwrites base
+        const std::wstring s3 = fr::PickUniqueCopyStem(L"C:\\Clips", L"Match", L".mp4", 123456789ULL,
+                                                       [](const std::wstring&) { return true; });
+        RECBAI_CHECK(s3 == L"Match_trim_123456789");
+    }
+
     std::cout << "ALL_RECBAI_TESTS_PASSED\n";
     return 0;
 }

@@ -631,6 +631,7 @@ bool LosslessTrimVideo(const std::string& inputPath,
     if (!pkt) {
         outError = "Out of memory allocating packet.";
         cleanup();
+        RemoveUtf8File(outputPath);
         return false;
     }
 
@@ -648,6 +649,7 @@ bool LosslessTrimVideo(const std::string& inputPath,
     };
     if (gotVideoStart) refreshBaseCache();
     uint64_t writtenPackets = 0;
+    bool writeFailed = false;
 
     while (av_read_frame(inCtx, pkt) >= 0) {
         const int inIdx = pkt->stream_index;
@@ -658,9 +660,11 @@ bool LosslessTrimVideo(const std::string& inputPath,
         const int mappedOut = streamMap[inIdx];
         const AVStream* inSt = inCtx->streams[inIdx];
         AVStream* outSt = outCtx->streams[mappedOut];
+        const double tb = av_q2d(inSt->time_base);
 
         const int64_t rawTs = (pkt->pts != AV_NOPTS_VALUE) ? pkt->pts : pkt->dts;
-        const double pktSec = (rawTs != AV_NOPTS_VALUE) ? (static_cast<double>(rawTs) * av_q2d(inSt->time_base)) : 0.0;
+        const double pktSec = (rawTs != AV_NOPTS_VALUE) ? (static_cast<double>(rawTs) * tb) : 0.0;
+        const double dtsSec = (pkt->dts != AV_NOPTS_VALUE) ? (static_cast<double>(pkt->dts) * tb) : pktSec;
 
         if (!gotVideoStart) {
             if (inIdx != videoStreamIdx) {
@@ -674,18 +678,14 @@ bool LosslessTrimVideo(const std::string& inputPath,
             gotVideoStart = true;
             baseSec = pktSec;
             refreshBaseCache();
-        } else if (pktSec < baseSec - 0.005) {
-            av_packet_unref(pkt);
-            continue;
-        }
-
-        if (pktSec > endSec + 0.02) {
-            if (inIdx == videoStreamIdx || videoStreamIdx < 0) {
+        } else {
+            bool breakLoop = false;
+            if (!ShouldKeepTrimPacket(pktSec, dtsSec, baseSec, endSec,
+                                      inIdx == videoStreamIdx, videoStreamIdx >= 0, breakLoop)) {
                 av_packet_unref(pkt);
-                break;
+                if (breakLoop) break;
+                continue;
             }
-            av_packet_unref(pkt);
-            continue;
         }
 
         const int64_t baseInTb = baseInTbCache[static_cast<size_t>(inIdx)];
@@ -710,14 +710,29 @@ bool LosslessTrimVideo(const std::string& inputPath,
 
         pkt->stream_index = mappedOut;
         pkt->pos = -1;
-        if (av_interleaved_write_frame(outCtx, pkt) >= 0) {
-            ++writtenPackets;
-        }
+        const int writeRet = av_interleaved_write_frame(outCtx, pkt);
         av_packet_unref(pkt);
+        if (writeRet < 0) {
+            outError = "Failed to write trimmed media (" + FfmpegErr(writeRet) + ").";
+            writeFailed = true;
+            break;
+        }
+        ++writtenPackets;
     }
 
-    av_write_trailer(outCtx);
+    if (!writeFailed && writtenPackets > 0) {
+        const int trRet = av_write_trailer(outCtx);
+        if (trRet < 0) {
+            outError = "Failed to finalize trimmed video (" + FfmpegErr(trRet) + ").";
+            writeFailed = true;
+        }
+    }
     cleanup();
+
+    if (writeFailed) {
+        RemoveUtf8File(outputPath);
+        return false;
+    }
 
     if (writtenPackets == 0) {
         RemoveUtf8File(outputPath);
@@ -726,12 +741,17 @@ bool LosslessTrimVideo(const std::string& inputPath,
     }
 
     outBytes = GetUtf8FileSize(outputPath);
+    if (outBytes == 0) {
+        RemoveUtf8File(outputPath);
+        outError = "Trimmed output file is empty.";
+        return false;
+    }
 
     LogLine("INFO", "QuickTrim: Trimmed [%.2fs..%.2fs] -> %s (%llu bytes, %llu pkts).",
             startSec, endSec, outputPath.c_str(),
             static_cast<unsigned long long>(outBytes),
             static_cast<unsigned long long>(writtenPackets));
-    return outBytes > 0;
+    return true;
 #else
     (void)inputPath;
     (void)outputPath;
@@ -873,6 +893,10 @@ bool VideoFramePreviewer::SeekAndDecode(double targetSec,
     bool gotAnyFrame = false;
     int decodedCount = 0;
     constexpr int kMaxDecodeSteps = 1000;
+    AVFrame* lastGood = av_frame_alloc();
+    auto freeLastGood = [&]() {
+        if (lastGood) av_frame_free(&lastGood);
+    };
 
     while (av_read_frame(fc, p) >= 0) {
         if (p->stream_index != videoStreamIdx_) {
@@ -892,7 +916,13 @@ bool VideoFramePreviewer::SeekAndDecode(double targetSec,
             const double frameSec = (ts != AV_NOPTS_VALUE) ? (static_cast<double>(ts) * av_q2d(st->time_base)) : targetSec;
             outFrameSec = frameSec;
             if (frameSec >= targetSec - 0.02 || decodedCount >= kMaxDecodeSteps) {
-                return ConvertPreviewFrame(f, useGpuScaler_, gpuScaler_, maxW, maxH, outBgra, outW, outH);
+                const bool ok = ConvertPreviewFrame(f, useGpuScaler_, gpuScaler_, maxW, maxH, outBgra, outW, outH);
+                freeLastGood();
+                return ok;
+            }
+            if (lastGood) {
+                av_frame_unref(lastGood);
+                av_frame_move_ref(lastGood, f);
             }
         }
     }
@@ -902,11 +932,17 @@ bool VideoFramePreviewer::SeekAndDecode(double targetSec,
         gotAnyFrame = true;
         const int64_t ts = (f->best_effort_timestamp != AV_NOPTS_VALUE) ? f->best_effort_timestamp : f->pts;
         if (ts != AV_NOPTS_VALUE) outFrameSec = static_cast<double>(ts) * av_q2d(st->time_base);
+        if (lastGood) {
+            av_frame_unref(lastGood);
+            av_frame_move_ref(lastGood, f);
+        }
     }
-    if (gotAnyFrame) {
-        return ConvertPreviewFrame(f, useGpuScaler_, gpuScaler_, maxW, maxH, outBgra, outW, outH);
+    bool ok = false;
+    if (gotAnyFrame && lastGood && lastGood->data[0]) {
+        ok = ConvertPreviewFrame(lastGood, useGpuScaler_, gpuScaler_, maxW, maxH, outBgra, outW, outH);
     }
-    return false;
+    freeLastGood();
+    return ok;
 #else
     (void)targetSec; (void)maxW; (void)maxH; (void)outBgra; (void)outW; (void)outH;
     return false;

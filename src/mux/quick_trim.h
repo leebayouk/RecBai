@@ -3,6 +3,7 @@
 #include <atomic>
 #include <mutex>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -113,5 +114,51 @@ bool ExtractAudioWaveformPeaks(const std::string& inputPath,
                                int numBins,
                                std::vector<float>& outPeaks,
                                const std::atomic<bool>* cancelFlag = nullptr);
+
+// Evaluates whether a demuxed packet should be kept during lossless stream-copy trim.
+// Uses DTS for the loop-exit check with a 0.25s reorder grace window so trailing B-frames
+// (whose PTS is still inside [baseSec, endSec]) and interleaved audio are never prematurely cut off.
+inline bool ShouldKeepTrimPacket(double pktSec,
+                                 double dtsSec,
+                                 double baseSec,
+                                 double endSec,
+                                 bool isVideo,
+                                 bool hasVideo,
+                                 bool& outBreakLoop) noexcept {
+    outBreakLoop = false;
+    if (pktSec < baseSec - 0.005) {
+        return false;
+    }
+    if (pktSec > endSec + 0.02) {
+        if ((!hasVideo || isVideo) && dtsSec > endSec + 0.25) {
+            outBreakLoop = true;
+        }
+        return false;
+    }
+    return true;
+}
+
+// Picks a non-colliding filename stem for Save Copy: tries `baseStem`, then `_trim`..`_trim99`,
+// and finally `_trim_<fallbackSuffix>` so Save Copy never overwrites an existing recording.
+inline std::wstring PickUniqueCopyStem(const std::wstring& dir,
+                                       const std::wstring& baseStem,
+                                       const std::wstring& ext,
+                                       uint64_t fallbackSuffix,
+                                       const std::function<bool(const std::wstring&)>& pathExists) {
+    auto joinPath = [&](const std::wstring& stem) -> std::wstring {
+        return dir.empty() ? (stem + ext) : (dir + L"\\" + stem + ext);
+    };
+    if (!pathExists(joinPath(baseStem))) {
+        return baseStem;
+    }
+    for (int n = 1; n <= 99; ++n) {
+        const std::wstring tryStem = (n == 1) ? (baseStem + L"_trim")
+                                              : (baseStem + L"_trim" + std::to_wstring(n));
+        if (!pathExists(joinPath(tryStem))) {
+            return tryStem;
+        }
+    }
+    return baseStem + L"_trim_" + std::to_wstring(fallbackSuffix);
+}
 
 }  // namespace fr

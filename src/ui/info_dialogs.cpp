@@ -17,11 +17,11 @@ constexpr UINT_PTR kScrollTimerId = 1;
 constexpr float kScrollFadeH = 18.0f;
 
 constexpr const wchar_t* kAboutFeatureText =
-    L"\u2022 Two-Column Studio Dashboard: Minimal dark charcoal Direct2D 1.1 / D3D11 UI with 1-frame DXGI VSync latency, inline Mic/Game volume sliders, live peak meters, and Winter Snow theme.\n"
-    L"\u2022 Zero-Copy GPU Capture & Live Preview: DXGI Desktop Duplication & WGC with Active Game GPU window cropping, anti-cheat safe injection-free capture, and 15 FPS confidence preview.\n"
-    L"\u2022 Direct Hardware Encoding: Async NVIDIA NVENC (Direct + Optimus), AMD AMF, and Intel QSV/MFT for HEVC, H.264, and AV1 up to 165 FPS with crash-safe fragmented MP4 & MKV.\n"
-    L"\u2022 Facebook Live & Custom RTMPS Streaming: Strict CBR 2s-GOP H.264 + AAC 128k over encrypted RTMPS with Auto-Reconnect, Dynamic Bitrate (Auto-ABR), 936p mode, Custom BRB image, and zero-copy Live+Rec.\n"
-    L"\u2022 Instant Replay, Audio DSP & Trim Studio: Zero-copy RAM Replay Buffer (F9), 10 ms WASAPI loopback, Clean Mic DSP + mic ducking, Clips Library, and lossless FFmpeg Trim Studio.";
+    L"\u2022 Two-Column Direct2D Studio: Minimal dark charcoal Direct2D 1.1 / D3D11 UI with DXGI VSync pacing, inline Mic/Game volume sliders, live LED peak meters, and optional Winter Snow theme.\n"
+    L"\u2022 Zero-Copy GPU Capture & Scaling: Injection-free DXGI Desktop Duplication & WGC with Active Game cropping, single-pass VideoProcessor scaling, and 15 FPS idle confidence preview.\n"
+    L"\u2022 Direct Hardware & x264 Encoding: Async NVIDIA NVENC (Direct + Optimus), AMD AMF, Intel QSV/MFT, and optional CPU x264 up to 165 FPS with crash-safe fragmented MP4 & MKV.\n"
+    L"\u2022 Facebook Live & Custom RTMPS: Dedicated 30/60 Stream FPS, strict 0.5s VBV HRD CBR H.264 + AAC 128k, Auto-ABR, built-in Server Test, Custom BRB image, and zero-copy Live+Rec.\n"
+    L"\u2022 Instant Replay, Audio DSP & Trim Studio: Zero-copy RAM Replay Buffer (F9), 10 ms WASAPI loopback, Clean Mic DSP + stream ducking, Clips Library, and lossless FFmpeg Trim Studio.";
 
 inline bool PtInRc(float x, float y, const D2D1_RECT_F& r) noexcept {
     return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
