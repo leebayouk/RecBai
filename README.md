@@ -2,9 +2,9 @@
 
 # RecBai
 
-**Ultra-lightweight native Windows 10/11 screen & game recorder built in C++20, Pure Win32, Direct2D 1.1, and Direct3D 11.**
+**Lightweight native Windows 10/11 screen recorder, game capture, and live streaming studio built in C++20, Win32, Direct2D 1.1, and Direct3D 11.**
 
-Zero-copy GPU capture, tiny razor-sharp recordings, 0% idle CPU overhead, and a modern Fluent Dark Mica studio — with zero Electron or WebView bloat.
+Zero-copy GPU capture, strict CBR RTMPS live streaming, instant replay buffer, and a compact dark Direct2D studio with zero Electron or WebView overhead.
 
 [![Latest Release](https://img.shields.io/github/v/release/leebayouk/RecBai?style=for-the-badge&color=3b82f6)](https://github.com/leebayouk/RecBai/releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0f172a?style=for-the-badge&logo=windows&logoColor=60a5fa)](https://github.com/leebayouk/RecBai/releases/latest)
@@ -13,7 +13,15 @@ Zero-copy GPU capture, tiny razor-sharp recordings, 0% idle CPU overhead, and a 
 
 <br />
 
-<img src="assets/screenshot.png" alt="RecBai v2.4 Minimal Direct2D Studio" width="840" />
+<table>
+  <tr>
+    <td align="center" style="padding: 10px;">
+      <img src="docs/preview.png" alt="RecBai v2.15.2 Direct2D Studio Preview" width="880" />
+    </td>
+  </tr>
+</table>
+
+<sub>Two-column Direct2D 1.1 studio with 60 FPS VSync UI, Live + Rec mode switching, inline WASAPI mixer, and Clips library.</sub>
 
 </div>
 
@@ -21,39 +29,41 @@ Zero-copy GPU capture, tiny razor-sharp recordings, 0% idle CPU overhead, and a 
 
 ## Why RecBai?
 
-- **Pure Native Performance:** Written from scratch in C++20 + Direct2D 1.1 / DirectWrite / D3D11 with DXGI flip-model presentation, Per-Monitor DPI v2 scaling, and native Windows 11 Mica Alt rounded corners.
-- **Zero-Copy GPU Pipeline:** Frames stay in VRAM from capture to BGRA→NV12 hardware conversion to NVENC/AMF encoding, keeping gameplay frametimes flat even at **144–165 FPS**.
-- **Built-In Studio Tools:** Browse recordings with thumbnails and live search in **Clips**, then cut start/end downtime in under a second using the native Direct2D **Review & Trim Studio** with audio waveform and lossless FFmpeg stream copy.
+- **Pure Native C++20:** Built from scratch with Win32, Direct2D 1.1, DirectWrite, and Direct3D 11. Uses DXGI flip-model presentation, Per-Monitor DPI v2 scaling, and rounded dark charcoal styling with near-zero idle CPU usage.
+- **Zero-Copy GPU Pipeline:** Frames stay in VRAM from DXGI/WGC capture through single-pass `ID3D11VideoProcessor` scaling and BGRA-to-NV12 conversion directly into NVENC or AMD AMF, keeping game frametimes steady up to **165 FPS**.
+- **Anti-Cheat Safe:** Injection-free capture via DXGI Desktop Duplication and Windows Graphics Capture (WGC), with an optional click-through status overlay hidden from capture via `WDA_EXCLUDEFROMCAPTURE`.
+- **Built-In Live & Post-Production Tools:** Stream over RTMPS, save rolling RAM instant replays (`F9`), browse recordings in **Clips**, and cut start/end footage losslessly in **Trim Studio** without leaving the app.
 
 ---
 
 ## Key Features
 
-### Fluent Direct2D Studio UI
-- **Top Transport & Segmented Tabs:** Always-accessible top transport capsule (live timer, `REC`/`Stop`, `Pause`) and segmented **Record**, **Clips**, and **Settings** tabs (`Ctrl+1`, `Ctrl+2`, `Ctrl+3`) with live drive free-space monitoring.
-- **Custom Direct2D Controls:** GPU-rendered sliders, segmented LED VU meters, toggle switches, borderless Fluent dropdowns, and full keyboard focus navigation (`Tab`, `Space`/`Enter`, `Left`/`Right`).
-- **On-Demand Live Confidence Preview:** Toggle on while idle to verify your capture target at 15 FPS — works across **multi-monitor and cross-GPU (Optimus)** displays and automatically pauses the moment recording starts or the window minimizes.
+### Live Streaming (Facebook Live & Custom RTMPS)
+- **Go Live & Live + Rec:** Stream directly to Facebook Live (`rtmps://`) or any custom RTMP/RTMPS endpoint, or stream and record locally at the same time from a single zero-copy encode pass.
+- **Dedicated Stream FPS & Resolution:** Independent **30 fps / 60 fps** toggle and resolution picker (`1080p`, `936p`, `720p`, or `Native`) in `Settings -> Stream` so local recording settings never change your live stream.
+- **Strict CBR & Stable Delivery:** 2-second keyframe GOP, strict HRD CBR with tight 0.5s VBV buffer, 512 KB TCP send buffer, 100 ms FLV interleave pacing, **Auto-ABR Dynamic Bitrate**, and automatic reconnect.
+- **Built-In Server Test & BRB Screen:** Test your ingest server speed directly inside RecBai, apply the suggested bitrate/resolution/FPS with one click, and show a custom **Be Right Back** image when stepping away.
 
-### Direct3D 11 Capture & Hardware GPU Encoding
+### Direct3D 11 Capture & Hardware Encoding
 
 | Encoder | Backend & Highlights | Codecs |
 | :--- | :--- | :--- |
-| **NVIDIA NVENC** | 2-slot async bitstream ring with Win32 events, zero-copy D3D11 + Optimus `IDXGIKeyedMutex` shared-handle transfer, adaptive P3/P4/P5 presets, Spatial AQ | **HEVC, H.264, AV1** (RTX 40/50) |
-| **AMD AMF** | Pre-allocated 8-surface DX11 ring pool, adaptive 120–165 FPS low-latency presets, VBAQ | **HEVC, H.264, AV1** (RX 7000/9000) |
+| **NVIDIA NVENC** | 2-slot async bitstream ring, zero-copy D3D11 + Optimus shared-handle transfer, Spatial AQ | **HEVC, H.264, AV1** (RTX 40/50) |
+| **AMD AMF** | Pre-allocated 8-surface DX11 ring pool, low-latency 60–165 FPS presets, strict HRD 0.5s VBV CBR | **HEVC, H.264, AV1** (RX 7000/9000) |
 | **Intel QSV / MFT** | Hardware Media Foundation MFT with automatic DXGI adapter LUID matching | **HEVC, H.264, AV1** |
+| **CPU x264 (Optional)** | Pipelined `libx264` software fallback with half-core thread cap so games stay responsive | **H.264** |
 
-- **Three Capture Modes:** **Entire Screen** (multi-monitor picker + GPU cursor blending), **Active Game** (auto-tracks borderless/windowed via WGC and exclusive fullscreen via DXGI), and **Specific Window** (WGC with Windows 11 dirty-region tracking).
-- **30 to 165 FPS:** One-click FPS pills (`30`, `48`, `60`, `75`, `90`, `120`, `144`, `165`), 10%–100% quality slider (default `80% / QP 21`), `+faststart` **MP4** or crash-safe **MKV**, and **Auto-Stop** presets (time limits or Discord file sizes from `20 MB` to `1 GB`).
-- **Header GPU Switcher:** Click the GPU pill in the header to toggle encoder GPUs on multi-GPU or hybrid laptops.
+- **Three Capture Modes:** **Active Game** (auto-tracks fullscreen and windowed games with GPU cropping), **Entire Screen** (multi-monitor picker + GPU cursor blending), and **Specific Window** (WGC).
+- **30 to 165 FPS Local Recording:** One-click FPS pills (`30`, `48`, `60`, `75`, `90`, `120`, `144`, `165`), 10%–100% quality slider, crash-safe fragmented **MP4** or **MKV**, and **Auto-Stop** timers or Discord file-size caps (`20 MB` to `1 GB`).
+- **Instant Replay Buffer:** Zero-copy rolling RAM buffer (`15s`–`120s`) that saves your last highlight on demand (`F9`).
 
 ### Low-Latency Audio Mixer & Clean Mic DSP
-- **10 ms WASAPI Capture:** Hardware QPC timestamps for tight rhythm-game A/V sync, independent `0%–150%` Game & Mic volume sliders, and live segmented LED VU meters.
-- **Tunable Clean Mic & Boost:** 3-step noise gate + auto-leveler (`Off`, `Light`, `Strong`) plus `+0 / +6 / +12 dB` mic pre-boost with soft limiting so quiet laptop microphones stay crisp without clipping.
+- **10 ms WASAPI Capture:** Hardware QPC timestamps, independent `0%`–`150%` Game and Mic sliders, live segmented LED VU meters, and `-250 ms` to `+250 ms` audio sync offset.
+- **Clean Mic, Ducking & Separate Tracks:** 3-level noise gate + auto-leveler (`Off`, `Light`, `Strong`), `+0 / +6 / +12 dB` mic boost, Push-to-Talk, gentle `-5 dB` game audio ducking on live streams, and optional multi-track recording (Mixed + Game + Mic).
 
-### Clips Library & Direct2D Review & Trim Studio
-- **Clips Library:** Async 16:9 video thumbnails, duration badges, instant case-insensitive search filtering, and one-click **Play**, **Trim**, or **Delete**.
-- **Direct2D Review & Trim Studio:** Dual-thumb Start/End range timeline, async audio amplitude waveform bars, 15 FPS in-window playback, inline renaming, and lossless FFmpeg stream-copy trimming that replaces the original cleanly.
-- **Click-Through In-Game Overlay:** Compact top-right `REC` / `PAUSED` badge using `WDA_EXCLUDEFROMCAPTURE` so you see your status without it ever appearing in your video.
+### Clips Library & Direct2D Trim Studio
+- **Clips Library:** Async 16:9 thumbnails, duration badges, instant search and sorting, and one-click **Play**, **Trim**, or **Delete**.
+- **Lossless Trim Studio:** Dual-thumb range timeline, audio waveform bars, inline renaming, and fast FFmpeg stream-copy trimming with zero re-encoding quality loss.
 
 ---
 
@@ -61,11 +71,13 @@ Zero-copy GPU capture, tiny razor-sharp recordings, 0% idle CPU overhead, and a 
 
 | Shortcut | Action |
 | :--- | :--- |
-| `F11` | Start / Stop Recording *(global, rebindable in Settings)* |
-| `F12` | Pause / Resume Recording *(global, rebindable in Settings)* |
+| `F11` | Start / Stop Recording or Live Stream *(global, rebindable)* |
+| `F12` | Pause / Resume Recording *(global, rebindable)* |
+| `F10` | Mute / Unmute Microphone or Push-to-Talk *(global, rebindable)* |
+| `F9` | Save Instant Replay Clip *(global, rebindable)* |
 | `Ctrl + 1 / 2 / 3` | Switch between **Record**, **Clips**, and **Settings** tabs |
-| `Tab` / `Shift + Tab` | Move keyboard focus ring across controls |
-| `Space` / `Enter` | Activate focused control *(or Play/Pause inside Trim Studio)* |
+| `Tab` / `Shift + Tab` | Move keyboard focus across controls |
+| `Space` / `Enter` | Activate focused control *(or Play/Pause in Trim Studio)* |
 | `Left` / `Right` | Step focused Quality or Volume slider by 5% |
 
 ---
@@ -74,8 +86,8 @@ Zero-copy GPU capture, tiny razor-sharp recordings, 0% idle CPU overhead, and a 
 
 1. Download **`RecBai-win64.zip`** from [**GitHub Releases**](https://github.com/leebayouk/RecBai/releases/latest).
 2. Extract to any folder and launch **`RecBai.exe`**.
-3. Press **`F11`** to start/stop recording and **`F12`** to pause/resume. Clips save automatically to `Videos\RecBai` (customizable via the native folder picker).
-4. RecBai checks GitHub Releases automatically and updates itself with a live header progress bar.
+3. Pick **Record**, **Go Live**, or **Live+Rec** on the home dashboard and press **`F11`** to start.
+4. Local clips save automatically to `Videos\RecBai` (customizable in Settings). RecBai checks GitHub Releases automatically and updates in place with a header progress bar.
 
 ---
 
@@ -88,7 +100,7 @@ Zero-copy GPU capture, tiny razor-sharp recordings, 0% idle CPU overhead, and a 
 
 ## Building from Source
 
-Requires Visual Studio 2022 (MSVC x64), CMake 3.24+, FFmpeg dev libraries, AMD AMF headers, and NVIDIA Video Codec SDK headers (automated in [`.github/workflows/release.yml`](.github/workflows/release.yml)):
+Requires Visual Studio 2022/2026 (MSVC x64), CMake 3.24+, FFmpeg dev libraries, AMD AMF headers, and NVIDIA Video Codec SDK headers (automated in [`.github/workflows/release.yml`](.github/workflows/release.yml)):
 
 ```powershell
 cmake -S . -B build -A x64 `

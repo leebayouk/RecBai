@@ -140,6 +140,7 @@ private:
     VideoFramePreviewer previewer_;
     ClipAudioPlayer audioPlayer_;
     std::thread previewThread_;
+    std::thread waveformThread_;
     std::mutex previewMutex_;
     std::condition_variable previewCv_;
     std::atomic<bool> previewStop_{false};

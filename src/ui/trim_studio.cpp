@@ -101,6 +101,9 @@ void TrimStudio::StopPreviewWorker() {
     if (previewThread_.joinable()) {
         previewThread_.join();
     }
+    if (waveformThread_.joinable()) {
+        waveformThread_.join();
+    }
     previewer_.Close();
     {
         std::lock_guard<std::mutex> lock(previewMutex_);
@@ -126,6 +129,20 @@ void TrimStudio::RequestPreviewFrame(double sec) {
 void TrimStudio::StartPreviewWorker(const std::wstring& srcPathW, HWND targetHwnd) {
     StopPreviewWorker();
     const std::string srcUtf8 = ui::WideToUtf8(srcPathW);
+    waveformThread_ = std::thread([this, srcUtf8, targetHwnd]() {
+        std::vector<float> peaks;
+        if (ExtractAudioWaveformPeaks(srcUtf8, 96, peaks, &previewStop_)) {
+            {
+                std::lock_guard<std::mutex> lock(previewMutex_);
+                if (!previewStop_.load(std::memory_order_acquire)) {
+                    waveformPeaks_.swap(peaks);
+                }
+            }
+            if (targetHwnd && IsWindow(targetHwnd) && !shuttingDown_.load(std::memory_order_acquire)) {
+                PostMessageW(targetHwnd, kWmFrameReady, 0, 0);
+            }
+        }
+    });
     previewThread_ = std::thread([this, srcUtf8, targetHwnd]() {
         // 1. Decode initial frame quickly before extracting audio waveform so preview appears instantly
         if (!previewer_.Open(srcUtf8)) {
@@ -140,7 +157,6 @@ void TrimStudio::StartPreviewWorker(const std::wstring& srcPathW, HWND targetHwn
         }
 
         std::vector<uint8_t> localBgra;
-        bool waveformLoaded = false;
 
         while (true) {
             bool doPlay = false;
@@ -217,14 +233,6 @@ void TrimStudio::StartPreviewWorker(const std::wstring& srcPathW, HWND targetHwn
                     if (targetHwnd && IsWindow(targetHwnd) && !shuttingDown_.load(std::memory_order_acquire)) {
                         PostMessageW(targetHwnd, kWmFrameReady, 0, 0);
                     }
-                    if (!waveformLoaded && !previewStop_.load(std::memory_order_acquire)) {
-                        waveformLoaded = true;
-                        std::vector<float> peaks;
-                        if (ExtractAudioWaveformPeaks(srcUtf8, 96, peaks, &previewStop_)) {
-                            std::lock_guard<std::mutex> lock(previewMutex_);
-                            if (!previewStop_.load(std::memory_order_acquire)) waveformPeaks_.swap(peaks);
-                        }
-                    }
                     const double nowElapsed = static_cast<double>(std::max<int64_t>(0, NowMicroseconds() - anchorUs)) / 1'000'000.0;
                     const double curAudioSec = audioPlayer_.GetPlaybackSec();
                     const double clockNowSec = (curAudioSec >= rangeStart - 0.05) ? curAudioSec : (anchorSec + nowElapsed);
@@ -274,19 +282,6 @@ void TrimStudio::StartPreviewWorker(const std::wstring& srcPathW, HWND targetHwn
                 }
             }
 
-            if (!waveformLoaded) {
-                waveformLoaded = true;
-                std::vector<float> peaks;
-                if (ExtractAudioWaveformPeaks(srcUtf8, 96, peaks, &previewStop_)) {
-                    std::lock_guard<std::mutex> lock(previewMutex_);
-                    if (!previewStop_.load(std::memory_order_acquire)) {
-                        waveformPeaks_.swap(peaks);
-                    }
-                    if (targetHwnd && IsWindow(targetHwnd) && !shuttingDown_.load(std::memory_order_acquire)) {
-                        PostMessageW(targetHwnd, kWmFrameReady, 0, 0);
-                    }
-                }
-            }
         }
         previewer_.Close();
     });
@@ -683,18 +678,12 @@ void TrimStudio::TriggerSave(bool saveAsCopy) {
     const std::wstring srcW = sourcePath_;
     std::wstring destStem = newStem;
     if (saveAsCopy) {
-        std::wstring candidate = origDir_.empty() ? (destStem + origExt_) : (origDir_ + L"\\" + destStem + origExt_);
-        if (_wcsicmp(srcW.c_str(), candidate.c_str()) == 0 ||
-            GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            for (int n = 1; n <= 99; ++n) {
-                const std::wstring tryStem = (n == 1) ? (newStem + L"_trim") : (newStem + L"_trim" + std::to_wstring(n));
-                const std::wstring tryPath = origDir_.empty() ? (tryStem + origExt_) : (origDir_ + L"\\" + tryStem + origExt_);
-                if (GetFileAttributesW(tryPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
-                    destStem = tryStem;
-                    break;
-                }
-            }
-        }
+        destStem = PickUniqueCopyStem(
+            origDir_, newStem, origExt_, static_cast<uint64_t>(std::max<int64_t>(0, NowMicroseconds())),
+            [&](const std::wstring& path) {
+                return _wcsicmp(srcW.c_str(), path.c_str()) == 0 ||
+                       GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+            });
     }
 
     const std::wstring destW = origDir_.empty() ? (destStem + origExt_) : (origDir_ + L"\\" + destStem + origExt_);
@@ -743,7 +732,7 @@ void TrimStudio::TriggerSave(bool saveAsCopy) {
         uint64_t bytes = 0;
         bool ok = LosslessTrimVideo(srcUtf8, tmpUtf8, sSec, eSec, err, bytes);
         if (ok) {
-            if (!MoveFileExW(tmpW.c_str(), destW.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            if (!MoveFileExW(tmpW.c_str(), destW.c_str(), saveAsCopy ? 0u : MOVEFILE_REPLACE_EXISTING)) {
                 DeleteFileW(tmpW.c_str());
                 ok = false;
                 err = "Could not write output file (it may be open in another app).";

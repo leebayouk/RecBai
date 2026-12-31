@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.15.2
+- **Quick Trim & Trim Studio Audit Fixes (`src/mux/quick_trim.h/.cpp`, `src/ui/trim_studio.h/.cpp`, `tests/recbai_tests.cpp`):**
+  - Checked `av_interleaved_write_frame()` and `av_write_trailer()` return codes in `LosslessTrimVideo()` and deleted partial outputs on any error (including `av_packet_alloc()` failure or 0-byte writes) so failed trims never overwrite the original clip.
+  - Added `ShouldKeepTrimPacket()` with a `0.25s` DTS reorder grace window so trailing B-frames and interleaved audio inside `[startSec, endSec]` are not prematurely cut off.
+  - Fixed `VideoFramePreviewer::SeekAndDecode()` to retain the last valid `AVFrame` across EOF decoder flush so scrubbing to the very end of a clip renders cleanly.
+  - Moved `ExtractAudioWaveformPeaks()` in `TrimStudio` onto a dedicated `waveformThread_` joined in `StopPreviewWorker()` so immediate playback never freezes while the waveform scans.
+  - Added `PickUniqueCopyStem()` with a timestamp fallback and dropped `MOVEFILE_REPLACE_EXISTING` for `Save Copy` so copying never overwrites an existing file.
+  - Added **Suite 23** in `tests/recbai_tests.cpp` covering B-frame trim boundaries and unique copy stem resolution.
+
 ## v2.15.1
 - **Home Output Mode Switcher Fix (`src/app/win32_ui.cpp`):**
   - Fixed a `switch` fallthrough regression introduced in `v2.14.7` where `HitId::OutModeRecord`, `HitId::OutModeLive`, and `HitId::OutModeLiveRec` fell through into `HitId::StreamFps30`/`HitId::StreamFps60` instead of the `StreamOutMode*` handler.
