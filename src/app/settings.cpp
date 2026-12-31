@@ -128,6 +128,8 @@ AppSettings LoadAppSettings() {
     s.hotkeyPauseMod = static_cast<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyPauseMod", 0, ini.c_str())) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT);
     s.hotkeyMicMute = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyMicMute", VK_F10, ini.c_str()), 0x08u, 0xFEu);
     s.hotkeyMicMuteMod = static_cast<UINT>(GetPrivateProfileIntW(kSec, L"HotkeyMicMuteMod", 0, ini.c_str())) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT);
+    s.hotkeySaveReplay = std::clamp<UINT>(GetPrivateProfileIntW(kSec, L"HotkeySaveReplay", VK_F9, ini.c_str()), 0x08u, 0xFEu);
+    s.hotkeySaveReplayMod = static_cast<UINT>(GetPrivateProfileIntW(kSec, L"HotkeySaveReplayMod", 0, ini.c_str())) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT);
     if (settingsVer > 0 && settingsVer < 6) {
         s.hotkeyRecord = VK_F11;
         s.hotkeyRecordMod = 0;

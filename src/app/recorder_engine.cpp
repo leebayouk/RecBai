@@ -981,7 +981,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
             micAudio.SetPaused(false);
             nextFrameDueUs = 0;
             lastRateSampleUs = NowMicroseconds();
-            lastRateBytes = wantLocalFile ? writer.BytesWritten() : streamWriter.BytesWritten();
+            lastRateBytes = wantStream ? (priorStreamBytes + streamWriter.BytesWritten()) : writer.BytesWritten();
         }
 
         if (config.autoStopSeconds > 0) {
@@ -1116,19 +1116,20 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                 nextReconnectUs = NowMicroseconds() + 3'000'000LL;
                 SetStatus(L"Reconnecting to Live Server...");
             }
-            const uint64_t brbBytes = wantLocalFile ? writer.BytesWritten() : streamWriter.BytesWritten();
+            const uint64_t brbFileBytes = wantLocalFile ? writer.BytesWritten() : (priorStreamBytes + streamWriter.BytesWritten());
+            const uint64_t brbRateBytes = wantStream ? (priorStreamBytes + streamWriter.BytesWritten()) : brbFileBytes;
             const uint64_t brbDrops = (wantLocalFile ? writer.VideoPacketsDropped() : 0ULL) +
                                       (wantStream ? streamWriter.VideoPacketsDropped() : 0ULL);
-            bytesWritten_.store(brbBytes, std::memory_order_relaxed);
+            bytesWritten_.store(brbFileBytes, std::memory_order_relaxed);
             videoDrops_.store(brbDrops, std::memory_order_relaxed);
             const int64_t brbRateNowUs = NowMicroseconds();
             const int64_t brbRateDtUs = brbRateNowUs - lastRateSampleUs;
             if (brbRateDtUs >= 500'000LL) {
-                const uint64_t deltaB = (brbBytes >= lastRateBytes) ? (brbBytes - lastRateBytes) : 0ULL;
+                const uint64_t deltaB = (brbRateBytes >= lastRateBytes) ? (brbRateBytes - lastRateBytes) : 0ULL;
                 const double mbps = (static_cast<double>(deltaB) * 8.0) / static_cast<double>(brbRateDtUs);
                 liveBitrateMbps_.store(mbps, std::memory_order_relaxed);
                 lastRateSampleUs = brbRateNowUs;
-                lastRateBytes = brbBytes;
+                lastRateBytes = brbRateBytes;
             }
             continue;
         }

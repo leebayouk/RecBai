@@ -29,6 +29,8 @@ public:
     const char* Name() const noexcept override { return "AMD AMF (Direct D3D11)"; }
 
 private:
+    void Cleanup() noexcept;
+
     HMODULE dll_ = nullptr;
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> deviceContext_;

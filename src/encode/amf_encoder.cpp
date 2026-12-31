@@ -97,6 +97,10 @@ void PullAmfOutputs(amf::AMFComponent* comp,
 }  // namespace
 
 AmfEncoder::~AmfEncoder() {
+    Cleanup();
+}
+
+void AmfEncoder::Cleanup() noexcept {
     for (void* p : surfacePool_) {
         if (p) {
             static_cast<amf::AMFSurface*>(p)->Release();
@@ -104,6 +108,8 @@ AmfEncoder::~AmfEncoder() {
     }
     surfacePool_.clear();
     surfaceTexes_.clear();
+    surfacePoolIdx_ = 0;
+    dtsQueue_.clear();
 
     if (component_) {
         auto* comp = static_cast<amf::AMFComponent*>(component_);
@@ -126,6 +132,7 @@ AmfEncoder::~AmfEncoder() {
 }
 
 bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
+    Cleanup();
     if (!device) {
         return false;
     }
@@ -135,23 +142,18 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     firstFrame_ = true;
     forceKeyframe_ = false;
     bFramesActive_ = false;
-    dtsQueue_.clear();
-    for (void* p : surfacePool_) {
-        if (p) static_cast<amf::AMFSurface*>(p)->Release();
-    }
-    surfacePool_.clear();
-    surfaceTexes_.clear();
-    surfacePoolIdx_ = 0;
 
     dll_ = LoadLibraryW(L"amfrt64.dll");
     if (!dll_) {
         LogLine("WARN", "AmfEncoder: amfrt64.dll not found.");
+        Cleanup();
         return false;
     }
 
     auto initFn = reinterpret_cast<AMFInit_Fn>(GetProcAddress(dll_, AMF_INIT_FUNCTION_NAME));
     if (!initFn) {
         LogLine("ERROR", "AmfEncoder: AMFInit export not found.");
+        Cleanup();
         return false;
     }
 
@@ -159,6 +161,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     AMF_RESULT res = initFn(AMF_FULL_VERSION, &factory);
     if (res != AMF_OK || !factory) {
         LogLine("ERROR", "AmfEncoder: AMFInit failed (%d).", static_cast<int>(res));
+        Cleanup();
         return false;
     }
 
@@ -166,12 +169,14 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     res = factory->CreateContext(&ctx);
     if (res != AMF_OK || !ctx) {
         LogLine("ERROR", "AmfEncoder: CreateContext failed (%d).", static_cast<int>(res));
+        Cleanup();
         return false;
     }
     res = ctx->InitDX11(device);
     if (res != AMF_OK) {
         LogLine("ERROR", "AmfEncoder: InitDX11 failed (%d).", static_cast<int>(res));
         ctx->Release();
+        Cleanup();
         return false;
     }
     context_ = ctx;
@@ -181,6 +186,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
     if (res != AMF_OK || !comp) {
         LogLine("WARN", "AmfEncoder: CreateComponent failed (%d) for codec %d.",
                 static_cast<int>(res), static_cast<int>(config_.codec));
+        Cleanup();
         return false;
     }
     component_ = comp;
@@ -419,6 +425,9 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
                                   AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CBR);
                 comp->SetProperty(AMF_VIDEO_ENCODER_TARGET_BITRATE, targetBps);
                 comp->SetProperty(AMF_VIDEO_ENCODER_PEAK_BITRATE, targetBps);
+                comp->SetProperty(AMF_VIDEO_ENCODER_VBV_BUFFER_SIZE, std::max<amf_int64>(500000, targetBps / 2));
+                comp->SetProperty(AMF_VIDEO_ENCODER_FILLER_DATA_ENABLE, false);
+                comp->SetProperty(AMF_VIDEO_ENCODER_ENFORCE_HRD, true);
             } else {
                 comp->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD,
                                   AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CONSTANT_QP);
@@ -438,6 +447,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
         if (res != AMF_OK) {
             LogLine("ERROR", "AmfEncoder: Init(%ux%u) failed (%d).",
                     config_.width, config_.height, static_cast<int>(res));
+            Cleanup();
             return false;
         }
     }
@@ -615,9 +625,11 @@ bool AmfEncoder::Flush(std::vector<EncodedPacket>& outPackets) {
 #else
 
 AmfEncoder::~AmfEncoder() = default;
+void AmfEncoder::Cleanup() noexcept {}
 bool AmfEncoder::Initialize(ID3D11Device*, const EncodeConfig&) { return false; }
 bool AmfEncoder::EncodeFrame(ID3D11Texture2D*, int64_t, std::vector<EncodedPacket>&) { return false; }
 bool AmfEncoder::Flush(std::vector<EncodedPacket>&) { return true; }
+bool AmfEncoder::UpdateBitrate(uint32_t) { return false; }
 
 #endif
 

@@ -3522,7 +3522,7 @@ void PaintMainWindowD2d(UiState& st) {
             drawCompactCell(L.quickPreviewRc, HitId::QuickPreviewPill, VectorIcon::Eye,
                             L"Preview: On", true, false, theme::kAccentGreen);
             wchar_t qShort[48]{};
-            if (liveModeSelected) std::swprintf(qShort, 48, L"%d Kbps CBR", st.settings.streamBitrateKbps);
+            if (liveModeSelected) std::swprintf(qShort, 48, L"%d Kbps \u2022 %d FPS", st.settings.streamBitrateKbps, (st.settings.streamFps <= 30) ? 30 : 60);
             else std::swprintf(qShort, 48, L"%ls \u2022 %u FPS", CodecShortName(st.settings.codec), FpsIndexToValue(st.settings.fpsIndex));
             drawCompactCell(L.quickQualityRc, HitId::QuickQualityPill, VectorIcon::Sliders,
                             qShort, true, false, liveModeSelected ? theme::kAccentBlueHi : theme::kAccentAmber);
@@ -3631,8 +3631,9 @@ void PaintMainWindowD2d(UiState& st) {
                 const wchar_t* resTag = (st.settings.streamResolution == 1) ? L"1080p"
                                       : (st.settings.streamResolution == 2) ? L"936p"
                                       : (st.settings.streamResolution == 3) ? L"720p" : L"Native";
-                std::swprintf(qSubBuf, 96, L"%ls \u2022 %d Kbps CBR \u2022 %ls",
-                              st.settings.streamService == 0 ? L"FB Live" : L"RTMP", st.settings.streamBitrateKbps, resTag);
+                std::swprintf(qSubBuf, 96, L"%ls \u2022 %d Kbps CBR \u2022 %ls%d",
+                              st.settings.streamService == 0 ? L"FB Live" : L"RTMP", st.settings.streamBitrateKbps,
+                              resTag, (st.settings.streamFps <= 30) ? 30 : 60);
                 R.DrawLabel(L"Stream Destination", D2D1::RectF(qRc.left + 38.0f, qCy - 16.0f, qTxtR, qCy + 1.0f),
                             TextStyle::SmallBold, rec ? theme::kDisabledText : theme::kText);
                 R.DrawLabel(qSubBuf, D2D1::RectF(qRc.left + 38.0f, qCy + 1.0f, qTxtR, qCy + 16.0f),

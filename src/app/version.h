@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.14.7"
+#define RECBAI_VERSION "2.15.0"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.14.7 (Latest)\n"
+    L"v2.15.0 (Latest)\n"
+    L"\u2022 Full-Codebase Audit & Polish Release: fixed Save Replay hotkey persistence in LoadAppSettings() so all 57 AppSettings fields load and save cleanly; fixed pause/resume and BRB bitrate telemetry in RecorderEngine to track the live RTMPS socket consistently; added audio tail padding/drain in AsyncWriter::AudioTrackState::Flush() so short clips never clip the final ~21 ms of audio; removed ~250 lines of dead 3D downscale shader code from ColorConverter; extracted shared AmfEncoder::Cleanup() for leak-free re-init/error paths and added strict 0.5s VBV/HRD CBR parity to Stage 2 fallback; and updated the Home dashboard live pills to display active Stream FPS (30/60).\n\n"
+    L"v2.14.7\n"
     L"\u2022 Dedicated Stream FPS Toggle, Settings Persistence Fix, 0.5s Strict VBV Cap & Accurate Live Telemetry: added an independent Stream FPS (30 fps / 60 fps, default 60) toggle in Settings -> Stream so changing local recording FPS never silently drops live streams to 30 fps; fixed LoadAppSettings() to actually restore all saved stream/encoder settings (OutputMode, StreamService, StreamBitrateKbps, StreamResolution, StreamFps, DynamicBitrate, StreamAudioDucking, ReplayBuffer, StreamServerUrl, StreamKey, BrbImagePath, EncoderPreset, EncoderBackend) across restarts; tightened AMD AMF CBR VBV buffer to 0.5s with a 3x Max AU cap to eliminate 20-29 Mbps post-idle bursts; fixed Live + Rec telemetry to measure smoothed bitrate directly from the live RTMPS streamWriter; and silenced the 4 harmless MSVC C4244 FFmpeg header warnings in CpuSoftwareEncoder.\n\n"
     L"v2.14.6\n"
     L"\u2022 Max-Bitrate 1080p60 Strict CBR & RTMPS Burst Fix: enabled strict HRD enforcement (ENFORCE_HRD=true), tight 1.0s VBV buffer, 4x Max AU frame-size cap, and disabled filler-data waste in AmfEncoder CBR (stopping Polaris VCE from bursting 14-27 Mbps on 9 Mbps streams and flooding Facebook Live's ingest cap); tightened CpuSoftwareEncoder live VBV to 1.0s; expanded AsyncWriter's live TCP send_buffer_size to 512 KB so 1080p60 9 Mbps IDR keyframes never stall on the default 64 KB Windows TCP buffer; reduced live FLV max_interleave_delta from 1.0s to 100 ms; and increased AsyncWriter video dequeue budget to drain bursts cleanly.\n\n"

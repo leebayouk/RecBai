@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.15.0
+- **Full-Codebase Audit & Polish (`src/app/settings.cpp`, `src/app/recorder_engine.cpp`, `src/mux/async_writer.cpp`, `src/gpu/color_convert.h/.cpp`, `src/encode/amf_encoder.h/.cpp`, `src/app/win32_ui.cpp`):**
+  - Fixed `LoadAppSettings()` to load `HotkeySaveReplay` and `HotkeySaveReplayMod` (completing 57/57 `AppSettings` load/save parity).
+  - Fixed pause/resume and BRB bitrate telemetry in `RecorderEngine` to always read `priorStreamBytes + streamWriter.BytesWritten()` when `wantStream` is active.
+  - Updated `AsyncWriter::AudioTrackState::Flush()` to zero-pad and encode any remaining buffered samples in `PlanarAudioRingBuffer` before sending encoder EOF, eliminating clipped audio endings.
+  - Removed ~250 lines of unreachable 3D pixel-shader downscaler code and unused `<d3dcompiler.h>` include from `ColorConverter`.
+  - Extracted `AmfEncoder::Cleanup()` so re-initialization and mid-init failures release COM/AMF/DLL handles cleanly, added strict `0.5s` VBV + HRD CBR settings to Stage 2 fallback, and completed non-AMF stub methods.
+  - Updated Home dashboard compact pill and expanded stream card to show active `streamFps` (`30` or `60`).
+
 ## v2.14.7
 - **Dedicated Stream FPS Toggle, Settings Persistence Fix, 0.5s Strict VBV Cap & Accurate Live Telemetry (`src/app/settings.h/.cpp`, `src/app/win32_ui.cpp`, `src/encode/amf_encoder.cpp`, `src/app/recorder_engine.cpp`, `src/encode/cpu_encoder.cpp`):**
   - Added a persisted `StreamFps` (`30` or `60`, default `60`) setting and inline `30 fps` / `60 fps` toggle buttons in `Settings -> Stream` next to `Stream Size`, keeping live streaming FPS completely independent from local recording FPS (`Settings -> Video -> FPS`). Updated `Apply Suggested` to apply `streamFps` without changing local recording FPS.

@@ -257,6 +257,27 @@ struct AudioTrackState {
     void Flush(AVFormatContext* fmtCtx, AVPacket* avPkt, std::atomic<uint64_t>& bytesWritten,
                std::atomic<bool>* ioError = nullptr) {
         if (!ctx) return;
+        if (frame && started && fifo.Size() > 0 && frame->nb_samples > 0) {
+            const size_t needed = static_cast<size_t>(frame->nb_samples);
+            const size_t rem = fifo.Size();
+            if (rem < needed) {
+                fifo.PushSilence(needed - rem);
+            }
+            float* dstPtrs[8]{};
+            const size_t safeCh = std::min<size_t>(static_cast<size_t>(channels), 8u);
+            while (fifo.Size() >= needed) {
+                if (av_frame_make_writable(frame) < 0) break;
+                for (size_t c = 0; c < safeCh; ++c) {
+                    dstPtrs[c] = reinterpret_cast<float*>(frame->data[c]);
+                }
+                if (!fifo.PopPlanar(dstPtrs, needed)) break;
+                frame->pts = samplesSent;
+                samplesSent += static_cast<int64_t>(needed);
+                if (avcodec_send_frame(ctx, frame) >= 0) {
+                    Drain(fmtCtx, avPkt, bytesWritten, ioError);
+                }
+            }
+        }
         avcodec_send_frame(ctx, nullptr);
         Drain(fmtCtx, avPkt, bytesWritten, ioError);
     }
