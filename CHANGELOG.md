@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.15.1
+- **Home Output Mode Switcher Fix (`src/app/win32_ui.cpp`):**
+  - Fixed a `switch` fallthrough regression introduced in `v2.14.7` where `HitId::OutModeRecord`, `HitId::OutModeLive`, and `HitId::OutModeLiveRec` fell through into `HitId::StreamFps30`/`HitId::StreamFps60` instead of the `StreamOutMode*` handler.
+
 ## v2.15.0
 - **Full-Codebase Audit & Polish (`src/app/settings.cpp`, `src/app/recorder_engine.cpp`, `src/mux/async_writer.cpp`, `src/gpu/color_convert.h/.cpp`, `src/encode/amf_encoder.h/.cpp`, `src/app/win32_ui.cpp`):**
   - Fixed `LoadAppSettings()` to load `HotkeySaveReplay` and `HotkeySaveReplayMod` (completing 57/57 `AppSettings` load/save parity).

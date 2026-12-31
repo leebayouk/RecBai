@@ -4765,9 +4765,6 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             st.settingsSubTab = (st.settings.outputMode != 0) ? 2 : 0;
             SwitchActiveTab(st, 2);
             return;
-        case HitId::OutModeRecord:
-        case HitId::OutModeLive:
-        case HitId::OutModeLiveRec:
         case HitId::StreamFps30:
         case HitId::StreamFps60: {
             if (rec) return;
@@ -4779,6 +4776,9 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             RequestRepaint(st);
             return;
         }
+        case HitId::OutModeRecord:
+        case HitId::OutModeLive:
+        case HitId::OutModeLiveRec:
         case HitId::StreamOutModeRec:
         case HitId::StreamOutModeLive:
         case HitId::StreamOutModeBoth: {
