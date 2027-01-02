@@ -25,10 +25,15 @@ public:
 
     void Configure(uint32_t targetRate, uint16_t targetChannels,
                    uint32_t micRate, uint16_t micChannels) noexcept {
-        targetRate_.store(std::max(8000u, targetRate), std::memory_order_release);
+        const uint32_t safeRate = std::max(8000u, targetRate);
+        targetRate_.store(safeRate, std::memory_order_release);
         targetChannels_.store(std::max<uint16_t>(1, targetChannels), std::memory_order_release);
         micRate_.store(std::max(8000u, micRate), std::memory_order_release);
         micChannels_.store(std::max<uint16_t>(1, micChannels), std::memory_order_release);
+        duckAttack_.store(1.0f - std::exp(-1.0f / std::max(1.0f, static_cast<float>(safeRate) * 0.020f)),
+                          std::memory_order_relaxed);
+        duckRelease_.store(1.0f - std::exp(-1.0f / std::max(1.0f, static_cast<float>(safeRate) * 0.350f)),
+                           std::memory_order_relaxed);
         Clear();
     }
 
@@ -148,10 +153,10 @@ public:
             avail -= skip;
         }
 
-        const float duckAttack = 1.0f - std::exp(-1.0f / std::max(1.0f, static_cast<float>(tgtRate) * 0.020f));
-        const float duckRelease = 1.0f - std::exp(-1.0f / std::max(1.0f, static_cast<float>(tgtRate) * 0.350f));
+        const float duckAttack = duckAttack_.load(std::memory_order_relaxed);
+        const float duckRelease = duckRelease_.load(std::memory_order_relaxed);
+        size_t ch = 0;
         for (size_t i = 0; i < n; ++i) {
-            const size_t ch = i % chCount;
             float micSample = 0.0f;
             if (avail > 0) {
                 micSample = micRing_[tail];
@@ -177,6 +182,7 @@ public:
             }
             const float v = sysSamples[i] * sysGain * duckMult + micSample * micGain;
             sysSamples[i] = SoftLimit(v);
+            if (++ch == chCount) ch = 0;
         }
         tail_.store(tail, std::memory_order_release);
     }
@@ -211,8 +217,8 @@ public:
 
         if (mode <= 0) {
             // Lightweight 20 Hz DC blocker even when Clean Mic is Off
+            size_t c = 0;
             for (size_t i = 0; i < total; ++i) {
-                const size_t c = i % channels;
                 float x = samples[i];
                 if (c < chCount) {
                     const float y = FlushDenormal(x - dcPrevX_[c] + 0.995f * dcPrevY_[c]);
@@ -221,6 +227,7 @@ public:
                     x = y;
                 }
                 samples[i] = (preBoost > 1.0f) ? SoftLimit(x * preBoost) : x;
+                if (++c == channels) c = 0;
             }
             return;
         }
@@ -471,6 +478,8 @@ private:
     std::atomic<uint16_t> targetChannels_{2};
     std::atomic<uint32_t> micRate_{48000};
     std::atomic<uint16_t> micChannels_{1};
+    std::atomic<float> duckAttack_{0.00104112f};
+    std::atomic<float> duckRelease_{0.00005952f};
     std::atomic<bool> clearRequested_{false};
     std::atomic<size_t> clearTargetHead_{0};
 

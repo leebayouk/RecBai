@@ -66,6 +66,8 @@ public:
     }
 
 private:
+    void NotifyWorkerIfSleeping() noexcept;
+
     WriterConfig config_{};
     SpscQueue<EncodedPacket> videoQueue_;
     SpscQueue<AudioChunk> audioQueue_;
@@ -80,6 +82,7 @@ private:
     std::condition_variable wakeCv_;
 
     std::atomic<bool> running_{false};
+    std::atomic<bool> workerSleeping_{false};
     std::atomic<uint64_t> videoWritten_{0};
     std::atomic<uint64_t> videoDropped_{0};
     std::atomic<uint64_t> bytesWritten_{0};

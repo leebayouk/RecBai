@@ -19,6 +19,7 @@ public:
     bool Initialize(D3DContext& gpu, uint32_t outputIndex = 0, bool captureCursor = true);
 
     CaptureResult AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFrame) override;
+    void PrepareFrameForEncode(CapturedFrame& frame) override;
     void ReleaseFrame() override;
     bool Recreate() override;
 
@@ -63,6 +64,7 @@ private:
     int cachedHotY_ = 0;
     int64_t lastMouseOnlyUs_ = 0;
     int64_t lastDupWarnUs_ = 0;
+    DXGI_FORMAT currentFormat_ = DXGI_FORMAT_UNKNOWN;
     bool frameAcquired_ = false;
 };
 

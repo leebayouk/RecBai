@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "2.15.2"
+#define RECBAI_VERSION "3.0.0"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v2.15.2 (Latest)\n"
+    L"v3.0.0 (Latest)\n"
+    L"\u2022 Deep Performance & Resource Optimization Release: deferred DXGI cursor CopyResource + 3D shader blending until after FPS decimation so high-refresh monitors (100-165 Hz) cut redundant VRAM bandwidth; added a fast foreground path in GameCaptureSource to skip periodic 1.5s EnumWindows + OpenProcess scans during gameplay; wired HighResWaitableTimer into BRB frame pacing for drift-free 60 Hz timing; eliminated 100 heap allocations/sec on the real-time WASAPI mic thread via a recycled scratch buffer; cached AudioMixer ducking exp() coefficients and removed per-sample modulo divisions; gated AsyncWriter condition-variable wakeups with a seq_cst sleeping flag; added ClearState()+Flush() before IDXGIDevice3::Trim() in D2dRenderer; unified minimize-to-tray EcoQoS + working-set trimming and paused unfocused idle live previews; and made the recording stats timer adaptive (500 ms when hidden without PTT, 100 ms when visible or PTT active).\n\n"
+    L"v2.15.2\n"
     L"\u2022 Quick Trim & Trim Studio Audit Fixes: checked av_interleaved_write_frame() and av_write_trailer() errors in LosslessTrimVideo() (and cleaned up orphan outputs) so disk-full or I/O failures can never overwrite an original recording; preserved trailing B-frames and audio at the trim end using a 0.25s DTS reorder grace window; retained the last valid decoded frame in VideoFramePreviewer::SeekAndDecode() so scrubbing to the very end of a clip renders cleanly; moved Trim Studio audio waveform extraction onto its own background thread so pressing Play immediately never freezes video playback; and added a timestamp fallback + non-overwrite MoveFileExW guard for Save Copy.\n\n"
     L"v2.15.1\n"
     L"\u2022 Home Output Mode Switcher Fix: fixed a switch-case fallthrough in HandleClick() where clicking Record, Go Live, or Live+Rec on the Home tab fell into the StreamFps30/StreamFps60 handler instead of switching Output Mode.\n\n"

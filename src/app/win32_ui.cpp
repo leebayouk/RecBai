@@ -399,6 +399,7 @@ struct UiState {
     AppSettings settings{};
     RecorderEngine engine;
     bool wasRecording = false;
+    UINT statsTimerIntervalMs = 0;
 
     std::atomic<bool> shuttingDown{false};
     std::atomic<bool> updateBusy{false};
@@ -1791,6 +1792,7 @@ void TickLivePreview(UiState& st) {
     CapturedFrame frame{};
     const CaptureResult res = st.previewCapture->AcquireFrame(0, frame);
     if (res == CaptureResult::Frame && frame.texture) {
+        st.previewCapture->PrepareFrameForEncode(frame);
         bool updated = false;
         if (st.previewIsCrossGpu && st.previewCrossGpu.Device() && st.previewCrossGpu.ImmediateContext()) {
             updated = st.renderer.UpdatePreviewFrameCrossGpu(
@@ -1996,8 +1998,41 @@ void RefreshIdleTelemetry(UiState& st) {
 
 void ComputeLayout(UiState& st);
 
+void UpdateStatsTimerRate(UiState& st) noexcept {
+    if (!st.hwnd) return;
+    if (!st.engine.IsRecording()) {
+        if (st.statsTimerIntervalMs != 0u) {
+            KillTimer(st.hwnd, kStatsTimerId);
+            st.statsTimerIntervalMs = 0u;
+        }
+        return;
+    }
+    const bool needFast = (IsWindowVisible(st.hwnd) && !IsIconic(st.hwnd)) ||
+                          (st.settings.enableMic && st.settings.pushToTalk);
+    const UINT desiredMs = needFast ? 100u : 500u;
+    if (desiredMs != st.statsTimerIntervalMs) {
+        SetTimer(st.hwnd, kStatsTimerId, desiredMs, nullptr);
+        st.statsTimerIntervalMs = desiredMs;
+    }
+}
+
+void HideMainWindowToTray(UiState& st, bool isAutoMinForRec) {
+    if (isAutoMinForRec) st.autoMinimizedForRec = true;
+    else st.wasMinimized = true;
+    StopLivePreview(st);
+    StopUiAnimation(st);
+    ClearClipThumbnails(st);
+    st.renderer.SuspendForHidden();
+    if (!st.engine.IsRecording()) {
+        ui::SetProcessEcoQos(true);
+        ui::TrimIdleWorkingSet();
+    }
+    ShowWindow(st.hwnd, SW_HIDE);
+    UpdateStatsTimerRate(st);
+}
+
 void FinalizeStoppedSession(UiState& st, const RecorderStats& stats, bool alwaysBeep) {
-    KillTimer(st.hwnd, kStatsTimerId);
+    UpdateStatsTimerRate(st);
     st.statusOverlay.Hide();
     st.wasRecording = false;
     UpdateMainWindowCaptureExclusion(st);
@@ -2264,7 +2299,7 @@ void ToggleRecording(UiState& st) {
         UpdateMainWindowCaptureExclusion(st);
         ComputeLayout(st);
         UpdateTrayIconState(st, true, false);
-        SetTimer(st.hwnd, kStatsTimerId, 100, nullptr);
+        UpdateStatsTimerRate(st);
         st.timerText = L"00:00:00";
         st.telemetryText = L"Starting capture...";
         st.statusText = (cfg.outputMode == OutputMode::LiveStream)
@@ -2282,11 +2317,7 @@ void ToggleRecording(UiState& st) {
         RequestRepaint(st);
 
         if (st.settings.minimizeOnRecord && IsWindowVisible(st.hwnd)) {
-            st.autoMinimizedForRec = true;
-            StopUiAnimation(st);
-            ClearClipThumbnails(st);
-            st.renderer.SuspendForHidden();
-            ShowWindow(st.hwnd, SW_HIDE);
+            HideMainWindowToTray(st, true);
         }
     } else {
         RestartLivePreviewIfEnabled(st);
@@ -4665,16 +4696,7 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             if (!rec) StartUpdateCheck(st, true);
             return;
         case HitId::MinBtn:
-            st.wasMinimized = true;
-            StopLivePreview(st);
-            StopUiAnimation(st);
-            ClearClipThumbnails(st);
-            st.renderer.SuspendForHidden();
-            if (!rec) {
-                ui::SetProcessEcoQos(true);
-                ui::TrimIdleWorkingSet();
-            }
-            ShowWindow(st.hwnd, SW_HIDE);
+            HideMainWindowToTray(st, false);
             return;
         case HitId::CloseBtn:
             PostMessageW(st.hwnd, WM_CLOSE, 0, 0);
@@ -5110,6 +5132,7 @@ void HandleClick(UiState& st, HitId id, int clipRow, int clipAct) {
             if (rec) return;
             st.settings.pushToTalk = !st.settings.pushToTalk;
             SaveAppSettings(st.settings);
+            UpdateStatsTimerRate(st);
             RegisterConfiguredHotkeys(st);
             StartUiAnimation(st);
             SetUiStatus(st, st.settings.pushToTalk ? L"Push-to-Talk enabled (hold Mic Hotkey to speak)." : L"Mic Hotkey set to Toggle Mute.");
@@ -5775,12 +5798,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             if (st) {
                 st->dropdown.Close();
                 if (wParam == SIZE_MINIMIZED) {
-                    st->wasMinimized = true;
-                    StopLivePreview(*st);
-                    StopUiAnimation(*st);
-                    ClearClipThumbnails(*st);
-                    st->renderer.SuspendForHidden();
-                    ShowWindow(hwnd, SW_HIDE);
+                    HideMainWindowToTray(*st, false);
                     return 0;
                 }
                 const int cw = LOWORD(lParam);
@@ -5803,6 +5821,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                         if (st->wasMinimized && wParam == SIZE_RESTORED) {
                             st->wasMinimized = false;
                             ui::SetProcessEcoQos(false);
+                            UpdateStatsTimerRate(*st);
                             RefreshClipsList(*st);
                             RestartLivePreviewIfEnabled(*st);
                             if (st->activeTab == 0 || st->settings.winterTheme || (st->engine.IsRecording() && !st->engine.IsPaused())) StartUiAnimation(*st);
@@ -5821,21 +5840,19 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                         StartUiAnimation(*st);
                     }
                     RequestRepaint(*st);
-                } else if (st->engine.IsRecording()) {
-                    // Stop background VSync D2D rendering while game has foreground focus so GPU stays 100% free.
+                } else {
+                    // Stop background VSync D2D rendering & idle live preview while unfocused so GPU/CPU stay at 0%.
                     StopUiAnimation(*st);
+                    if (!st->engine.IsRecording()) {
+                        StopLivePreview(*st);
+                    }
                 }
             }
             if (st && st->windowActive &&
                 !st->engine.IsRecording() && !st->shuttingDown.load(std::memory_order_acquire)) {
                 if (st->activeTab == 0) {
                     PopulateSourcesAndDevices(*st, false);
-                    if (st->settings.livePreview && st->settings.captureMode == 1) {
-                        const bool nextFs = st->detectedGameHwnd && IsWindow(st->detectedGameHwnd) && IsIconic(st->detectedGameHwnd);
-                        if (st->detectedGameHwnd != st->previewedGameHwnd || nextFs != st->previewedGameFullscreen) {
-                            StartLivePreview(*st);
-                        }
-                    }
+                    RestartLivePreviewIfEnabled(*st);
                     RequestRepaint(*st);
                 }
                 if (st->pendingPostRecordReview) {
@@ -5890,10 +5907,14 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             return 0;
         case kWmTrayIcon:
             if (lParam == WM_LBUTTONUP || lParam == WM_LBUTTONDBLCLK) {
-                if (st) st->wasMinimized = false;
+                if (st) {
+                    st->wasMinimized = false;
+                    ui::SetProcessEcoQos(false);
+                }
                 ShowWindow(hwnd, SW_RESTORE);
                 SetForegroundWindow(hwnd);
                 if (st) {
+                    UpdateStatsTimerRate(*st);
                     RefreshClipsList(*st);
                     RestartLivePreviewIfEnabled(*st);
                     if (st->activeTab == 0 || st->settings.winterTheme || (st->engine.IsRecording() && !st->engine.IsPaused())) StartUiAnimation(*st);
@@ -5920,8 +5941,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     DestroyMenu(menu);
                     if (cmd == 1) {
                         st->wasMinimized = false;
+                        ui::SetProcessEcoQos(false);
                         ShowWindow(hwnd, SW_RESTORE);
                         SetForegroundWindow(hwnd);
+                        UpdateStatsTimerRate(*st);
                         RefreshClipsList(*st);
                         RestartLivePreviewIfEnabled(*st);
                         if (st->activeTab == 0 || st->settings.winterTheme || (st->engine.IsRecording() && !st->engine.IsPaused())) StartUiAnimation(*st);
@@ -5953,6 +5976,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             if (st) {
                 st->shuttingDown.store(true, std::memory_order_release);
                 KillTimer(hwnd, kStatsTimerId);
+                st->statsTimerIntervalMs = 0u;
                 KillTimer(hwnd, kPreviewTimerId);
                 StopUiAnimation(*st);
                 StopLivePreview(*st);

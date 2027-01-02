@@ -1,5 +1,18 @@
 # Changelog
 
+## v3.0.0
+- **Deep Performance & Resource Optimization Release (`src/capture/*`, `src/app/recorder_engine.cpp`, `src/audio/audio_mixer.h`, `src/mux/async_writer.h/.cpp`, `src/ui/d2d_renderer.cpp`, `src/app/win32_ui.cpp`, `tests/recbai_tests.cpp`):**
+  - **Deferred DXGI Cursor Compositing:** Added `ICaptureSource::PrepareFrameForEncode()` so `DxgiCapture` only runs `GetCursorInfo()`, `CopyResource()`, and the 3D cursor shader on frames that survive FPS decimation.
+  - **Active Game Fast Path:** `GameCaptureSource::AcquireFrame()` skips periodic 1.5s `EnumWindows` + `OpenProcess` scans when the tracked game window remains valid and foreground, checking only exclusive-fullscreen transitions.
+  - **High-Res BRB Frame Pacing:** Replaced `Sleep(4)` polling in the BRB live-stream loop with `HighResWaitableTimer` (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`) for drift-free 30/60 Hz pacing.
+  - **Zero-Alloc WASAPI Mic Path:** Recycled a pre-reserved `micScratchBuf` when mixing mic into system audio (`sysRunning && !wantSepTracks`), eliminating ~100 `std::vector` heap allocations per second on the real-time `Pro Audio` thread.
+  - **AudioMixer Hot-Loop Optimization:** Cached `duckAttack_` and `duckRelease_` in `Configure()` (eliminating `std::exp()` per chunk) and replaced per-sample modulo `%` channel calculations with branch-light wrapping counters.
+  - **Gated `AsyncWriter` CV Wakeups:** Added `workerSleeping_` with `std::memory_order_seq_cst` Dekker fencing so `PushVideo` and `PushAudio` skip `wakeCv_.notify_one()` while the muxer thread is actively draining.
+  - **Complete D3D11 VRAM Trimming:** Called `ImmediateContext()->ClearState()` and `Flush()` prior to `IDXGIDevice3::Trim()` inside `D2dRenderer::SuspendForHidden()`.
+  - **Unified Tray Power Savings & Unfocused Idle Pause:** Extracted `HideMainWindowToTray()` so both `MinBtn` and `WM_SIZE(SIZE_MINIMIZED)` apply EcoQoS and `TrimIdleWorkingSet()` when idle; paused unfocused animations and idle 15 FPS live preview on `WM_ACTIVATE(WA_INACTIVE)`.
+  - **Adaptive Recording Stats Timer:** Added `UpdateStatsTimerRate()` to step `kStatsTimerId` down from 100 ms to 500 ms whenever the main window is hidden and Push-to-Talk is off, cutting UI-thread wakeups during gameplay by 80%.
+  - Added **Suite 24** in `tests/recbai_tests.cpp` verifying cached ducking and modulo-free multi-channel mixing.
+
 ## v2.15.2
 - **Quick Trim & Trim Studio Audit Fixes (`src/mux/quick_trim.h/.cpp`, `src/ui/trim_studio.h/.cpp`, `tests/recbai_tests.cpp`):**
   - Checked `av_interleaved_write_frame()` and `av_write_trailer()` return codes in `LosslessTrimVideo()` and deleted partial outputs on any error (including `av_packet_alloc()` failure or 0-byte writes) so failed trims never overwrite the original clip.

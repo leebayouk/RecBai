@@ -871,6 +871,32 @@ int main() {
         RECBAI_CHECK(s3 == L"Match_trim_123456789");
     }
 
+    // 24. v3.0.0 AudioMixer Cached Ducking & Modulo-Free Channel Indexing Stress Test
+    {
+        fr::AudioMixer duckMixer;
+        duckMixer.Configure(44100u, 2u, 44100u, 1u);
+
+        // Push loud voice into mic (44.1 kHz mono -> stereo)
+        std::vector<float> loudMic(441, 0.50f);
+        duckMixer.PushMicSamples(loudMic.data(), 441u, 44100u, 1u);
+
+        // Mix into 0.40 system audio with ducking enabled: system should duck below un-ducked level
+        std::vector<float> sysAudio(441u * 2u, 0.40f);
+        duckMixer.MixIntoSystem(sysAudio, 1.0f, 1.0f, true);
+        // Verify stereo symmetry (modulo-free channel index) & soft-limited valid output
+        for (size_t f = 0; f < 441; ++f) {
+            RECBAI_CHECK(std::fabs(sysAudio[f * 2] - sysAudio[f * 2 + 1]) < 1e-6f);
+            RECBAI_CHECK(std::isfinite(sysAudio[f * 2]) && std::fabs(sysAudio[f * 2]) <= 1.0f);
+        }
+        // Final sample should be noticeably ducked vs initial sample (0.40*1.0 + 0.50 = 0.90 vs 0.40*<0.85 + 0.50)
+        RECBAI_CHECK(sysAudio.back() < sysAudio.front());
+
+        // Verify Clean Mic Off (mode 0) modulo-free DC blocker across 6 channels without NaN/crash
+        std::vector<float> dcSamples(600u * 6u, 0.25f);
+        duckMixer.ProcessCleanMic(dcSamples, 48000u, 6u, 0, 0);
+        RECBAI_CHECK(std::fabs(dcSamples.back()) < 0.05f);
+    }
+
     std::cout << "ALL_RECBAI_TESTS_PASSED\n";
     return 0;
 }

@@ -758,9 +758,24 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         }
     }
 
+    std::vector<float> micScratchBuf;
+    if (config.enableMic && sysRunning && !wantSepTracks) {
+        micScratchBuf.reserve(2048);
+    }
+
     if (config.enableMic) {
+        const bool reuseMicScratch = sysRunning && !wantSepTracks;
         const bool micOk = micAudio.Start(false, [&](AudioChunk&& chunk) {
-            if (paused_.load(std::memory_order_acquire) || !captureReady.load(std::memory_order_acquire)) return;
+            auto recycleScratch = [&]() {
+                if (reuseMicScratch && chunk.samples.capacity() > 0) {
+                    chunk.samples.clear();
+                    micScratchBuf.swap(chunk.samples);
+                }
+            };
+            if (paused_.load(std::memory_order_acquire) || !captureReady.load(std::memory_order_acquire)) {
+                recycleScratch();
+                return;
+            }
             const AudioFormat mf = micAudio.Format();
             const bool muted = micMuted_.load(std::memory_order_acquire) || brbActive_.load(std::memory_order_acquire);
             if (muted) {
@@ -778,6 +793,8 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                         0, chunk.timestampUs - sessionStartUsAtom.load(std::memory_order_acquire) - totalPausedUs_.load(std::memory_order_relaxed));
                     AudioMixer::ApplyGainInPlace(chunk.samples, mg);
                     (void)writer.PushMicAudio(std::move(chunk));
+                } else {
+                    recycleScratch();
                 }
             } else {
                 chunk.timestampUs = std::max<int64_t>(
@@ -813,17 +830,18 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                     if (!writer.PushAudio(std::move(chunk))) audioDrops_.fetch_add(1, std::memory_order_relaxed);
                 }
             }
-        }, config.micAudioDeviceId, (!sysRunning || wantSepTracks)
-            ? WasapiCapture::BufferAcquireCallback([&](std::vector<float>& buf) {
-                  if (!sysRunning) {
-                      if (useSharedAudioPool) sharedAudioPool->Acquire(buf);
-                      else if (wantLocalFile) writer.AcquireAudioBuffer(buf);
-                      else streamWriter.AcquireAudioBuffer(buf);
-                  } else if (wantLocalFile) {
-                      writer.AcquireMicAudioBuffer(buf);
-                  }
-              })
-            : nullptr);
+        }, config.micAudioDeviceId,
+            WasapiCapture::BufferAcquireCallback([&](std::vector<float>& buf) {
+                if (!sysRunning) {
+                    if (useSharedAudioPool) sharedAudioPool->Acquire(buf);
+                    else if (wantLocalFile) writer.AcquireAudioBuffer(buf);
+                    else streamWriter.AcquireAudioBuffer(buf);
+                } else if (wantSepTracks) {
+                    if (wantLocalFile) writer.AcquireMicAudioBuffer(buf);
+                } else {
+                    buf.swap(micScratchBuf);
+                }
+            }));
         if (micOk) {
             const AudioFormat mf = micAudio.Format();
             micAudioFmt = mf;
@@ -908,6 +926,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
     SetStatus(wantStream ? (wantLocalFile ? L"LIVE + REC" : L"LIVE") : L"Recording");
 
     CfrPacer cfrPacer(encCfg.fpsNum);
+    HighResWaitableTimer brbPacerTimer;
     const int64_t minFrameIntervalUs = cfrPacer.frameIntervalUs;
     const int64_t jitterToleranceUs = cfrPacer.jitterToleranceUs;
     int64_t nextFrameDueUs = 0;
@@ -1056,18 +1075,21 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
         const bool isBrb = wantStream && brbActive_.load(std::memory_order_acquire);
         if (isBrb != wasBrb) {
             wasBrb = isBrb;
+            nextFrameDueUs = 0;
             encoder->ForceNextKeyframe();
         }
         if (isBrb) {
             if (!brbNv12Tex) {
                 brbNv12Tex = CreateBrbStandbyNv12Texture(gpu.Device(), encCfg.width, encCfg.height);
             }
-            const int64_t nowUs = NowMicroseconds();
-            if (nextFrameDueUs > 0 && nowUs < nextFrameDueUs) {
-                Sleep(4);
-                continue;
+            if (nextFrameDueUs > 0) {
+                brbPacerTimer.WaitUntilUs(nextFrameDueUs, stopRequested_);
+                if (stopRequested_.load(std::memory_order_acquire)) break;
             }
-            nextFrameDueUs = nowUs + minFrameIntervalUs;
+            const int64_t nowUs = NowMicroseconds();
+            nextFrameDueUs = (nextFrameDueUs > 0 && (nowUs - nextFrameDueUs) < (minFrameIntervalUs * 2))
+                                 ? (nextFrameDueUs + minFrameIntervalUs)
+                                 : (nowUs + minFrameIntervalUs);
             if (brbNv12Tex) {
                 const int64_t elapsedUs = std::max<int64_t>(0, nowUs - sessionStartUs - totalPausedUs_.load(std::memory_order_relaxed));
                 int64_t relPtsUs = elapsedUs;
@@ -1218,6 +1240,7 @@ void RecorderEngine::WorkerMain(RecorderConfig config) {
                 capture->ReleaseFrame();
                 continue;
             }
+            capture->PrepareFrameForEncode(frame);
 
             uint32_t cropX = 0, cropY = 0;
             uint32_t cropW = frame.width;

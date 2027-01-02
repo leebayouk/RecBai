@@ -201,11 +201,34 @@ void GameCaptureSource::CheckActiveTarget() {
 CaptureResult GameCaptureSource::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFrame) {
     const int64_t now = NowMicroseconds();
     const uint64_t epoch = GetWindowStateEpoch();
-    // React immediately to foreground/minimize WinEvents; run a 1.5s fallback check for display-mode changes.
-    if (epoch != lastWindowEpoch_ || (now - lastProbeUs_) >= 1'500'000LL) {
+    if (epoch != lastWindowEpoch_) {
         lastWindowEpoch_ = epoch;
         lastProbeUs_ = now;
         CheckActiveTarget();
+    } else if ((now - lastProbeUs_) >= 1'500'000LL) {
+        lastProbeUs_ = now;
+        // Fast path: skip full EnumWindows + OpenProcess scans while the tracked game stays
+        // valid, visible, non-minimized, and foreground; only check exclusive-fullscreen transitions.
+        if (trackedHwnd_ && IsWindow(trackedHwnd_) && IsWindowVisible(trackedHwnd_) &&
+            !IsIconic(trackedHwnd_) && GetForegroundWindow() == trackedHwnd_) {
+            const bool exclFs = IsExclusiveFullscreenActive();
+            if (exclFs) {
+                if (!usingDxgi_) {
+                    (void)SwitchToDxgi(ResolveOutputIndexForWindow(trackedHwnd_));
+                }
+            } else if (usingDxgi_ && WgcCapture::SupportsBorderless() &&
+                       (trackedHwnd_ != failedWgcHwnd_ || now >= failedWgcUntilUs_)) {
+                if (SwitchToWgc(trackedHwnd_)) {
+                    failedWgcHwnd_ = nullptr;
+                    failedWgcUntilUs_ = 0;
+                } else {
+                    failedWgcHwnd_ = trackedHwnd_;
+                    failedWgcUntilUs_ = now + 3'000'000LL;
+                }
+            }
+        } else {
+            CheckActiveTarget();
+        }
     }
 
     if (!active_) {
@@ -220,6 +243,12 @@ CaptureResult GameCaptureSource::AcquireFrame(uint32_t timeoutMs, CapturedFrame&
         return CaptureResult::Timeout;
     }
     return res;
+}
+
+void GameCaptureSource::PrepareFrameForEncode(CapturedFrame& frame) {
+    if (active_) {
+        active_->PrepareFrameForEncode(frame);
+    }
 }
 
 void GameCaptureSource::ReleaseFrame() {

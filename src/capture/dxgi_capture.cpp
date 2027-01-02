@@ -426,34 +426,37 @@ CaptureResult DxgiCapture::AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFr
     currentTexture_->GetDesc(&desc);
     width_ = desc.Width;
     height_ = desc.Height;
+    currentFormat_ = desc.Format;
 
-    ID3D11Texture2D* outputTex = currentTexture_.Get();
-    bool isPersistent = false;
-    if (captureCursor_ && desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM) {
-        CURSORINFO ci{};
-        ci.cbSize = sizeof(ci);
-        const bool cursorVisibleOnMonitor =
-            GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) != 0 && ci.hCursor != nullptr &&
-            ci.ptScreenPos.x >= monitorRect_.left - 64 && ci.ptScreenPos.x <= monitorRect_.right + 64 &&
-            ci.ptScreenPos.y >= monitorRect_.top - 64 && ci.ptScreenPos.y <= monitorRect_.bottom + 64;
-        if (cursorVisibleOnMonitor && EnsureCursorCanvas(width_, height_)) {
-            gpu_->ImmediateContext()->CopyResource(cursorCanvas_.Get(), currentTexture_.Get());
-            DrawCursorOnCanvas(ci);
-            outputTex = cursorCanvas_.Get();
-            isPersistent = true;
-        }
-    }
-
-    outFrame.texture = outputTex;
+    outFrame.texture = currentTexture_.Get();
     outFrame.timestampUs = frameUs;
     outFrame.width = width_;
     outFrame.height = height_;
-    outFrame.persistentTexture = isPersistent;
+    outFrame.persistentTexture = false;
     return CaptureResult::Frame;
+}
+
+void DxgiCapture::PrepareFrameForEncode(CapturedFrame& frame) {
+    if (!captureCursor_ || !currentTexture_ || currentFormat_ != DXGI_FORMAT_B8G8R8A8_UNORM) {
+        return;
+    }
+    CURSORINFO ci{};
+    ci.cbSize = sizeof(ci);
+    const bool cursorVisibleOnMonitor =
+        GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) != 0 && ci.hCursor != nullptr &&
+        ci.ptScreenPos.x >= monitorRect_.left - 64 && ci.ptScreenPos.x <= monitorRect_.right + 64 &&
+        ci.ptScreenPos.y >= monitorRect_.top - 64 && ci.ptScreenPos.y <= monitorRect_.bottom + 64;
+    if (cursorVisibleOnMonitor && EnsureCursorCanvas(width_, height_)) {
+        gpu_->ImmediateContext()->CopyResource(cursorCanvas_.Get(), currentTexture_.Get());
+        DrawCursorOnCanvas(ci);
+        frame.texture = cursorCanvas_.Get();
+        frame.persistentTexture = true;
+    }
 }
 
 void DxgiCapture::ReleaseFrame() {
     currentTexture_.Reset();
+    currentFormat_ = DXGI_FORMAT_UNKNOWN;
     if (frameAcquired_ && duplication_) {
         duplication_->ReleaseFrame();
         frameAcquired_ = false;

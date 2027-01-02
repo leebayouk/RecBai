@@ -21,6 +21,7 @@ public:
     bool Initialize(D3DContext& gpu, uint32_t fallbackMonitorIndex = 0, bool captureCursor = true, uint32_t targetFps = 0);
 
     CaptureResult AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFrame) override;
+    void PrepareFrameForEncode(CapturedFrame& frame) override;
     void ReleaseFrame() override;
     bool Recreate() override;
 

@@ -26,6 +26,8 @@ public:
     virtual ~ICaptureSource() = default;
 
     virtual CaptureResult AcquireFrame(uint32_t timeoutMs, CapturedFrame& outFrame) = 0;
+    // Optional post-decimation GPU preparation (e.g. DXGI cursor compositing only for encoded frames).
+    virtual void PrepareFrameForEncode(CapturedFrame& /*frame*/) {}
     virtual void ReleaseFrame() = 0;
     virtual bool Recreate() = 0;
 

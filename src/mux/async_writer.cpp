@@ -644,10 +644,12 @@ bool AsyncWriter::Start(const WriterConfig& config) {
 
             if (!didWork && running_.load(std::memory_order_acquire)) {
                 std::unique_lock<std::mutex> lock(wakeMutex_);
+                workerSleeping_.store(true, std::memory_order_seq_cst);
                 wakeCv_.wait_for(lock, std::chrono::milliseconds(10), [this, headerWritten]() {
                     return !running_.load(std::memory_order_acquire) || !videoQueue_.Empty() ||
                            (headerWritten && (!audioQueue_.Empty() || !gameAudioQueue_.Empty() || !micAudioQueue_.Empty()));
                 });
+                workerSleeping_.store(false, std::memory_order_relaxed);
             }
         }
 
@@ -734,12 +736,24 @@ bool AsyncWriter::Start(const WriterConfig& config) {
     return true;
 }
 
+void AsyncWriter::NotifyWorkerIfSleeping() noexcept {
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (workerSleeping_.load(std::memory_order_relaxed)) {
+        std::lock_guard<std::mutex> lock(wakeMutex_);
+        wakeCv_.notify_one();
+    }
+}
+
 void AsyncWriter::Stop() {
-    running_.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(wakeMutex_);
+        running_.store(false, std::memory_order_release);
+    }
     wakeCv_.notify_all();
     if (worker_.joinable()) {
         worker_.join();
     }
+    workerSleeping_.store(false, std::memory_order_relaxed);
 }
 
 bool AsyncWriter::PushVideo(EncodedPacket&& packet) {
@@ -747,7 +761,7 @@ bool AsyncWriter::PushVideo(EncodedPacket&& packet) {
         videoDropped_.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    wakeCv_.notify_one();
+    NotifyWorkerIfSleeping();
     return true;
 }
 
@@ -755,7 +769,7 @@ bool AsyncWriter::PushAudio(AudioChunk&& chunk) {
     if (!audioQueue_.TryPush(std::move(chunk))) {
         return false;
     }
-    wakeCv_.notify_one();
+    NotifyWorkerIfSleeping();
     return true;
 }
 
@@ -763,7 +777,7 @@ bool AsyncWriter::PushGameAudio(AudioChunk&& chunk) {
     if (!gameAudioQueue_.TryPush(std::move(chunk))) {
         return false;
     }
-    wakeCv_.notify_one();
+    NotifyWorkerIfSleeping();
     return true;
 }
 
@@ -771,7 +785,7 @@ bool AsyncWriter::PushMicAudio(AudioChunk&& chunk) {
     if (!micAudioQueue_.TryPush(std::move(chunk))) {
         return false;
     }
-    wakeCv_.notify_one();
+    NotifyWorkerIfSleeping();
     return true;
 }
 

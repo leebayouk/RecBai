@@ -330,6 +330,10 @@ void D2dRenderer::SuspendForHidden() noexcept {
     }
     waitableSwapChain_ = false;
     swapChain_.Reset();
+    if (uiGpu_.ImmediateContext()) {
+        uiGpu_.ImmediateContext()->ClearState();
+        uiGpu_.ImmediateContext()->Flush();
+    }
     if (uiGpu_.DxgiDevice()) {
         Microsoft::WRL::ComPtr<IDXGIDevice3> dxgi3;
         if (SUCCEEDED(uiGpu_.DxgiDevice()->QueryInterface(IID_PPV_ARGS(&dxgi3))) && dxgi3) {
