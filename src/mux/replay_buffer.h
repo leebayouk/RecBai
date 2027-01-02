@@ -131,7 +131,7 @@ private:
         }
 
         const int64_t audioCutoffUs = !video_.empty() ? video_.front().ptsUs : cutoffUs;
-        while (!audio_.empty() && audio_.front().timestampUs < audioCutoffUs) {
+        while (!audio_.empty() && (audio_.front().timestampUs < audioCutoffUs || totalBytes_ > maxBytes_)) {
             totalBytes_ -= std::min(totalBytes_, audio_.front().Samples().size() * sizeof(float));
             audio_.pop_front();
         }

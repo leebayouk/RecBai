@@ -41,6 +41,8 @@ void D2dDropdown::Close() {
     brush_.Reset();
     textFmt_.Reset();
     ellipsisSign_.Reset();
+    itemLayouts_.clear();
+    cachedLayoutMaxW_ = 0.0f;
     items_.clear();
     onSelect_ = nullptr;
     onClose_ = nullptr;
@@ -134,12 +136,20 @@ void D2dDropdown::Paint() {
         if (textFmt_ && dwriteFactory_) {
             brush_->SetColor(isDestructive ? (isHov ? theme::kText : theme::kAccentRedHi) : ((isSel || isHov) ? theme::kText : theme::kTextSec));
             const D2D1_RECT_F txtRc{itemRc.left + 12.0f, itemRc.top, itemRc.right - 8.0f, itemRc.bottom};
-            Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
-            if (SUCCEEDED(dwriteFactory_->CreateTextLayout(
+            const float txtMaxW = std::max(1.0f, txtRc.right - txtRc.left);
+            const float txtMaxH = std::max(1.0f, txtRc.bottom - txtRc.top);
+            if (itemLayouts_.size() != items_.size() || std::fabs(cachedLayoutMaxW_ - txtMaxW) > 0.5f) {
+                itemLayouts_.assign(items_.size(), nullptr);
+                cachedLayoutMaxW_ = txtMaxW;
+            }
+            auto& cachedLayout = itemLayouts_[static_cast<size_t>(idx)];
+            if (!cachedLayout) {
+                (void)dwriteFactory_->CreateTextLayout(
                     itemText.c_str(), static_cast<UINT32>(itemText.size()), textFmt_.Get(),
-                    std::max(1.0f, txtRc.right - txtRc.left),
-                    std::max(1.0f, txtRc.bottom - txtRc.top), &layout)) && layout) {
-                rt_->DrawTextLayout(D2D1::Point2F(txtRc.left, txtRc.top), layout.Get(),
+                    txtMaxW, txtMaxH, &cachedLayout);
+            }
+            if (cachedLayout) {
+                rt_->DrawTextLayout(D2D1::Point2F(txtRc.left, txtRc.top), cachedLayout.Get(),
                                     brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
         }

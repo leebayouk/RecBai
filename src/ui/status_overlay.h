@@ -56,6 +56,9 @@ private:
     Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> rt_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> textFmt_;
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> textLayout_;
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> muteLayout_;
+    std::wstring cachedLayoutText_;
 };
 
 }  // namespace fr

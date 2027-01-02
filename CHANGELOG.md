@@ -1,5 +1,16 @@
 # Changelog
 
+## v3.1.0
+- **Deep Polish, UI/VRAM Efficiency & Safety Release (`src/app/win32_ui.cpp`, `src/ui/status_overlay.h/.cpp`, `src/ui/d2d_dropdown.h/.cpp`, `src/app/updater.cpp`, `src/util/logger.h`, `src/encode/*`, `src/mux/replay_buffer.h`, `tests/recbai_tests.cpp`):**
+  - **Lazy Clip Thumbnail VRAM Upload & Throttled Disk Prune:** `RefreshClipsList()` no longer eagerly uploads up to 96–120 D2D bitmaps on startup or tray restore; `EnsureClipThumbBmp()` uploads only visible clips on demand, and `PruneDiskThumbCache()` is throttled to once per 5 minutes.
+  - **Cached DirectWrite Layouts in Overlay & Dropdowns:** Cached `textLayout_` and `muteLayout_` in `StatusOverlay` (eliminating 5–10 COM layout allocations/sec during gameplay) and per-item `itemLayouts_` in `D2dDropdown`.
+  - **Settings -> Video Layout Fix:** Resolved the 4-DIP vertical overlap between `Auto-Stop` and the `Save Folder` label on the right column, balancing both bottom info cards cleanly.
+  - **Hardened Auto-Updater:** Switched WinHTTP redirects to `WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP` to prevent HTTPS downgrade redirects and added a 5-attempt retry loop with 500 ms backoff around `Expand-Archive`.
+  - **Runtime 4 MB Log Rotation:** `LogLine()` now rotates `recbai.log` to `recbai.prev.log` at 4 MB during long sessions.
+  - **Encoder Polish:** Added AV1 `ForceNextKeyframe()` support in `AmfEncoder`, added `captureContext_->Flush()` DMA kick on the Optimus staging fallback in `NvencEncoder`, and added contiguous single-`memcpy` NV12 plane fast paths in `CpuSoftwareEncoder` and `MfHwEncoder`.
+  - **Bounded Audio-Only ReplayBuffer:** `ReplayBuffer::EvictLocked()` now enforces `maxBytes_` on `audio_` even when `video_` is empty.
+  - Added **Suite 26** in `tests/recbai_tests.cpp`.
+
 ## v3.0.1
 - **Live Recording Size Estimator (`src/encode/hardware_advisor.h`, `src/app/win32_ui.cpp`, `tests/recbai_tests.cpp`):**
   - Added `EstimateRecordingSize()` and an **Estimated Size** readout box below the Quality slider in `Settings -> Video` that updates live as you adjust Codec, Size/Resolution, Framerate, Quality (%/QP), or Audio tracks, displaying `~MB / min`, `~Mbps avg`, and `~GB / hr`.

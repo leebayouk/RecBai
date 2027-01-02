@@ -33,6 +33,9 @@ void StatusOverlay::Destroy() {
         hwnd_ = nullptr;
         DestroyWindow(h);
     }
+    muteLayout_.Reset();
+    textLayout_.Reset();
+    cachedLayoutText_.clear();
     textFmt_.Reset();
     brush_.Reset();
     rt_.Reset();
@@ -97,25 +100,34 @@ void StatusOverlay::Paint() {
     brush_->SetColor(dotCol_);
     rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, cy), 3.6f, 3.6f), brush_.Get());
 
-    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
-    if (dwriteFactory_ && !text_.empty() &&
-        SUCCEEDED(dwriteFactory_->CreateTextLayout(
-            text_.c_str(), static_cast<UINT32>(text_.size()), textFmt_.Get(),
-            kOverlayDipW - 26.0f, kOverlayDipH, &layout)) && layout) {
-        brush_->SetColor(theme::kText);
-        rt_->DrawTextLayout(D2D1::Point2F(22.0f, 0.0f), layout.Get(), brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    if (dwriteFactory_ && !text_.empty()) {
+        if (!textLayout_ || cachedLayoutText_ != text_) {
+            textLayout_.Reset();
+            if (SUCCEEDED(dwriteFactory_->CreateTextLayout(
+                    text_.c_str(), static_cast<UINT32>(text_.size()), textFmt_.Get(),
+                    kOverlayDipW - 26.0f, kOverlayDipH, &textLayout_)) && textLayout_) {
+                cachedLayoutText_ = text_;
+            }
+        }
+        if (textLayout_) {
+            brush_->SetColor(theme::kText);
+            rt_->DrawTextLayout(D2D1::Point2F(22.0f, 0.0f), textLayout_.Get(), brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
     }
     if (micMuted_ && dwriteFactory_) {
         const D2D1_RECT_F mPill{kOverlayDipW - 2.0f, 4.0f, dipW_ - 5.0f, kOverlayDipH - 4.0f};
         brush_->SetColor(theme::Rgba(127, 29, 29, 0.90f));
         rt_->FillRoundedRectangle(D2D1::RoundedRect(mPill, 4.0f, 4.0f), brush_.Get());
-        Microsoft::WRL::ComPtr<IDWriteTextLayout> mLayout;
-        constexpr wchar_t kMuteTxt[] = L"MUTE";
-        if (SUCCEEDED(dwriteFactory_->CreateTextLayout(
-                kMuteTxt, 4, textFmt_.Get(), mPill.right - mPill.left, mPill.bottom - mPill.top, &mLayout)) && mLayout) {
-            mLayout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        if (!muteLayout_) {
+            constexpr wchar_t kMuteTxt[] = L"MUTE";
+            if (SUCCEEDED(dwriteFactory_->CreateTextLayout(
+                    kMuteTxt, 4, textFmt_.Get(), mPill.right - mPill.left, mPill.bottom - mPill.top, &muteLayout_)) && muteLayout_) {
+                muteLayout_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
+        }
+        if (muteLayout_) {
             brush_->SetColor(theme::kAccentRedHi);
-            rt_->DrawTextLayout(D2D1::Point2F(mPill.left, mPill.top), mLayout.Get(), brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            rt_->DrawTextLayout(D2D1::Point2F(mPill.left, mPill.top), muteLayout_.Get(), brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
     }
 

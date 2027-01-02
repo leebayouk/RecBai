@@ -546,6 +546,13 @@ bool AmfEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
         } else if (config_.codec == VideoCodec::HEVC) {
             surface->SetProperty(AMF_VIDEO_ENCODER_HEVC_INSERT_HEADER, true);
             surface->SetProperty(AMF_VIDEO_ENCODER_HEVC_FORCE_PICTURE_TYPE, AMF_VIDEO_ENCODER_HEVC_PICTURE_TYPE_IDR);
+        } else if (config_.codec == VideoCodec::AV1) {
+#ifdef AMF_VIDEO_ENCODER_AV1_FORCE_INSERT_SEQUENCE_HEADER
+            surface->SetProperty(AMF_VIDEO_ENCODER_AV1_FORCE_INSERT_SEQUENCE_HEADER, true);
+#endif
+#ifdef AMF_VIDEO_ENCODER_AV1_FORCE_FRAME_TYPE
+            surface->SetProperty(AMF_VIDEO_ENCODER_AV1_FORCE_FRAME_TYPE, AMF_VIDEO_ENCODER_AV1_FORCE_FRAME_TYPE_KEY);
+#endif
         }
     }
 

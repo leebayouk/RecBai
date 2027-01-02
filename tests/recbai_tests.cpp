@@ -926,6 +926,33 @@ int main() {
         RECBAI_CHECK(sepAudio.mbPerMin > noAudio.mbPerMin);
     }
 
+    // 26. v3.1.0 ReplayBuffer Audio-Only Cap, Trim Audio-Only Path & Size Clamping Tests
+    {
+        // ReplayBuffer must enforce maxBytes_ even if only audio arrives (video stalled/AccessLost)
+        fr::ReplayBuffer audioOnlyRb(30'000'000LL, 4ULL * 1024ULL * 1024ULL);
+        for (int i = 0; i < 600; ++i) {
+            fr::ReplayAudioPacket ap{};
+            ap.samples.assign(2048, 0.01f);  // 8 KB per chunk; 600 chunks = 4.8 MB > 4 MB cap
+            ap.timestampUs = static_cast<int64_t>(i) * 10'000LL;
+            ap.frameCount = 1024;
+            audioOnlyRb.PushAudio(ap);
+        }
+        RECBAI_CHECK(audioOnlyRb.BytesUsed() <= 4ULL * 1024ULL * 1024ULL);
+
+        // ShouldKeepTrimPacket on audio-only stream (hasVideo=false) breaks cleanly once past endSec+0.25
+        bool breakLoop = false;
+        RECBAI_CHECK(fr::ShouldKeepTrimPacket(5.0, 5.0, 1.0, 10.0, false, false, breakLoop));
+        RECBAI_CHECK(!breakLoop);
+        RECBAI_CHECK(!fr::ShouldKeepTrimPacket(10.30, 10.30, 1.0, 10.0, false, false, breakLoop));
+        RECBAI_CHECK(breakLoop);
+
+        // EstimateRecordingSize extreme input clamping (never NaN, inf, or zero)
+        const auto tiny = fr::EstimateRecordingSize(2, 0u, 0u, 1u, 99u, 0u, 0);
+        const auto huge = fr::EstimateRecordingSize(1, 7680u, 4320u, 999u, 1u, 320u, 3);
+        RECBAI_CHECK(std::isfinite(tiny.mbPerMin) && tiny.mbPerMin > 0.0);
+        RECBAI_CHECK(std::isfinite(huge.mbPerMin) && huge.mbPerMin > tiny.mbPerMin);
+    }
+
     std::cout << "ALL_RECBAI_TESTS_PASSED\n";
     return 0;
 }

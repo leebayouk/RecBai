@@ -844,6 +844,7 @@ bool NvencEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
     const size_t writeSlot = stagingWriteIdx_;
     const size_t readSlot = 1u - writeSlot;
     captureContext_->CopyResource(captureStaging_[writeSlot].Get(), nv12Texture);
+    captureContext_->Flush();
 
     if (!hasPendingStaging_) {
         hasPendingStaging_ = true;

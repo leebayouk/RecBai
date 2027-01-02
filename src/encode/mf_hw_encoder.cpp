@@ -446,15 +446,20 @@ bool MfHwEncoder::EncodeFrame(ID3D11Texture2D* nv12Texture,
         BYTE* dst = nullptr;
         if (SUCCEEDED(hr) && SUCCEEDED(inputBuffer->Lock(&dst, nullptr, nullptr)) && dst) {
             const auto* src = static_cast<const uint8_t*>(mapped.pData);
-            for (uint32_t row = 0; row < copyH; ++row) {
-                std::memcpy(dst + static_cast<size_t>(row) * w,
-                            src + static_cast<size_t>(row) * mapped.RowPitch, copyW);
-            }
-            BYTE* dstUv = dst + static_cast<size_t>(w) * h;
             const uint8_t* srcUv = src + static_cast<size_t>(stDesc.Height) * mapped.RowPitch;
-            for (uint32_t row = 0; row < copyH / 2u; ++row) {
-                std::memcpy(dstUv + static_cast<size_t>(row) * w,
-                            srcUv + static_cast<size_t>(row) * mapped.RowPitch, copyW);
+            BYTE* dstUv = dst + static_cast<size_t>(w) * h;
+            if (mapped.RowPitch == w && copyW == w) {
+                std::memcpy(dst, src, static_cast<size_t>(w) * copyH);
+                std::memcpy(dstUv, srcUv, static_cast<size_t>(w) * (copyH / 2u));
+            } else {
+                for (uint32_t row = 0; row < copyH; ++row) {
+                    std::memcpy(dst + static_cast<size_t>(row) * w,
+                                src + static_cast<size_t>(row) * mapped.RowPitch, copyW);
+                }
+                for (uint32_t row = 0; row < copyH / 2u; ++row) {
+                    std::memcpy(dstUv + static_cast<size_t>(row) * w,
+                                srcUv + static_cast<size_t>(row) * mapped.RowPitch, copyW);
+                }
             }
             inputBuffer->Unlock();
             inputBuffer->SetCurrentLength(nv12Bytes);

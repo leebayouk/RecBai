@@ -51,6 +51,8 @@ private:
     Microsoft::WRL::ComPtr<IDWriteInlineObject> ellipsisSign_;
 
     std::vector<std::wstring> items_;
+    std::vector<Microsoft::WRL::ComPtr<IDWriteTextLayout>> itemLayouts_;
+    float cachedLayoutMaxW_ = 0.0f;
     int selectedIndex_ = -1;
     int hoveredIndex_ = -1;
     int pressedIndex_ = -1;

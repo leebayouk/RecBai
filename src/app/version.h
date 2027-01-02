@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "3.0.1"
+#define RECBAI_VERSION "3.1.0"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v3.0.1 (Latest)\n"
+    L"v3.1.0 (Latest)\n"
+    L"\u2022 Deep Polish, UI/VRAM Efficiency & Safety Release: switched Clip thumbnails to lazy on-demand VRAM upload + 5-minute throttled disk cache pruning for instant tray restore and lower idle VRAM; cached DirectWrite text layouts in StatusOverlay (0 per-pulse COM allocations during gameplay) and D2dDropdown; fixed Auto-Stop / Save Folder label overlap in Settings -> Video; hardened auto-updater to block HTTPS-to-HTTP redirect downgrades and added a 5-attempt Expand-Archive retry loop; added automatic 4 MB runtime log rotation (recbai.prev.log); added AV1 ForceNextKeyframe support in AmfEncoder; added Optimus staging DMA Flush() in NvencEncoder and single-memcpy NV12 fast paths in CpuSoftwareEncoder & MfHwEncoder; and bounded audio-only RAM growth in ReplayBuffer.\n\n"
+    L"v3.0.1\n"
     L"\u2022 Live Recording Size Estimator: added a real-time Estimated Size card below the Quality slider in Settings -> Video showing estimated MB/min, GB/hr, and average Mbps dynamically calculated from Codec (HEVC/H.264/AV1), Resolution, Framerate, Quality (QP), and Audio tracks.\n\n"
     L"v3.0.0\n"
     L"\u2022 Deep Performance & Resource Optimization Release: deferred DXGI cursor CopyResource + 3D shader blending until after FPS decimation so high-refresh monitors (100-165 Hz) cut redundant VRAM bandwidth; added a fast foreground path in GameCaptureSource to skip periodic 1.5s EnumWindows + OpenProcess scans during gameplay; wired HighResWaitableTimer into BRB frame pacing for drift-free 60 Hz timing; eliminated 100 heap allocations/sec on the real-time WASAPI mic thread via a recycled scratch buffer; cached AudioMixer ducking exp() coefficients and removed per-sample modulo divisions; gated AsyncWriter condition-variable wakeups with a seq_cst sleeping flag; added ClearState()+Flush() before IDXGIDevice3::Trim() in D2dRenderer; unified minimize-to-tray EcoQoS + working-set trimming and paused unfocused idle live previews; and made the recording stats timer adaptive (500 ms when hidden without PTT, 100 ms when visible or PTT active).\n\n"

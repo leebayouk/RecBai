@@ -257,16 +257,24 @@ bool CpuSoftwareEncoder::EncodeStagingSlot(size_t slotIdx,
     const uint8_t* srcUV = srcY + static_cast<size_t>(mapped.RowPitch) * config_.height;
     const size_t rowBytes = config_.width;
 
-    for (uint32_t y = 0; y < config_.height; ++y) {
-        std::memcpy(avFrame_->data[0] + static_cast<size_t>(y) * avFrame_->linesize[0],
-                    srcY + static_cast<size_t>(y) * mapped.RowPitch,
-                    rowBytes);
+    if (mapped.RowPitch == static_cast<UINT>(avFrame_->linesize[0]) && mapped.RowPitch == rowBytes) {
+        std::memcpy(avFrame_->data[0], srcY, rowBytes * config_.height);
+    } else {
+        for (uint32_t y = 0; y < config_.height; ++y) {
+            std::memcpy(avFrame_->data[0] + static_cast<size_t>(y) * avFrame_->linesize[0],
+                        srcY + static_cast<size_t>(y) * mapped.RowPitch,
+                        rowBytes);
+        }
     }
     const uint32_t uvH = config_.height / 2u;
-    for (uint32_t y = 0; y < uvH; ++y) {
-        std::memcpy(avFrame_->data[1] + static_cast<size_t>(y) * avFrame_->linesize[1],
-                    srcUV + static_cast<size_t>(y) * mapped.RowPitch,
-                    rowBytes);
+    if (mapped.RowPitch == static_cast<UINT>(avFrame_->linesize[1]) && mapped.RowPitch == rowBytes) {
+        std::memcpy(avFrame_->data[1], srcUV, rowBytes * uvH);
+    } else {
+        for (uint32_t y = 0; y < uvH; ++y) {
+            std::memcpy(avFrame_->data[1] + static_cast<size_t>(y) * avFrame_->linesize[1],
+                        srcUV + static_cast<size_t>(y) * mapped.RowPitch,
+                        rowBytes);
+        }
     }
     ctx_->Unmap(stTex, 0);
 

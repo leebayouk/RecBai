@@ -16,7 +16,7 @@ Zero-copy GPU capture, strict CBR RTMPS live streaming, instant replay buffer, a
 <table>
   <tr>
     <td align="center" style="padding: 10px;">
-      <img src="docs/preview.png" alt="RecBai v3.0.0 Direct2D Studio Preview" width="880" />
+      <img src="docs/preview.png" alt="RecBai v3.1.0 Direct2D Studio Preview" width="880" />
     </td>
   </tr>
 </table>

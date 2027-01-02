@@ -124,7 +124,7 @@ bool HttpGetToBuffer(const std::wstring& url,
         return false;
     }
 
-    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
     WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
 
     const wchar_t* headers = L"Accept: application/vnd.github+json\r\n";
@@ -372,8 +372,15 @@ bool DownloadAndInstallUpdate(const std::string& downloadUrl, std::string& outEr
             L"  }\r\n"
             L"} catch {}\r\n"
             L"Start-Sleep -Milliseconds 400\r\n"
-            L"Expand-Archive -LiteralPath '" + escapePsSingle(zipPath) +
+            L"$ok = $false\r\n"
+            L"for ($i = 0; $i -lt 5; $i++) {\r\n"
+            L"  try {\r\n"
+            L"    Expand-Archive -LiteralPath '" + escapePsSingle(zipPath) +
             L"' -DestinationPath '" + escapePsSingle(installDir) + L"' -Force\r\n"
+            L"    $ok = $true; break\r\n"
+            L"  } catch { Start-Sleep -Milliseconds 500 }\r\n"
+            L"}\r\n"
+            L"if (-not $ok) { exit 1 }\r\n"
             L"Start-Process -FilePath '" + escapePsSingle(exePath) + L"'\r\n"
             L"Start-Sleep -Milliseconds 300\r\n"
             L"Remove-Item -LiteralPath '" + escapePsSingle(stageDir) + L"' -Recurse -Force -ErrorAction SilentlyContinue\r\n";

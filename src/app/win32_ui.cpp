@@ -370,6 +370,7 @@ struct UiState {
     HWND previewedGameHwnd = nullptr;
     bool previewedGameFullscreen = false;
     ULONGLONG lastGameProbeTick = 0;
+    ULONGLONG lastThumbPruneTick = 0;
     std::vector<MonitorInfo> monitors;
     std::vector<AudioDeviceInfo> sysDevices;
     std::vector<AudioDeviceInfo> micDevices;
@@ -1142,6 +1143,19 @@ void ClearClipThumbnails(UiState& st) {
     }
 }
 
+ID2D1Bitmap1* EnsureClipThumbBmp(UiState& st, ClipEntry& clip) {
+    if (clip.thumbBmp) return clip.thumbBmp.Get();
+    if (!st.renderer.IsReady()) return nullptr;
+    auto cit = st.clipThumbCache.find(clip.fullPath);
+    if (cit == st.clipThumbCache.end()) return nullptr;
+    if (!cit->second.bmp && !cit->second.bgra.empty() && cit->second.width > 0 && cit->second.height > 0) {
+        cit->second.bmp = st.renderer.CreateBitmapFromBgra(
+            cit->second.bgra.data(), static_cast<uint32_t>(cit->second.width), static_cast<uint32_t>(cit->second.height));
+    }
+    clip.thumbBmp = cit->second.bmp;
+    return clip.thumbBmp.Get();
+}
+
 void RefreshClipsList(UiState& st) {
     {
         std::lock_guard<std::mutex> lock(st.clipThumbMutex);
@@ -1194,11 +1208,10 @@ void RefreshClipsList(UiState& st) {
         if (cit != st.clipThumbCache.end() && CompareFileTime(&cit->second.writeTime, &entry.writeTime) == 0) {
             entry.durationSec = cit->second.durationSec;
             entry.durationText = cit->second.durationText;
-            if (!cit->second.bmp && !cit->second.bgra.empty() && cit->second.width > 0 && cit->second.height > 0 && st.renderer.IsReady()) {
-                cit->second.bmp = st.renderer.CreateBitmapFromBgra(
-                    cit->second.bgra.data(), static_cast<uint32_t>(cit->second.width), static_cast<uint32_t>(cit->second.height));
+            // Defer VRAM bitmap upload until the clip is actually visible in the viewport (faster startup & tray restore).
+            if (cit->second.bmp) {
+                entry.thumbBmp = cit->second.bmp;
             }
-            entry.thumbBmp = cit->second.bmp;
         }
 
         st.clips.push_back(std::move(entry));
@@ -1215,7 +1228,11 @@ void RefreshClipsList(UiState& st) {
         else ++it;
     }
 
-    PruneDiskThumbCache(200);
+    const ULONGLONG nowPruneTick = GetTickCount64();
+    if (st.lastThumbPruneTick == 0 || (nowPruneTick - st.lastThumbPruneTick) >= 300'000ULL) {
+        st.lastThumbPruneTick = nowPruneTick;
+        PruneDiskThumbCache(200);
+    }
     SortClipsList(st);
     st.clipsScrollOffset = 0;
     st.animClipsScroll = 0.0f;
@@ -1223,7 +1240,8 @@ void RefreshClipsList(UiState& st) {
     std::vector<std::wstring> toDecode;
     const size_t maxQueue = std::min<size_t>(st.clips.size(), 40);
     for (size_t i = 0; i < maxQueue; ++i) {
-        if (!st.clips[i].thumbBmp && st.clips[i].durationSec <= 0.05) {
+        if (!st.clips[i].thumbBmp && st.clips[i].durationSec <= 0.05 &&
+            st.clipThumbCache.find(st.clips[i].fullPath) == st.clipThumbCache.end()) {
             toDecode.push_back(st.clips[i].fullPath);
         }
     }
@@ -2698,20 +2716,20 @@ void ComputeLayout(UiState& st) {
 
             const float aL = L.autoCardRc.left + 16.0f;
             const float aR = L.autoCardRc.right - 16.0f;
-            float ay = L.autoCardRc.top + 38.0f;
+            float ay = L.autoCardRc.top + 36.0f;
             const float ebCtrlL = aL + 84.0f;
             const float ebW = ((aR - ebCtrlL) - 12.0f) / 3.0f;
             for (int i = 0; i < 3; ++i) {
                 const float x0 = ebCtrlL + static_cast<float>(i) * (ebW + 6.0f);
                 L.encBackendRc[i] = D2D1::RectF(x0, ay, x0 + ebW, ay + 26.0f);
             }
-            ay += 36.0f;
+            ay += 34.0f;
             L.encPresetDropRc = D2D1::RectF(aL + 84.0f, ay, aR, ay + 28.0f);
-            ay += 38.0f;
-            L.autoStopDropRc = D2D1::RectF(aL + 84.0f, ay, aR, ay + 28.0f);
-            ay += 46.0f;
-            L.setSavePathRc = D2D1::RectF(aL, ay, aR, ay + 28.0f);
             ay += 36.0f;
+            L.autoStopDropRc = D2D1::RectF(aL + 84.0f, ay, aR, ay + 28.0f);
+            ay += 54.0f;
+            L.setSavePathRc = D2D1::RectF(aL, ay, aR, ay + 28.0f);
+            ay += 34.0f;
             const float dirBtnW = ((aR - aL) - 8.0f) * 0.5f;
             L.setBrowseRc = D2D1::RectF(aL, ay, aL + dirBtnW, ay + 28.0f);
             L.setOpenDirRc = D2D1::RectF(L.setBrowseRc.right + 8.0f, ay, aR, ay + 28.0f);
@@ -3710,7 +3728,7 @@ void PaintMainWindowD2d(UiState& st) {
                     R.StrokeDashedRoundRect(rawRc, 10.0f, theme::Rgba(62, 68, 82, 0.65f), 1.0f);
                     continue;
                 }
-                const auto& clip = st.clips[static_cast<size_t>(i)];
+                auto& clip = st.clips[static_cast<size_t>(i)];
                 const HitId cid = static_cast<HitId>(static_cast<int>(HitId::RecentCard0) + i);
                 const float ht = hovT(cid);
                 const D2D1_RECT_F cRc = pressRc(rawRc, cid);
@@ -3719,8 +3737,8 @@ void PaintMainWindowD2d(UiState& st) {
                            theme::LerpColor(theme::kCardBorder, theme::kAccentAmber, ht));
 
                 const D2D1_RECT_F imgRc{cRc.left + 2.0f, cRc.top + 2.0f, cRc.right - 2.0f, cRc.bottom - 2.0f};
-                if (clip.thumbBmp) {
-                    R.DrawClipThumbnail(clip.thumbBmp.Get(), imgRc, 8.0f, true, 1.0f + 0.055f * ht);
+                if (ID2D1Bitmap1* bmp = EnsureClipThumbBmp(st, clip)) {
+                    R.DrawClipThumbnail(bmp, imgRc, 8.0f, true, 1.0f + 0.055f * ht);
                 } else {
                     R.FillRoundRect(imgRc, 8.0f, theme::kWell);
                     const float cx = (imgRc.left + imgRc.right) * 0.5f;
@@ -3806,7 +3824,7 @@ void PaintMainWindowD2d(UiState& st) {
         } else {
             R.PushClip(L.clipsListRc);
             for (const auto& row : L.clipRows) {
-                const auto& clip = st.clips[static_cast<size_t>(row.clipIndex)];
+                auto& clip = st.clips[static_cast<size_t>(row.clipIndex)];
                 const bool rowHov = (st.hoveredClipRow == row.clipIndex);
                 const float rht = rowHovT(row.clipIndex);
                 const bool rowSel = (st.selectedClips.find(clip.fullPath) != st.selectedClips.end());
@@ -3817,8 +3835,8 @@ void PaintMainWindowD2d(UiState& st) {
                 R.DrawCheckbox(row.checkRc, rowSel, rowHov && st.hoveredClipAction == 4);
 
                 R.DrawCard(row.thumbRc, 5.0f, theme::kWell, theme::kCardBorder);
-                if (clip.thumbBmp) {
-                    R.DrawClipThumbnail(clip.thumbBmp.Get(),
+                if (ID2D1Bitmap1* bmp = EnsureClipThumbBmp(st, clip)) {
+                    R.DrawClipThumbnail(bmp,
                                         D2D1::RectF(row.thumbRc.left + 1.0f, row.thumbRc.top + 1.0f,
                                                     row.thumbRc.right - 1.0f, row.thumbRc.bottom - 1.0f), 4.0f);
                 } else {
@@ -4020,7 +4038,7 @@ void PaintMainWindowD2d(UiState& st) {
             R.DrawLabel(L"Auto-Stop", D2D1::RectF(aL, L.autoStopDropRc.top, aL + 78.0f, L.autoStopDropRc.bottom), TextStyle::Small, theme::kTextSec);
             R.DrawDropdownField(L.autoStopDropRc, AutoStopLabel(st.settings.autoStopMode), isHov(HitId::AutoStopDrop), st.openDropdownId == HitId::AutoStopDrop, rec);
 
-            R.DrawLabel(L"Save Folder", D2D1::RectF(aL, L.setSavePathRc.top - 22.0f, L.autoCardRc.right - 16.0f, L.setSavePathRc.top - 4.0f), TextStyle::Small, theme::kTextSec);
+            R.DrawLabel(L"Save Folder", D2D1::RectF(aL, L.setSavePathRc.top - 18.0f, L.autoCardRc.right - 16.0f, L.setSavePathRc.top - 2.0f), TextStyle::Caption, theme::kTextMuted);
             R.DrawCard(L.setSavePathRc, 7.0f, theme::kWell, theme::kCardBorder);
             R.DrawLabel(st.settings.outputDir.empty() ? GetDefaultVideosDir() : st.settings.outputDir,
                         D2D1::RectF(L.setSavePathRc.left + 10.0f, L.setSavePathRc.top, L.setSavePathRc.right - 10.0f, L.setSavePathRc.bottom), TextStyle::Small, theme::kTextSec);
