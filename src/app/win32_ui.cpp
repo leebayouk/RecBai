@@ -174,7 +174,7 @@ struct UiLayout {
     D2D1_RECT_F streamBitrateDropRc{}, streamResDropRc{}, streamFpsRc[2]{}, streamDynBrTogRc{}, streamDuckTogRc{}, streamBrbBoxRc{}, streamBrbBrowseRc{}, streamBrbClearRc{}, streamOutModeRc[3]{}, streamSpecBoxRc{}, streamApplyRecRc{};
     // Video sub-tab
     D2D1_RECT_F videoCardRc{}, codecRc[3]{}, sizeDropRc{}, formatMp4Rc{}, formatMkvRc{};
-    D2D1_RECT_F fpsRc[8]{}, qualPresetDropRc{}, qualSliderRc{}, qualReadoutRc{};
+    D2D1_RECT_F fpsRc[8]{}, qualPresetDropRc{}, qualSliderRc{}, qualReadoutRc{}, estSizeBoxRc{};
     D2D1_RECT_F autoCardRc{}, encBackendRc[3]{}, encPresetDropRc{}, autoStopDropRc{}, hwAdvisorBoxRc{};
     // Audio sub-tab
     D2D1_RECT_F gamePanelRc{}, micPanelRc{}, audioOptsCardRc{};
@@ -2694,6 +2694,7 @@ void ComputeLayout(UiState& st) {
             L.qualPresetDropRc = D2D1::RectF(vCtrlL, vy, L.qualReadoutRc.left - 8.0f, vy + 26.0f);
             vy += 34.0f;
             L.qualSliderRc = D2D1::RectF(vCtrlL, vy, vR, vy + 20.0f);
+            L.estSizeBoxRc = D2D1::RectF(vL, L.qualSliderRc.bottom + 14.0f, vR, L.videoCardRc.bottom - 14.0f);
 
             const float aL = L.autoCardRc.left + 16.0f;
             const float aR = L.autoCardRc.right - 16.0f;
@@ -3936,6 +3937,67 @@ void PaintMainWindowD2d(UiState& st) {
                         DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true, false, false);
             R.DrawSlider(L.qualSliderRc, st.animQualSlider,
                          theme::kAccentAmber, isHov(HitId::QualSlider) || st.draggingSlider == HitId::QualSlider, rec);
+
+            if (L.estSizeBoxRc.bottom - L.estSizeBoxRc.top >= 44.0f) {
+                uint32_t estW = 1920u, estH = 1080u;
+                if (st.settings.resolution == 0) {
+                    if (!st.monitors.empty()) {
+                        const size_t mIdx = std::min(static_cast<size_t>(std::max(0, st.settings.monitorIndex)),
+                                                     st.monitors.size() - 1u);
+                        if (st.monitors[mIdx].width >= 320u && st.monitors[mIdx].height >= 240u) {
+                            estW = st.monitors[mIdx].width;
+                            estH = st.monitors[mIdx].height;
+                        }
+                    }
+                } else if (st.settings.resolution == 1) { estW = 1920u; estH = 1080u; }
+                else if (st.settings.resolution == 2)   { estW = 1600u; estH = 900u; }
+                else if (st.settings.resolution == 3)   { estW = 1280u; estH = 720u; }
+                else if (st.settings.resolution == 4)   { estW = 854u;  estH = 480u; }
+
+                const uint32_t estFps = FpsIndexToValue(st.settings.fpsIndex);
+                const uint32_t estQp = QualityPercentToQp(st.settings.qualityPercent);
+                const uint32_t estAudioKbps = (st.settings.audioQualityPreset == 0)
+                                                  ? 0u
+                                                  : AudioPresetToBitrate(st.settings.audioQualityPreset);
+                const int estAudioTracks = (estAudioKbps == 0u) ? 0
+                                         : ((st.settings.separateAudioTracks && st.settings.enableMic) ? 3 : 1);
+                const auto est = EstimateRecordingSize(
+                    st.settings.codec, estW, estH, estFps, estQp, estAudioKbps, estAudioTracks);
+
+                R.DrawCard(L.estSizeBoxRc, 8.0f, theme::kWell, theme::kCardBorder);
+                const float eL = L.estSizeBoxRc.left + 12.0f;
+                const float eR = L.estSizeBoxRc.right - 12.0f;
+                const float eCy = (L.estSizeBoxRc.top + L.estSizeBoxRc.bottom) * 0.5f;
+
+                wchar_t perMinBuf[48]{};
+                if (est.mbPerMin >= 1024.0) {
+                    std::swprintf(perMinBuf, 48, L"~%.2f GB / min", est.mbPerMin / 1024.0);
+                } else if (est.mbPerMin >= 10.0) {
+                    std::swprintf(perMinBuf, 48, L"~%.0f MB / min", est.mbPerMin);
+                } else {
+                    std::swprintf(perMinBuf, 48, L"~%.1f MB / min", est.mbPerMin);
+                }
+
+                wchar_t perHrBuf[48]{};
+                if (est.gbPerHour >= 1.0) {
+                    std::swprintf(perHrBuf, 48, L"~%.1f GB / hr", est.gbPerHour);
+                } else {
+                    std::swprintf(perHrBuf, 48, L"~%.0f MB / hr", est.mbPerMin * 60.0);
+                }
+
+                wchar_t detailBuf[128]{};
+                std::swprintf(detailBuf, 128, L"~%.1f Mbps avg  \u2022  %ls  \u2022  %ls %up%u",
+                              est.totalKbps / 1000.0, perHrBuf, CodecShortName(st.settings.codec), estH, estFps);
+
+                R.DrawLabel(L"ESTIMATED SIZE", D2D1::RectF(eL, eCy - 20.0f, eR - 110.0f, eCy - 2.0f),
+                            TextStyle::Section, theme::kTextMuted);
+                R.DrawLabel(perMinBuf, D2D1::RectF(eR - 128.0f, eCy - 22.0f, eR, eCy),
+                            TextStyle::BodyBold, theme::kAccentAmberHi,
+                            DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, false, false);
+                R.DrawLabel(detailBuf, D2D1::RectF(eL, eCy + 2.0f, eR, eCy + 20.0f),
+                            TextStyle::Caption, theme::kTextSec,
+                            DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true, false, false);
+            }
 
             R.DrawCard(L.autoCardRc, 12.0f, theme::kCard, theme::kCardBorder);
             const float aL = L.autoCardRc.left + 16.0f;

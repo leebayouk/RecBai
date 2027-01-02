@@ -1,5 +1,10 @@
 # Changelog
 
+## v3.0.1
+- **Live Recording Size Estimator (`src/encode/hardware_advisor.h`, `src/app/win32_ui.cpp`, `tests/recbai_tests.cpp`):**
+  - Added `EstimateRecordingSize()` and an **Estimated Size** readout box below the Quality slider in `Settings -> Video` that updates live as you adjust Codec, Size/Resolution, Framerate, Quality (%/QP), or Audio tracks, displaying `~MB / min`, `~Mbps avg`, and `~GB / hr`.
+  - Added **Suite 25** in `tests/recbai_tests.cpp` verifying codec, resolution, framerate, QP, and multi-track audio size estimation.
+
 ## v3.0.0
 - **Deep Performance & Resource Optimization Release (`src/capture/*`, `src/app/recorder_engine.cpp`, `src/audio/audio_mixer.h`, `src/mux/async_writer.h/.cpp`, `src/ui/d2d_renderer.cpp`, `src/app/win32_ui.cpp`, `tests/recbai_tests.cpp`):**
   - **Deferred DXGI Cursor Compositing:** Added `ICaptureSource::PrepareFrameForEncode()` so `DxgiCapture` only runs `GetCursorInfo()`, `CopyResource()`, and the 3D cursor shader on frames that survive FPS decimation.

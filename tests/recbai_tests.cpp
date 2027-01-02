@@ -897,6 +897,35 @@ int main() {
         RECBAI_CHECK(std::fabs(dcSamples.back()) < 0.05f);
     }
 
+    // 25. Recording Size Per Minute Estimator Tests
+    {
+        // HEVC 1080p60 QP 21 (80%) + 96 kbps audio -> ~56 MB/min (~3.3 GB/hr)
+        const auto hevc60 = fr::EstimateRecordingSize(0, 1920u, 1080u, 60u, 21u, 96u, 1);
+        RECBAI_CHECK(hevc60.mbPerMin > 45.0 && hevc60.mbPerMin < 70.0);
+        RECBAI_CHECK(hevc60.gbPerHour > 2.5 && hevc60.gbPerHour < 4.5);
+
+        // H.264 uses higher bitrate than HEVC, and AV1 uses less than HEVC at identical settings
+        const auto h264_60 = fr::EstimateRecordingSize(1, 1920u, 1080u, 60u, 21u, 96u, 1);
+        const auto av1_60  = fr::EstimateRecordingSize(2, 1920u, 1080u, 60u, 21u, 96u, 1);
+        RECBAI_CHECK(h264_60.mbPerMin > hevc60.mbPerMin);
+        RECBAI_CHECK(av1_60.mbPerMin < hevc60.mbPerMin);
+
+        // Higher FPS, higher resolution, and lower QP (higher quality %) strictly increase size
+        const auto hevc120  = fr::EstimateRecordingSize(0, 1920u, 1080u, 120u, 21u, 96u, 1);
+        const auto hevc720  = fr::EstimateRecordingSize(0, 1280u, 720u, 60u, 21u, 96u, 1);
+        const auto hevcQp27 = fr::EstimateRecordingSize(0, 1920u, 1080u, 60u, 27u, 96u, 1);
+        RECBAI_CHECK(hevc120.mbPerMin > hevc60.mbPerMin);
+        RECBAI_CHECK(hevc720.mbPerMin < hevc60.mbPerMin);
+        RECBAI_CHECK(hevcQp27.mbPerMin < hevc60.mbPerMin);
+
+        // Audio off vs 3 separate audio tracks
+        const auto noAudio  = fr::EstimateRecordingSize(0, 1920u, 1080u, 60u, 21u, 0u, 0);
+        const auto sepAudio = fr::EstimateRecordingSize(0, 1920u, 1080u, 60u, 21u, 192u, 3);
+        RECBAI_CHECK(noAudio.audioKbps == 0.0);
+        RECBAI_CHECK(sepAudio.audioKbps == 576.0);
+        RECBAI_CHECK(sepAudio.mbPerMin > noAudio.mbPerMin);
+    }
+
     std::cout << "ALL_RECBAI_TESTS_PASSED\n";
     return 0;
 }

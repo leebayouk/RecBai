@@ -3,6 +3,7 @@
 #include "encode/video_encoder.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cwctype>
 #include <string>
 
@@ -101,6 +102,47 @@ inline HardwareEncoderDecision RecommendBestEncoder(const HardwareProfile& hw,
     d.shortLabel = L"GPU Hardware";
     d.reason = L"Hardware encoder selected automatically.";
     return d;
+}
+
+struct RecordingSizeEstimate {
+    double videoKbps = 0.0;
+    double audioKbps = 0.0;
+    double totalKbps = 0.0;
+    double mbPerMin = 0.0;
+    double gbPerHour = 0.0;
+};
+
+// Estimates real-world CQP/QVBR local recording size per minute & hour based on
+// codec (0=HEVC, 1=H.264, 2=AV1), resolution, framerate, QP (16..38), and audio bitrate.
+inline RecordingSizeEstimate EstimateRecordingSize(int codecIdx,
+                                                   uint32_t width,
+                                                   uint32_t height,
+                                                   uint32_t fps,
+                                                   uint32_t qp,
+                                                   uint32_t audioBitrateKbps,
+                                                   int audioTrackCount = 1) noexcept {
+    RecordingSizeEstimate est{};
+    const uint32_t safeW = std::max<uint32_t>(320u, width);
+    const uint32_t safeH = std::max<uint32_t>(240u, height);
+    const uint32_t safeFps = std::clamp<uint32_t>(fps, 15u, 240u);
+    const uint32_t safeQp = std::clamp<uint32_t>(qp, 16u, 38u);
+
+    const double pixelScale = (static_cast<double>(safeW) * static_cast<double>(safeH)) / (1920.0 * 1080.0);
+    // Temporal inter-frame compression scales sub-linearly with framerate.
+    const double fpsScale = std::pow(static_cast<double>(safeFps) / 60.0, 0.72);
+    const double qualScale = std::pow(2.0, (21.0 - static_cast<double>(safeQp)) / 6.0);
+    const double codecBaseKbps = (codecIdx == 1) ? 11000.0
+                               : (codecIdx == 2) ? 6200.0
+                                                 : 7500.0;  // 0 = HEVC default
+
+    est.videoKbps = std::clamp(codecBaseKbps * std::max(0.20, pixelScale) * std::max(0.45, fpsScale) * qualScale,
+                               400.0, 80000.0);
+    est.audioKbps = static_cast<double>(audioBitrateKbps) * static_cast<double>(std::max(0, audioTrackCount));
+    est.totalKbps = est.videoKbps + est.audioKbps;
+    // Exact MiB per minute: (kbps * 1000 bits/s * 60 s) / (8 bits/B * 1024 * 1024 B/MiB)
+    est.mbPerMin = (est.totalKbps * 1000.0 * 60.0) / (8.0 * 1024.0 * 1024.0);
+    est.gbPerHour = (est.mbPerMin * 60.0) / 1024.0;
+    return est;
 }
 
 }  // namespace fr
