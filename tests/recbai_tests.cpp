@@ -899,10 +899,14 @@ int main() {
 
     // 25. Recording Size Per Minute Estimator Tests
     {
-        // HEVC 1080p60 QP 21 (80%) + 96 kbps audio -> ~56 MB/min (~3.3 GB/hr)
+        // HEVC 1080p60 QP 21 (80%) + 96 kbps audio -> ~81 MB/min (~4.7 GB/hr)
         const auto hevc60 = fr::EstimateRecordingSize(0, 1920u, 1080u, 60u, 21u, 96u, 1);
-        RECBAI_CHECK(hevc60.mbPerMin > 45.0 && hevc60.mbPerMin < 70.0);
-        RECBAI_CHECK(hevc60.gbPerHour > 2.5 && hevc60.gbPerHour < 4.5);
+        RECBAI_CHECK(hevc60.mbPerMin > 70.0 && hevc60.mbPerMin < 95.0);
+        RECBAI_CHECK(hevc60.gbPerHour > 4.0 && hevc60.gbPerHour < 5.8);
+
+        // Real-world calibration check: HEVC 1080p90 QP 29 (50%) + 96 kbps audio -> ~58 MB/min
+        const auto hevc90_qp29 = fr::EstimateRecordingSize(0, 1920u, 1080u, 90u, 29u, 96u, 1);
+        RECBAI_CHECK(hevc90_qp29.mbPerMin > 52.0 && hevc90_qp29.mbPerMin < 64.0);
 
         // H.264 uses higher bitrate than HEVC, and AV1 uses less than HEVC at identical settings
         const auto h264_60 = fr::EstimateRecordingSize(1, 1920u, 1080u, 60u, 21u, 96u, 1);

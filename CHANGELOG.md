@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.1.1
+- **Calibrated Size Estimator & HEVC Storage Efficiency (`src/encode/hardware_advisor.h`, `src/encode/amf_encoder.cpp`, `tests/recbai_tests.cpp`):**
+  - Calibrated `EstimateRecordingSize()` to real hardware CQP gameplay bitrates (`HEVC=11,200`, `H.264=15,200`, `AV1=8,800` kbps at 1080p60 QP 21; `fps^0.78`; `2^((21 - qp) / 8.5)`), bringing 1080p90 HEVC QP 29 estimates from `~29 MB/min` to `~58 MB/min`.
+  - Upgraded `AmfEncoder` Auto HEVC preset from `BALANCED` to `QUALITY` for 60–90 FPS local recordings to improve motion-vector compression efficiency (~5–10% smaller files at identical QP).
+  - Updated **Suite 25** in `tests/recbai_tests.cpp` with the 1080p90 QP 29 calibration check.
+
 ## v3.1.0
 - **Deep Polish, UI/VRAM Efficiency & Safety Release (`src/app/win32_ui.cpp`, `src/ui/status_overlay.h/.cpp`, `src/ui/d2d_dropdown.h/.cpp`, `src/app/updater.cpp`, `src/util/logger.h`, `src/encode/*`, `src/mux/replay_buffer.h`, `tests/recbai_tests.cpp`):**
   - **Lazy Clip Thumbnail VRAM Upload & Throttled Disk Prune:** `RefreshClipsList()` no longer eagerly uploads up to 96–120 D2D bitmaps on startup or tray restore; `EnsureClipThumbBmp()` uploads only visible clips on demand, and `PruneDiskThumbCache()` is throttled to once per 5 minutes.

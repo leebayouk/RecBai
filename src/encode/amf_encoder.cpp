@@ -306,8 +306,7 @@ bool AmfEncoder::Initialize(ID3D11Device* device, const EncodeConfig& config) {
           : (config_.preset == EncoderPreset::Balanced) ? AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_BALANCED
           : (config_.preset == EncoderPreset::Speed)    ? AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_SPEED
           : (highFps ? AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_SPEED
-                     : (fpsNum >= 60 ? AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_BALANCED
-                                     : AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_QUALITY));
+                     : AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_QUALITY);
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET, hevcPreset);
 #ifdef AMF_VIDEO_ENCODER_HEVC_INPUT_COLOR_PROFILE
         comp->SetProperty(AMF_VIDEO_ENCODER_HEVC_INPUT_COLOR_PROFILE, AMF_VIDEO_CONVERTER_COLOR_PROFILE_709);

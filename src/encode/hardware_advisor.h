@@ -128,15 +128,16 @@ inline RecordingSizeEstimate EstimateRecordingSize(int codecIdx,
     const uint32_t safeQp = std::clamp<uint32_t>(qp, 16u, 38u);
 
     const double pixelScale = (static_cast<double>(safeW) * static_cast<double>(safeH)) / (1920.0 * 1080.0);
-    // Temporal inter-frame compression scales sub-linearly with framerate.
-    const double fpsScale = std::pow(static_cast<double>(safeFps) / 60.0, 0.72);
-    const double qualScale = std::pow(2.0, (21.0 - static_cast<double>(safeQp)) / 6.0);
-    const double codecBaseKbps = (codecIdx == 1) ? 11000.0
-                               : (codecIdx == 2) ? 6200.0
-                                                 : 7500.0;  // 0 = HEVC default
+    // Calibrated against real hardware CQP gameplay captures (AMD AMF / NVENC, 30-165 FPS):
+    // hardware encoders without software lookahead scale ~fps^0.78 and ~2^((21 - qp) / 8.5).
+    const double fpsScale = std::pow(static_cast<double>(safeFps) / 60.0, 0.78);
+    const double qualScale = std::pow(2.0, (21.0 - static_cast<double>(safeQp)) / 8.5);
+    const double codecBaseKbps = (codecIdx == 1) ? 15200.0
+                               : (codecIdx == 2) ? 8800.0
+                                                 : 11200.0;  // 0 = HEVC default
 
     est.videoKbps = std::clamp(codecBaseKbps * std::max(0.20, pixelScale) * std::max(0.45, fpsScale) * qualScale,
-                               400.0, 80000.0);
+                               400.0, 90000.0);
     est.audioKbps = static_cast<double>(audioBitrateKbps) * static_cast<double>(std::max(0, audioTrackCount));
     est.totalKbps = est.videoKbps + est.audioKbps;
     // Exact MiB per minute: (kbps * 1000 bits/s * 60 s) / (8 bits/B * 1024 * 1024 B/MiB)

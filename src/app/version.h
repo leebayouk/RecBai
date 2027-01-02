@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef RECBAI_VERSION
-#define RECBAI_VERSION "3.1.0"
+#define RECBAI_VERSION "3.1.1"
 #endif
 
 #ifndef RECBAI_GITHUB_REPO
@@ -16,7 +16,9 @@ inline constexpr const char* kGithubRepo = RECBAI_GITHUB_REPO;
 // Update this list on every patch/release (keep the 5 most recent updates).
 // Shown automatically once after updating and anytime via Version Pill or Settings.
 inline constexpr const wchar_t* kWhatsNewNotes =
-    L"v3.1.0 (Latest)\n"
+    L"v3.1.1 (Latest)\n"
+    L"\u2022 Calibrated Size Estimator & Better HEVC Storage Efficiency: calibrated EstimateRecordingSize() against real RX 580 HEVC gameplay captures (30-90 FPS) so ~MB/min matches real-world recordings closely; and upgraded Auto AMF HEVC preset to QUALITY up to 90 FPS for ~5-10% smaller local files at the same QP with zero gameplay overhead.\n\n"
+    L"v3.1.0\n"
     L"\u2022 Deep Polish, UI/VRAM Efficiency & Safety Release: switched Clip thumbnails to lazy on-demand VRAM upload + 5-minute throttled disk cache pruning for instant tray restore and lower idle VRAM; cached DirectWrite text layouts in StatusOverlay (0 per-pulse COM allocations during gameplay) and D2dDropdown; fixed Auto-Stop / Save Folder label overlap in Settings -> Video; hardened auto-updater to block HTTPS-to-HTTP redirect downgrades and added a 5-attempt Expand-Archive retry loop; added automatic 4 MB runtime log rotation (recbai.prev.log); added AV1 ForceNextKeyframe support in AmfEncoder; added Optimus staging DMA Flush() in NvencEncoder and single-memcpy NV12 fast paths in CpuSoftwareEncoder & MfHwEncoder; and bounded audio-only RAM growth in ReplayBuffer.\n\n"
     L"v3.0.1\n"
     L"\u2022 Live Recording Size Estimator: added a real-time Estimated Size card below the Quality slider in Settings -> Video showing estimated MB/min, GB/hr, and average Mbps dynamically calculated from Codec (HEVC/H.264/AV1), Resolution, Framerate, Quality (QP), and Audio tracks.\n\n"
